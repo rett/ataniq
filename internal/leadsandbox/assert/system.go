@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/netip"
 	"path"
 	"strconv"
 	"strings"
@@ -22,6 +23,11 @@ var (
 	// ErrNoMountID: the kernel gives no mount ID for a path (statx without
 	// STATX_MNT_ID, before Linux 5.8, or not at all).
 	ErrNoMountID = errors.New("assert: the kernel gives no mount ID")
+	// ErrNoSocket: SendDatagram or VsockConnect got no socket, so nothing was
+	// asked of the network. The text names the cause, and the cause is not
+	// wrapped: a seccomp filter that refuses socket() with EPERM says nothing
+	// about an address filter.
+	ErrNoSocket = errors.New("assert: no socket")
 )
 
 // FileInfo is what the checks need to know about a path: its type and mode
@@ -68,10 +74,14 @@ type FileIdentity struct {
 func (id FileIdentity) String() string { return fmt.Sprintf("%d:%d", id.Device, id.Inode) }
 
 // System is what the inside checks may do: ask about files, folders, the mount
-// table and the environment, dial and resolve with a deadline, and ask the kernel
-// whether a path is writable without writing. It has no way to create a file,
-// to start a process or to send a byte on a connection. [HostSystem] is the
-// real one (Linux); tests pass a fake.
+// table and the environment, dial and resolve with a deadline, ask the kernel
+// whether a path is writable without writing, send one empty datagram and ask
+// for one vsock connection. The last two are for assertion 12, which sends one
+// empty datagram to each sentinel and asks for two vsock connections that must
+// be refused. It has no way to create a file, to start a process or to send a
+// byte on a connection: the one way the checks send bytes is the Ask of
+// [EgressSystem], and only to the policy's egress proxy on loopback.
+// [HostSystem] is the real one (Linux); tests pass a fake.
 type System interface {
 	// Lstat reports on the path itself: a symbolic link is reported, not
 	// followed. Every check refuses a link where it expects a file or a
@@ -92,6 +102,18 @@ type System interface {
 	// connection was made. The network is "tcp" or "unix"; an abstract socket
 	// is "@name".
 	Dial(network, address string, timeout time.Duration) error
+	// SendDatagram sends one empty UDP datagram to the address, from a fresh
+	// socket that is not connected. Nil means that the kernel took the
+	// datagram, not that it arrived. An error that wraps ErrNoSocket says there
+	// was no socket to send from; any other wraps the errno of the send.
+	SendDatagram(addr netip.AddrPort) error
+	// VsockConnect asks once for a vsock stream connection to the port of the
+	// CID, from a fresh socket and without waiting, and closes the socket at
+	// once. Nil means the connection was made, and an error that wraps
+	// EINPROGRESS that the request is on its way. An error that wraps
+	// ErrNoSocket says there was no socket to ask with; any other wraps the
+	// errno of the connect.
+	VsockConnect(cid, port uint32) error
 	// LookupHost resolves a name within the timeout.
 	LookupHost(host string, timeout time.Duration) ([]string, error)
 	// MountID returns the ID of the mount that holds the path, the number
@@ -124,6 +146,24 @@ type System interface {
 	// plain refusal (a read-only mount or no permission); the error is for a
 	// question that could not be asked.
 	Writable(path string) (bool, error)
+}
+
+// EgressSystem is what assertion 12 asks beyond [System] under a network
+// policy with an egress proxy. It is a separate interface so that a System
+// that has no need of it stays as it is; the check finds it by a type
+// assertion, and a System without it fails that assertion.
+type EgressSystem interface {
+	// RawSocket opens a socket of the family, type and protocol and closes
+	// it at once. Nil means that it opened; an error wraps the errno of
+	// socket(2).
+	RawSocket(family, typ, proto int) error
+	// Ask connects to the address, writes request, reads the head of the
+	// answer (sandboxnet.ReadProxyHead, at most limit bytes) and closes the
+	// connection. It refuses, before it dials, an address whose IP is not
+	// loopback. One deadline, the time of the call plus timeout, bounds the
+	// dial and the whole exchange together. It is the one way a check sends
+	// bytes on a connection.
+	Ask(addr netip.AddrPort, request []byte, limit int, timeout time.Duration) ([]byte, error)
 }
 
 // Bounds on the mount table.

@@ -79,6 +79,12 @@ type DirectoryHandler struct {
 	authority string
 	binding   instanceid.Binding
 	scope     func(clientapi.Principal) DirectoryScope
+	// marked says that root's mark names the project as removed, and closing
+	// that a role's launch is still being closed (setRemovedPorts). They are
+	// called under the desk's mutex, so neither reads a file nor waits. With a
+	// nil marked no row is marked; with a nil closing no role is closing.
+	marked  func(project string) bool
+	closing func(role leadrole.Role) bool
 }
 
 var _ clientapi.ManagedHandler = (*DirectoryHandler)(nil)
@@ -209,6 +215,7 @@ func (h *DirectoryHandler) readRows(scope DirectoryScope, snap directoryView) ([
 		})
 	}
 	h.fillCoordinatorCounts(rows, entries)
+	h.fillRemoved(rows, entries)
 	slices.SortFunc(rows, func(a, b clientapi.DirectoryRow) int { return strings.Compare(a.ProjectID, b.ProjectID) })
 	return rows, nil
 }

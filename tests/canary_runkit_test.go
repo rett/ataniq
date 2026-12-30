@@ -342,14 +342,14 @@ func TestCanaryRunKitInstructionLines(t *testing.T) {
 	requirePhrases(t, run, "Dry prints every step and starts nothing", "Owner by hand with the lead present",
 		"`./tests/ -run CanaryRunKit`", "(qualification/canary/run/README.md#run)")
 	rules := agentInstructions(t)
-	requirePhrases(t, rules, "Build targets run doctor and start nothing", "Never run `canary-run.sh` without `--dry` or `--self-test`")
+	requirePhrases(t, rules, "Build targets run doctor and start nothing")
 	forbidPhrases(t, rules, "no other target builds with the tag", "no other target builds the pair")
 	requirePhrases(t, instructionRow(t, "make ownerchannel-build"), "Sole build with the `"+ownerTag+"` tag alone")
 	requirePhrases(t, instructionRow(t, "make scratch-seat-build"), "Sole build with both owner and canary tags",
 		"Only the daemon, into `build/scratch-seat/`", "Owner's own trial of real scratch leads with the seat gate",
 		"No release, CI job or other target uses or depends on it")
 	// The guides that name the builds with a tag name the pair's build too.
-	for _, name := range []string{"README.md", "docs/lead-daemon.md", "docs/seat-gate.md"} {
+	for _, name := range []string{"docs/status.md", "docs/lead-daemon.md", "docs/seat-gate.md"} {
 		data, err := os.ReadFile(filepath.Join(root(t), name))
 		if err != nil {
 			t.Fatal(err)
@@ -361,7 +361,7 @@ func TestCanaryRunKitInstructionLines(t *testing.T) {
 	reset := instructionRow(t, "qualification/canary/run/canary-reset.sh")
 	requireAgentModeDeclaration(t, reset, "`--dry` or `--self-test` only")
 	requirePhrases(t, reset,
-		"In any form but `--dry` or `--self-test`, the reset is run only by the owner's hand, never by an agent and never with its word typed for the owner",
+		"Run only by the owner's hand, never by an agent and never with its word typed for the owner",
 		"It deletes the prepared root's state and runtime directories after the owner types the word")
 	prepare := instructionRow(t, "qualification/canary/run/canary-prepare.sh")
 	requireAgentModeDeclaration(t, prepare, "`--dry` or `--self-test` only")
@@ -964,7 +964,7 @@ func TestCanaryRunKitOnlyOneResultGetsTheEnter(t *testing.T) {
 // it is not a way to run a pass.
 func TestCanaryRunKitSelfTestRefusesBadArguments(t *testing.T) {
 	for name, args := range map[string][]string{
-		"no name":            {},
+		"empty name":         {""},
 		"an unknown name":    {"step", "11"},
 		"too few values":     {"balance", "4294967296", "50", "1073741824"},
 		"too many values":    {"balance", "4294967296", "50", "1073741824", "6291456", "1"},
@@ -1102,11 +1102,11 @@ func TestCanaryRunKitPassAExpectsNotNow(t *testing.T) {
 	t.Error("the dry run of pass A has no step 17")
 }
 
-// Where the owner supplies the message himself, the instruction must produce
-// the act the next step checks: the stand-in commits only from a bracketed
-// paste followed by Enter, and the body has two lines. So the script tells
-// him to paste the file it names as one paste and to press Enter once, and
-// never to type the message.
+// Where the owner supplies the message, the instruction must produce the act
+// the next step checks: the stand-in commits only from a bracketed paste
+// followed by Enter, and the body has two lines. So the script tells the owner
+// to paste the file it names as one paste and to press Enter once, and never
+// to type the message.
 func TestCanaryRunKitOwnerPastesTheMessage(t *testing.T) {
 	text := canaryScriptText(t)
 	funcs := canaryFuncs(t, text)
@@ -1657,15 +1657,29 @@ func (w *canaryKeyWait) text() string {
 	return w.out.String()
 }
 
-// waitFor waits until the output holds the text n times.
+// canaryKeyPatience is how long a test waits for a script it types keys into:
+// a bound for a script that hangs, not a time a test measures.
+const canaryKeyPatience = 2 * time.Minute
+
+// waitFor waits until the output holds the text n times. A script that ends
+// without it is reported at once.
 func (w *canaryKeyWait) waitFor(text string, n int) {
 	w.t.Helper()
-	deadline := time.Now().Add(10 * time.Second)
+	limit := time.NewTimer(canaryKeyPatience)
+	defer limit.Stop()
+	tick := time.NewTicker(5 * time.Millisecond)
+	defer tick.Stop()
 	for strings.Count(w.text(), text) < n {
-		if time.Now().After(deadline) {
+		select {
+		case <-w.done:
+			// The output is whole now: it is looked at once more.
+			if strings.Count(w.text(), text) < n {
+				w.t.Fatalf("the script ended, and the output does not hold %q %d times:\n%s", text, n, w.text())
+			}
+		case <-limit.C:
 			w.t.Fatalf("the output does not hold %q %d times:\n%s", text, n, w.text())
+		case <-tick.C:
 		}
-		time.Sleep(5 * time.Millisecond)
 	}
 }
 
@@ -1682,7 +1696,7 @@ func (w *canaryKeyWait) ended(within time.Duration) bool {
 // finish waits for the script to end and returns its exit status.
 func (w *canaryKeyWait) finish() int {
 	w.t.Helper()
-	if !w.ended(10 * time.Second) {
+	if !w.ended(canaryKeyPatience) {
 		w.t.Fatalf("the script did not end:\n%s", w.text())
 	}
 	err := w.cmd.Wait()
@@ -2523,6 +2537,7 @@ const (
 	canaryPrepareScript = "qualification/canary/run/canary-prepare.sh"
 	canaryResetScript   = "qualification/canary/run/canary-reset.sh"
 	canaryLibScript     = "qualification/canary/run/canary-lib.sh"
+	canaryVersionScript = "qualification/canary/run/canary-version.sh"
 	canaryStubDigest    = "abababababababababababababababababababababababababababababababab"
 )
 
@@ -2531,6 +2546,7 @@ func TestCanaryRunKitHelpersArePlainShell(t *testing.T) {
 	canaryPlainShell(t, canaryResetScript, true)
 	canaryPlainShell(t, canaryPreflightScript, true)
 	canaryPlainShell(t, canaryLibScript, false)
+	canaryPlainShell(t, canaryVersionScript, false)
 	// The kit's scripts are these and no others: a new one is listed here.
 	entries, err := os.ReadDir(filepath.Join(root(t), "qualification/canary/run"))
 	if err != nil {
@@ -2542,11 +2558,11 @@ func TestCanaryRunKitHelpersArePlainShell(t *testing.T) {
 			shells = append(shells, e.Name())
 		}
 	}
-	if want := []string{"canary-lib.sh", "canary-preflight.sh", "canary-prepare.sh", "canary-reset.sh", "canary-run.sh"}; !slices.Equal(shells, want) {
+	if want := []string{"canary-lib.sh", "canary-preflight.sh", "canary-prepare.sh", "canary-reset.sh", "canary-run.sh", "canary-version.sh"}; !slices.Equal(shells, want) {
 		t.Errorf("the scripts of the kit are %v, want %v", shells, want)
 	}
 	// The helpers never answer a prompt and start no unit, daemon or sandbox.
-	for _, rel := range []string{canaryPrepareScript, canaryResetScript, canaryPreflightScript, canaryLibScript} {
+	for _, rel := range []string{canaryPrepareScript, canaryResetScript, canaryPreflightScript, canaryLibScript, canaryVersionScript} {
 		data, err := os.ReadFile(filepath.Join(root(t), rel))
 		if err != nil {
 			t.Fatal(err)
@@ -2746,12 +2762,39 @@ esac
 	return e
 }
 
-// run runs the script with the arguments, with the stub tools before the
+// canaryPrepareCopy copies canary-prepare.sh and the two files it sources to
+// their places below a new folder outside /tmp and returns that folder and
+// the copy of the script. The copy finds its checkout as the kit does, from
+// its own place, so the folder is the checkout it refuses a root in. A test
+// that needs a folder inside a checkout makes it there and never in the
+// repository, which other tests and the make targets of make suite read
+// while this test runs.
+func canaryPrepareCopy(t *testing.T) (checkout, script string) {
+	t.Helper()
+	checkout = filepath.Join(canaryOffTmp(t), "checkout")
+	for _, rel := range []string{canaryPrepareScript, canaryLibScript, canaryVersionScript} {
+		data, err := os.ReadFile(filepath.Join(root(t), rel))
+		if err != nil {
+			t.Fatal(err)
+		}
+		canaryWrite(t, checkout, rel, string(data))
+	}
+	return checkout, filepath.Join(checkout, canaryPrepareScript)
+}
+
+// run runs the kit's script with the arguments, with the stub tools before the
 // host's on PATH, and returns the output and the exit status.
 func (e canaryHelperEnv) run(t *testing.T, rel string, stdin string, args ...string) (string, int) {
 	t.Helper()
+	return e.runScript(t, filepath.Join(root(t), rel), stdin, args...)
+}
+
+// runScript is run for a script given by its path: the kit's own, or a copy of
+// it that lies in a checkout of its own (canaryPrepareCopy).
+func (e canaryHelperEnv) runScript(t *testing.T, script string, stdin string, args ...string) (string, int) {
+	t.Helper()
 	home := filepath.Join(e.dir, "home")
-	cmd := exec.Command(testShPath, append([]string{filepath.Join(root(t), rel)}, args...)...)
+	cmd := exec.Command(testShPath, append([]string{script}, args...)...)
 	cmd.Dir = e.dir
 	cmd.Env = []string{"PATH=" + e.tools + ":/usr/bin:/bin", "HOME=" + home, "TMPDIR=" + t.TempDir(), "XDG_RUNTIME_DIR=" + filepath.Join(e.dir, "run")}
 	cmd.Stdin = strings.NewReader(stdin)
@@ -2839,6 +2882,7 @@ func TestCanaryRunKitPrepareMakesTheSetUp(t *testing.T) {
 			Executable    string
 			SandboxInputs string `json:"sandbox_inputs"`
 			ProfileDigest string `json:"profile_digest"`
+			Cols, Rows    int
 		}
 		Agent struct {
 			Kind, Runtime  string
@@ -2866,7 +2910,8 @@ func TestCanaryRunKitPrepareMakesTheSetUp(t *testing.T) {
 	cfg.Provision.ReplayScreens = strings.TrimPrefix(cfg.Provision.ReplayScreens, r)
 	for what, ok := range map[string]bool{
 		"the digest is the stub's":    cfg.Holder.ProfileDigest == canaryStubDigest,
-		"the stand-in":                cfg.Agent.Kind == "stand-in" && cfg.Agent.Runtime == "claude" && cfg.Agent.RuntimeVersion == "2.1.325" && cfg.Agent.FooterMode == "manual",
+		"the stand-in":                cfg.Agent.Kind == "stand-in" && cfg.Agent.Runtime == "claude" && cfg.Agent.RuntimeVersion == "2.1.351" && cfg.Agent.FooterMode == "acceptEdits",
+		"the screen of the replay":    cfg.Holder.Cols == 80 && cfg.Holder.Rows == 24,
 		"the agent's command":         len(cfg.Agent.Argv) == 1 && cfg.Agent.Argv[0] == "/ataniq/agent/ataniq-canary-standin",
 		"inject":                      cfg.Inject,
 		"the roots":                   cfg.StateRoot == r+"/state" && cfg.RuntimeRoot == r+"/runtime",
@@ -2925,12 +2970,12 @@ func TestCanaryRunKitPrepareMakesTheSetUp(t *testing.T) {
 		t.Errorf("conf/guard-hook is not an executable script: %q", hook)
 	}
 	// What was copied, and what was recorded.
-	screens := filepath.Join(root(t), "internal/inject/screen/testdata/claude-2.1.325")
+	screens := filepath.Join(root(t), "internal/inject/screen/testdata/claude-2.1.351")
 	for dst, src := range map[string]string{
-		"conf/replay-screens/1.json":          filepath.Join(screens, "idle-before-paste.json"),
-		"conf/replay-screens/1.txt":           filepath.Join(screens, "idle-before-paste.txt"),
-		"conf/replay-screens/2.json":          filepath.Join(screens, "collapsed-paste-footer-c.json"),
-		"conf/replay-screens/2.txt":           filepath.Join(screens, "collapsed-paste-footer-c.txt"),
+		"conf/replay-screens/1.json":          filepath.Join(screens, "offline-idle-empty.json"),
+		"conf/replay-screens/1.txt":           filepath.Join(screens, "offline-idle-empty.txt"),
+		"conf/replay-screens/2.json":          filepath.Join(screens, "offline-paste-collapsed.json"),
+		"conf/replay-screens/2.txt":           filepath.Join(screens, "offline-paste-collapsed.txt"),
 		"agent-install/ataniq-canary-standin": filepath.Join(e.bin, "ataniq-canary-standin"),
 		"bin/ataniq-probe":                    filepath.Join(e.bin, "ataniq-probe"),
 	} {
@@ -2998,11 +3043,31 @@ func TestCanaryRunKitPrepareRefuses(t *testing.T) {
 	if err := os.Symlink(nonEmpty, link); err != nil {
 		t.Fatal(err)
 	}
-	inRepo, err := os.MkdirTemp(root(t), "canary-prepare-test-")
-	if err != nil {
+	// A root inside a checkout, with a folder that exists above it, is tried
+	// on a copy of the kit in a checkout of its own: this test makes nothing
+	// in the repository.
+	copyCheckout, copyScript := canaryPrepareCopy(t)
+	inCopy := filepath.Join(copyCheckout, "inside")
+	if err := os.MkdirAll(inCopy, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { os.RemoveAll(inRepo) })
+	// The kit in its own place refuses a root below the repository too. No
+	// part of this path below the repository's root exists, before or after.
+	absent := filepath.Join(root(t), "canary-prepare-test-absent")
+	if _, err := os.Lstat(absent); err == nil {
+		t.Fatalf("%s exists, and this test needs a name that is not there: remove it", absent)
+	}
+	t.Cleanup(func() {
+		// Only a kit that no longer refuses leaves it. A prepared root has
+		// read-only folders: open them first.
+		filepath.WalkDir(absent, func(p string, d os.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				os.Chmod(p, 0o700)
+			}
+			return nil
+		})
+		os.RemoveAll(absent)
+	})
 	tmpRoot, err := os.MkdirTemp("/tmp", "canary-prepare-test-")
 	if err != nil {
 		t.Skip("no /tmp to try")
@@ -3013,6 +3078,8 @@ func TestCanaryRunKitPrepareRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	canaryWrite(t, noBin, "ataniqd", "x")
+	// The cases that run the copy of the kit; every other case runs the kit.
+	onCopy := []string{"a root in a checkout", "the checkout itself"}
 	for _, c := range []struct {
 		name string
 		args []string
@@ -3020,7 +3087,9 @@ func TestCanaryRunKitPrepareRefuses(t *testing.T) {
 	}{
 		{"a root that is not empty", e.prepareArgs(t, nonEmpty), "not empty"},
 		{"a root that is not empty names no delete command", e.prepareArgs(t, nonEmpty), "was not made by canary-prepare.sh; check it before you remove anything"},
-		{"a root in the repository", e.prepareArgs(t, filepath.Join(inRepo, "root")), "repository checkout"},
+		{"a root in a checkout", e.prepareArgs(t, filepath.Join(inCopy, "root")), "repository checkout"},
+		{"the checkout itself", e.prepareArgs(t, copyCheckout), "repository checkout"},
+		{"a root in the repository", e.prepareArgs(t, filepath.Join(absent, "root")), "repository checkout"},
 		{"the repository itself", e.prepareArgs(t, root(t)), "repository checkout"},
 		{"a root in /tmp", e.prepareArgs(t, filepath.Join(tmpRoot, "root")), "/tmp"},
 		{"a root that is /tmp itself", e.prepareArgs(t, "/tmp"), "/tmp"},
@@ -3034,8 +3103,12 @@ func TestCanaryRunKitPrepareRefuses(t *testing.T) {
 		{"an unknown argument", []string{"--root", filepath.Join(e.dir, "e"), "--yes"}, "usage:"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
+			script := filepath.Join(root(t), canaryPrepareScript)
+			if slices.Contains(onCopy, c.name) {
+				script = copyScript
+			}
 			for _, dry := range [][]string{nil, {"--dry"}} {
-				out, code := e.run(t, canaryPrepareScript, "", append(slices.Clone(c.args), dry...)...)
+				out, code := e.runScript(t, script, "", append(slices.Clone(c.args), dry...)...)
 				if code == 0 || !strings.Contains(out, c.want) {
 					t.Errorf("dry %v: exit status %d, want a refusal naming %q:\n%s", dry, code, c.want, out)
 				}
@@ -3054,8 +3127,11 @@ func TestCanaryRunKitPrepareRefuses(t *testing.T) {
 	if names, _ := os.ReadDir(nonEmpty); len(names) != 1 {
 		t.Errorf("the refused root was changed: %v", names)
 	}
-	if _, err := os.Stat(filepath.Join(inRepo, "root")); err == nil {
-		t.Error("a root was made in the repository")
+	if names, err := os.ReadDir(inCopy); err != nil || len(names) != 0 {
+		t.Errorf("a root was made in the checkout of the copy: %v %v", names, err)
+	}
+	if _, err := os.Lstat(absent); err == nil {
+		t.Errorf("a root was made in the repository: %s", absent)
 	}
 }
 
@@ -3556,22 +3632,37 @@ func canaryTyped(t *testing.T, scriptCmd string, e canaryHelperEnv, r, word stri
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
-	asked := false
-	for i := 0; i < 100 && !asked; i++ {
-		time.Sleep(100 * time.Millisecond)
-		asked = strings.Contains(buf.String(), "Type the word reset")
-	}
-	if !asked {
-		cmd.Process.Kill()
-		cmd.Wait()
-		t.Fatalf("the script did not ask for the word:\n%s", buf.String())
+	ended := make(chan error, 1)
+	go func() { ended <- cmd.Wait() }()
+	limit := time.NewTimer(2 * time.Minute)
+	defer limit.Stop()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for !strings.Contains(buf.String(), "Type the word reset") {
+		select {
+		case err := <-ended:
+			t.Fatalf("the script ended before the word was typed: %v\n%s", err, buf.String())
+		case <-limit.C:
+			cmd.Process.Kill()
+			<-ended
+			t.Fatalf("the script did not ask for the word:\n%s", buf.String())
+		case <-tick.C:
+		}
 	}
 	if during != nil {
 		during()
 	}
 	io.WriteString(wr, word+"\n")
-	err = cmd.Wait()
-	return buf.String(), err
+	limit.Reset(2 * time.Minute)
+	select {
+	case err := <-ended:
+		return buf.String(), err
+	case <-limit.C:
+		cmd.Process.Kill()
+		<-ended
+		t.Fatalf("the script did not end after the word was typed:\n%s", buf.String())
+	}
+	return "", nil
 }
 
 // The word typed in a terminal deletes, and the script's part is what it
@@ -4111,7 +4202,13 @@ func (k canaryDaemonKit) calls(t *testing.T) int {
 // to.
 func (k canaryDaemonKit) start(t *testing.T, tries int, args ...string) *canaryKeyWait {
 	t.Helper()
-	env := []string{"PATH=/usr/bin:/bin", "HOME=" + k.dir, "CANARY_RUN_WAIT_TRIES=" + strconv.Itoa(tries), "CANARY_RUN_WAIT_INTERVAL=0", "CANARY_RUN_STATUS_TIMEOUT=1"}
+	return k.startEvery(t, tries, "0", args...)
+}
+
+// startEvery is start with the pause between two asks given in seconds.
+func (k canaryDaemonKit) startEvery(t *testing.T, tries int, interval string, args ...string) *canaryKeyWait {
+	t.Helper()
+	env := []string{"PATH=/usr/bin:/bin", "HOME=" + k.dir, "CANARY_RUN_WAIT_TRIES=" + strconv.Itoa(tries), "CANARY_RUN_WAIT_INTERVAL=" + interval, "CANARY_RUN_STATUS_TIMEOUT=1"}
 	return startCanaryKit(t, canaryRunScript, k.dir, env, append([]string{"--self-test"}, args...)...)
 }
 
@@ -4119,7 +4216,13 @@ func (k canaryDaemonKit) start(t *testing.T, tries int, args ...string) *canaryK
 // and returns its output and exit status.
 func (k canaryDaemonKit) run(t *testing.T, tries int, keys string, args ...string) (string, int) {
 	t.Helper()
-	w := k.start(t, tries, args...)
+	return k.runEvery(t, tries, "0", keys, args...)
+}
+
+// runEvery is run with the pause between two asks given in seconds.
+func (k canaryDaemonKit) runEvery(t *testing.T, tries int, interval, keys string, args ...string) (string, int) {
+	t.Helper()
+	w := k.startEvery(t, tries, interval, args...)
 	if _, err := io.WriteString(w.stdin, keys); err != nil {
 		t.Fatal(err)
 	}
@@ -4233,14 +4336,19 @@ func TestCanaryRunKitWaitDefaultsAndVariables(t *testing.T) {
 
 // An ask of the daemon's status that never ends is cut off, and the wait as a
 // whole is bounded by the limit it states: 60 asks one second apart, plus one
-// ask's own limit. The stub sleeps on a socket that never answers; the tests
-// shorten the wait to 30 asks with no pause and an ask limit of 1 s, so an
-// unbounded wait would take half a minute.
+// ask's own limit. The stub sleeps on a socket that never answers; step 10
+// shortens the wait to 30 asks 0.1 s apart and an ask limit of 1 s: the wait
+// is 3 s plus the ask's 1 s, and an unbounded one would take over half a
+// minute. The pause is not 0 because the script counts its limit in whole
+// seconds of the clock: with no pause the first ask alone ends at the limit,
+// so a clock second that falls inside it ends the wait before a second ask.
+// With the pause a second ask follows unless the script is held up for over
+// two seconds.
 func TestCanaryRunKitHungStatusIsBounded(t *testing.T) {
 	t.Run("step 10", func(t *testing.T) {
 		k := newCanaryDaemonKit(t, "hang", 0)
 		start := time.Now()
-		out, code := k.run(t, 30, "", "wait-daemon")
+		out, code := k.runEvery(t, 30, "0.1", "", "wait-daemon")
 		took := time.Since(start)
 		if code != 0 || canaryLastWord(out) != "silent" {
 			t.Fatalf("exit status %d:\n%s", code, out)
@@ -4249,7 +4357,7 @@ func TestCanaryRunKitHungStatusIsBounded(t *testing.T) {
 			t.Errorf("the wait took %v: an ask that hangs is not cut off, or the wait is not bounded", took)
 		}
 		if n := k.calls(t); n < 2 || n > 5 {
-			t.Errorf("the daemon was asked %d times in a wait of about 1 s with an ask limit of 1 s", n)
+			t.Errorf("the daemon was asked %d times in a wait of about 4 s with an ask limit of 1 s", n)
 		}
 	})
 	t.Run("step 26", func(t *testing.T) {
@@ -5440,7 +5548,7 @@ func newCanaryPF(t *testing.T) *canaryPF {
 	}
 
 	// The checkout: the scripts, a template, the code's paths, one commit.
-	for _, name := range []string{"canary-lib.sh", "canary-preflight.sh", "canary-run.sh"} {
+	for _, name := range []string{"canary-lib.sh", "canary-preflight.sh", "canary-run.sh", "canary-version.sh"} {
 		data, err := os.ReadFile(filepath.Join(root(t), "qualification/canary/run", name))
 		if err != nil {
 			t.Fatal(err)

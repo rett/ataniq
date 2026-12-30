@@ -75,6 +75,58 @@
 // the receipt, so that an effect that happened is not reported as a refusal.
 // Any other result keeps the full recheck.
 //
+// # Sending a message to a lead
+//
+// [OpLeadSend] carries a [LeadSend], the only request of this package with
+// the text of a message. Its record, [LeadSend.Command], holds the text's
+// SHA-256 instead: a receipt, a [ReceiptLookup], an error and a log line carry
+// the digest, the length, the time and the outcome, never the text.
+// [CheckSendText] applies the body rules except the one against a forged
+// header, which this package cannot apply: the lead's holder applies it before
+// it writes anything, and the daemon relies on the holder for it.
+//
+// The receipt of a send that the daemon refused as [SendUnsettled] names, in
+// "uncertain_id", the message that the daemon holds the launch for. The
+// journal does not keep the member, so a receipt read again lacks it. It is
+// also left out when that message has the refused command's own ID; the next
+// refusal, of a send with a new ID, names it. Naming that message in a later
+// send is the operator's statement that they looked at it: a client names it
+// only after the operator confirmed.
+//
+// The window status of a row names the operations a window request for it may
+// name in "offered_ops". A daemon includes the member only when it offers an
+// operation beyond stop and start, and such a daemon needs a desk of the same
+// release or newer: an older desk refuses the whole status when the member is
+// present. A status without it offers stop and start only.
+//
+// # Interrupting a lead
+//
+// [OpLeadInterrupt] asks for one key to be written to a lead: the lead's
+// holder writes it, and nothing else is sent. It is a [LeadCommand] with the
+// fields of a stop, and its word in a window request and in "offered_ops" is
+// [WindowOpInterrupt]. An interrupt answers no dialog with yes and approves
+// nothing. A receipt of "done" says that the key was written, and nothing
+// about what the lead's turn did with it.
+//
+// The receipt of "not-done" has [InterruptDisabled] (the lead's holder writes
+// no interrupt) or [InterruptBusy] (nothing was written; it may be tried
+// again), and may have a reason that other commands have. The receipt of
+// "uncertain" may also have a reason that other commands have, such as
+// "in-progress"; only [InterruptUnproven] means that it is not known whether
+// the key reached the lead and that no later lookup says more, so the
+// operator decides.
+//
+// An interrupt refused before its admission is answered [CodeInterruptRefused]
+// with a reason of the list of [CodeSendRefused], never a second list: nothing
+// was admitted, and nothing reached the lead. [InterruptRefusalReason] reads
+// it. The server tells it even when the capability of the interrupt ended
+// while the handler ran. An interrupt whose capability is gone before the
+// handler runs is answered "forbidden", as a stop is. The desk cannot tell
+// that answer from one given after an admission, so every "forbidden" or
+// "internal" and a malformed reply leave the outcome unknown to it. The daemon's spacing for one lead is [InterruptSpacing]; the
+// desk withholds its key for that time, because the refusal for the rate is
+// counted and a few counted refusals close the window.
+//
 // # Desk stream kinds
 //
 // A [ManagedServer] with a [ManagedOptions].Gate serves two kinds of stream.
@@ -87,8 +139,8 @@
 // refuse) and what follows from it; the server only closes a refused stream.
 // A control stream then serves the requests of version 2 as before. A view
 // stream carries "token", asks [ControlGate.ResolveView] for the parent
-// control stream and the one target, and opens only when that parent is a
-// live control stream of the same principal. It accepts no request (a line
+// control stream, target and launch, and opens only with both IDs and a
+// live parent of the same principal. It accepts no request (a line
 // from the peer ends it with "forbidden"), carries only the frames that the
 // [ManagedOptions].ServeView callback sends with [ViewStream.Send], and ends
 // when its parent ends, with [CloseParent]. The callback reads the principal

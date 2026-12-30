@@ -1,0 +1,1 @@
+refused: memory LINE 2: not a name of letters, digits and . _ - that starts with a letter or a digit, ends in .md and has at most 100 bytes

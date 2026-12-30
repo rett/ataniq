@@ -24,13 +24,13 @@ func (h *deskOperations) windowOperation(ctx context.Context, target, op string,
 	}
 	switch op {
 	case clientapi.OpWindowRequest:
-		return h.requestWindow(p, conn, target, raw)
-	case clientapi.OpWindowStatus:
+		return h.requestWindow(ctx, p, conn, target, raw)
+	case clientapi.OpWindowStatus, clientapi.OpWindowStopStatus:
 		launch, ok := clientapi.DecodeWindowStatusParams(raw)
-		if !ok {
+		if !ok || (op == clientapi.OpWindowStopStatus && launch == "") {
 			return nil, controlForbidden
 		}
-		return h.windowStatus(p, conn, target, launch)
+		return h.windowStatus(ctx, p, conn, target, launch, op)
 	}
 	if !clientapi.EmptyWindowParams(raw) {
 		return nil, controlForbidden
@@ -43,16 +43,42 @@ func (h *deskOperations) windowOperation(ctx context.Context, target, op string,
 	} else {
 		err = h.m.desk.CloseFromConsole(p, conn)
 	}
-	if err != nil {
+	if err != nil && !errors.Is(err, deskcontrol.ErrRevocationUnrecorded) {
 		return nil, controlForbidden
 	}
-	if !h.m.journal.Available() {
+	if err != nil || !h.m.journal.Available() {
 		receipt.Journal = "unavailable"
 	}
 	return receipt, nil
 }
 
-func (h *deskOperations) requestWindow(p clientapi.Principal, conn clientapi.ConnID, target string, raw json.RawMessage) (any, *clientapi.ErrorBody) {
+// Check the grant independently for hello and for the read. The caller
+// supplies a current row from this principal's directory in both cases.
+func (h *deskOperations) rootStopStatus(st deskcontrol.State, p clientapi.Principal, conn clientapi.ConnID, row clientapi.DirectoryRow) (clientapi.DeskStopStatus, bool) {
+	w := st.Window
+	if !st.HasConn || st.Conn != conn || st.Locked || w == nil || !w.BreakGlass ||
+		w.Principal != p || w.Conn != conn || w.Request != "" || w.Epoch == 0 ||
+		!slices.Contains(w.Ops, deskcontrol.OpStop) || row.Target == "" || row.Launch == nil || !row.Launch.Valid() ||
+		!slices.Contains(w.Targets, deskcontrol.TargetRef{Target: deskcontrol.Target(row.Target), Launch: rowLaunch(row)}) {
+		return clientapi.DeskStopStatus{}, false
+	}
+	// Keep the wall deadline stable across confirmation reads. Also
+	// enforce the elapsed limits even if the wall clock moved backwards.
+	now, wall := h.replyTime()
+	expires := w.AbsoluteDeadline.Round(0)
+	if w.IdleDeadline.Round(0).Before(expires) {
+		expires = w.IdleDeadline.Round(0)
+	}
+	if !now.Before(w.IdleDeadline) || !now.Before(w.AbsoluteDeadline) || !wall.Before(expires) {
+		return clientapi.DeskStopStatus{}, false
+	}
+	return clientapi.DeskStopStatus{
+		Version: 1, Target: row.Target, Launch: row.Launch.ID(), Epoch: w.Epoch,
+		ExpiresAt: expires, Coordinators: row.Coordinators,
+	}, true
+}
+
+func (h *deskOperations) requestWindow(ctx context.Context, p clientapi.Principal, conn clientapi.ConnID, target string, raw json.RawMessage) (any, *clientapi.ErrorBody) {
 	params, ok := clientapi.DecodeWindowRequest(raw)
 	if !ok || !slices.ContainsFunc(params.Targets, func(ref clientapi.WindowTarget) bool { return ref.Target == target }) {
 		return nil, controlForbidden
@@ -63,6 +89,20 @@ func (h *deskOperations) requestWindow(p clientapi.Principal, conn clientapi.Con
 	}
 	for _, op := range params.Ops {
 		req.Ops = append(req.Ops, deskcontrol.Op(op))
+	}
+	// A window may list send, or interrupt, only for leads that are offered it
+	// now, asked once each for each of the two within one bound for all of
+	// them (sendQuestionBound). A desk composed without an operation refuses
+	// it itself, as before.
+	send := h.m.sendBuilt && slices.Contains(req.Ops, deskcontrol.OpSend)
+	interrupt := h.m.interruptBuilt && slices.Contains(req.Ops, deskcontrol.OpInterrupt)
+	if send || interrupt {
+		bounded, cancel := context.WithTimeout(ctx, sendQuestionBound)
+		offered := (!send || h.offersSend(bounded, p, req.Targets...)) && (!interrupt || h.interrupts.offers(bounded, p, req.Targets...))
+		cancel()
+		if !offered {
+			return nil, controlForbidden
+		}
 	}
 	cards := h.m.cards.Load()
 	if cards == nil || !cards.Reachable() {
@@ -107,7 +147,7 @@ func (h *deskOperations) requestWindow(p clientapi.Principal, conn clientapi.Con
 	}{info.ID, card.Code, pendingExpiry(card.ExpiresAt, now, wallNow), max(0, card.ExpiresAt.Sub(now))}, nil
 }
 
-func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.ConnID, target, launch string) (any, *clientapi.ErrorBody) {
+func (h *deskOperations) windowStatus(ctx context.Context, p clientapi.Principal, conn clientapi.ConnID, target, launch, op string) (any, *clientapi.ErrorBody) {
 	rows := h.m.rowsOf(p)
 	i := slices.IndexFunc(rows, func(r clientapi.DirectoryRow) bool { return r.Target == target })
 	if i < 0 {
@@ -118,12 +158,18 @@ func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.Conn
 		return nil, controlForbidden
 	}
 	st := h.m.desk.State(p)
+	if op == clientapi.OpWindowStopStatus {
+		if s, ok := h.rootStopStatus(st, p, conn, row); ok {
+			return s, nil
+		}
+		return nil, controlForbidden
+	}
 	if !st.HasConn || st.Conn != conn {
 		return nil, controlForbidden
 	}
 	s := clientapi.DeskWindowStatus{Version: 1, Target: target, Launch: launch, Locked: st.Locked, Coordinators: row.Coordinators, DialogWaiting: row.DialogWaiting}
 	if w := st.Window; w != nil {
-		if w.Conn != conn || w.Request == "" {
+		if w.BreakGlass || w.Conn != conn || w.Request == "" {
 			return nil, controlForbidden
 		}
 		for _, held := range w.Targets {
@@ -174,6 +220,26 @@ func (h *deskOperations) windowStatus(p clientapi.Principal, conn clientapi.Conn
 			if s.PendingID == id {
 				s.PendingID, s.ShortCode, s.PendingExpiresAt = "", "", nil
 			}
+		}
+	}
+	// The list is there only when it offers more than stop and start: the
+	// row's holder says, in one status call for each of the two, that it takes
+	// messages or an interrupt. Both calls share one sendQuestionBound. A
+	// status read is of this one row: no other row's holder is asked, and a
+	// holder that does not answer in time takes neither, so the read never
+	// waits on a holder longer than the bound and never fails for it.
+	if !st.Locked {
+		bounded, cancel := context.WithTimeout(ctx, sendQuestionBound)
+		defer cancel()
+		var more []string
+		if h.offersSend(bounded, p, ref) {
+			more = append(more, clientapi.WindowOpSend)
+		}
+		if h.interrupts.offers(bounded, p, ref) {
+			more = append(more, clientapi.WindowOpInterrupt)
+		}
+		if more != nil {
+			s.OfferedOps = append([]string{string(deskcontrol.OpStop), string(deskcontrol.OpStart)}, more...)
 		}
 	}
 	return s, nil

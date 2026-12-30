@@ -668,10 +668,14 @@ func TestGenesisRefusalsAreFixedNotes(t *testing.T) {
 			t.Errorf("%v: %d answers sent", c.err, answers)
 		}
 	}
-	// A note the app does not know shows nothing.
+	// A note the app does not know shows nothing; one it knows is shown.
 	r, _, s := genesisRig(t)
-	if page := r.getWith("/projects/"+testThread+"?note=%3Cscript%3E", s).Body.String(); strings.Contains(page, "note-line") || strings.Contains(page, "script%3E") {
+	const note = `class="panel ended" role="status">`
+	if page := r.getWith("/projects/"+testThread+"?note=%3Cscript%3E", s).Body.String(); strings.Contains(page, note) || strings.Contains(page, "answer-note") || strings.Contains(page, "script%3E") {
 		t.Error("an unknown note was shown")
+	}
+	if page := r.getWith("/projects/"+testThread+"?note=stale", s).Body.String(); !strings.Contains(page, note+"That round was already answered.") {
+		t.Error("a known note was not shown")
 	}
 }
 

@@ -12,8 +12,8 @@ package main
 //     session over the handed terminal, the attach and control service with
 //     the launch's binding and secret, start.sock in the hook folder, the
 //     canary of assertion 3 and the holder's filter, in that order;
-//   - the open rule: start.sock accepts no connection before the daemon is
-//     proven by an agreement (or by its proof, when proofOpensStart says so);
+//   - the open rule: start.sock hands off no connection before an agreement
+//     (or a proof, when proofOpensStart says so);
 //   - the start: RunHolder over the link and the status, then serving until
 //     the terminal ends or a stop comes (released; serve-ended when the
 //     service ends by itself) or until the refused phase was served
@@ -28,10 +28,12 @@ import (
 	"net"
 	"os"
 	"path"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"sync"
 	"sync/atomic"
+	"syscall"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -58,10 +60,8 @@ import (
 var managedRelease func(releaseContext) sandboxstart.Releaser
 
 // proofOpensStart, when set and true for the installed activation record,
-// lets the daemon's verified proof alone open start.sock. The untagged and
-// canary builds assign it nowhere (nil), so they open start.sock on the
-// agreement only; the dev launch build fills it in devlaunch_linux.go with the
-// dev rule (the proof opens it while the waiver lists pk4-client).
+// lets the daemon's verified proof alone open start.sock when no spec is
+// expected. Only the dev launch build fills it, for a waiver listing pk4-client.
 var proofOpensStart func(activation.Verified) bool
 
 // releaseContext is what the release seam is given to make its value. It
@@ -81,11 +81,13 @@ type releaseContext struct {
 	Load func() activation.State
 }
 
-// managedServer is what the holder uses of the attach and control service.
+// managedServer is what the holder uses of the attach and control service;
+// Record is for the optional parts of the session (partServer).
 type managedServer interface {
 	Serve() error
 	Close() error
 	SetStart(holderwire.StartStatus) error
+	Record(net.Conn) error
 }
 
 // The terminal's first size, the role lock's name in state/, and the longest
@@ -96,6 +98,63 @@ const (
 	managedRoleLock  = "role.lock"
 	refusedServeWait = 30 * time.Second
 )
+
+// The bounds of the end of a released start; managedStreamWait is for a terminal
+// that still lives, and the others are for one that has ended. An ordinary stop
+// ends the workload first and signals the holder second, so the stop time can
+// start to run at any moment of the others. Two limits set the stop time, and
+// SIGKILL follows each: the unit's TimeoutStopSec (leadunit.FixedProperties)
+// when systemd stops the unit, and leadlifecycle.TermWait when the daemon does.
+// Both are 2 s today.
+const (
+	// serveReturnWait is the longest the holder waits, once the terminal has
+	// ended, for the session to be done (its final record is written) and for
+	// the service to return, which it does once each viewer has taken the Exit
+	// frame, and once the control answers that it owes are given, for at most
+	// 250 ms (answerWait of internal/leadholder/serve) beside the viewers' time.
+	// The time begins when the session is done, or at a stop signal that
+	// comes between the terminal's end and that. So it takes at most 750 ms of
+	// the stop time. The two waits of startEndWait take at most 200 ms more. The
+	// rest is left for the closes, and for a final record that is still not
+	// written.
+	serveReturnWait = 750 * time.Millisecond
+	// startEndWait is the longest the holder waits, each time, for the line
+	// start-end of the event log. Once the terminal has ended it waits before it
+	// closes the starter's connection, because that close loses an End that has
+	// not been read. In every case it waits after the session is closed, for an
+	// End that was read and is not logged yet. A starter may never send its End.
+	startEndWait = 100 * time.Millisecond
+	// managedFlushWait is the longest the service waits for one viewer to take
+	// its last frames before it closes that connection. The viewers' times run
+	// together. It is well below serveReturnWait, so a viewer that does not
+	// read is closed by the service itself, which can still return in time
+	// unless the final record took the rest; the service's default is as long
+	// as the whole stop time.
+	managedFlushWait = 500 * time.Millisecond
+	// managedNoticeWait is the longest the service waits, at any time before
+	// the end, for a viewer that it removes, as one that is too slow, to take
+	// the notice that says why. A viewer that does not read again in that time
+	// sees its connection close without the notice. It takes nothing of the stop
+	// time: the end of the service waits for no removed viewer and closes its
+	// connection.
+	managedNoticeWait = 2 * time.Second
+	// managedStreamWait is the longest the session waits for the terminal's
+	// stream to end when the holder closes it while the terminal still lives,
+	// as after a stop signal. The final record is written only after that wait.
+	// The session's default is as long as the whole stop time, so the holder
+	// could be killed before it wrote the record. This bound leaves half of the
+	// stop time for the record. A terminal that ended by itself has no stream
+	// left to wait for.
+	//
+	// The session's Close also closes the terminal once the record is written.
+	// So a lead that is still ending then loses its terminal before the 2 s that
+	// its starter gives it (assert.StopTermWait) are over, and the last screen
+	// in the record is the one at the end of this wait.
+	managedStreamWait = 1 * time.Second
+)
+
+// startEndTimer is the timer of the waits of startEndWait. Only tests replace it.
+var startEndTimer = time.After
 
 // managedLaunch is what the checks before the seam found.
 type managedLaunch struct {
@@ -135,9 +194,9 @@ func nilRelease(r sandboxstart.Releaser) bool {
 }
 
 // serveManaged is everything after the handoff. It returns the exit status:
-// 0 after a released start whose terminal ended or that was stopped, 2 after a
-// refusal.
-func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
+// 0 after a clean stop or terminal end, 1 if final evidence failed, and
+// 2 after a refusal even when final evidence also failed.
+func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) (code int) {
 	defer h.drop()
 	sigc, stopSignals := d.signals()
 	defer stopSignals()
@@ -194,6 +253,7 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 	scfg := session.Config{
 		Role: rec.Role, Epoch: epoch, Build: build.Token(), AdoptedMaster: h.master,
 		Cols: managedCols, Rows: managedRows, RoleLock: path.Join(stateDir, managedRoleLock), StateDir: stateDir, Log: log,
+		StreamWait: managedStreamWait,
 	}
 	var capture startRefusal
 	capture.install(&scfg)
@@ -202,6 +262,12 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 	if nilRelease(rel) {
 		return notReady(rec).say(out)
 	}
+	// The optional parts of the session (managed_seam_linux.go): none in the
+	// untagged and canary builds. Their end runs on every path from here on,
+	// after the session is closed and before the event log is.
+	parts := prepareParts(managedParts, &scfg, partLaunch{Record: rec, Activation: l.act, Inputs: l.in.mi, Root: l.root, Layout: l.lay},
+		partNote(log, rec.Role, epoch), partJournal(out))
+	defer parts.end()
 
 	if d.tweakSession != nil {
 		d.tweakSession(&scfg)
@@ -213,21 +279,27 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 	}
 	var refusal holderwire.StartReason
 	defer func() {
-		sess.Close()
+		// Check Final once on every path, including a setup or start refusal.
+		code = closeManagedSession(sess, out, code)
 		capture.report(out, refusal)
 	}()
 
-	link := newStartLink(l.hookFD, l.unit.peer, d.managed.peers, l.act)
+	binding, intent := launchBinding(rec), d.managed.intent
+	link := newStartLink(l.hookFD, l.unit.peer, d.managed.peers, l.act, binding, intent)
 	defer link.Close()
 	newServer := d.managed.newServer
 	if newServer == nil {
 		newServer = func(c serve.Config) (managedServer, error) { return serve.New(c) }
 	}
+	var inject serve.InjectConfig
+	parts.serveConfig(&inject)
 	srv, err := newServer(serve.Config{
 		Session: sess, Enrolled: &serve.Enrolled{LaunchDir: launchDir}, Lead: rec.Role, Epoch: rec.RoleEpoch,
 		Runtime: in.Runtime, RuntimeVersion: in.RuntimeVersion, Log: log, Now: d.now, PackIdentities: registeredIdentities,
-		LaunchAuth:   &serve.LaunchAuth{Binding: launchBinding(rec), Secret: h.secret[:]},
-		DaemonProven: link.proven, StatusServed: status.served,
+		LaunchAuth: &serve.LaunchAuth{Binding: binding, Secret: h.secret[:]},
+		Launch:     intent.Want, LaunchPending: link.launch.BeginACK, LaunchAgreed: link.launch.Agreed,
+		DaemonProven: link.proven, StatusServed: status.served, FlushWait: managedFlushWait, NoticeWait: managedNoticeWait,
+		InjectConfig: inject,
 	})
 	clear(h.secret[:])
 	if err != nil {
@@ -321,15 +393,33 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 	if runHolder == nil {
 		runHolder = sandboxstart.RunHolder
 	}
-	started, err := runHolder(ctx, sandboxstart.HolderConfig{
-		Tuple: rec.Tuple(), InputsRaw: l.in.mi.Raw, Workspace: l.proj.workspace,
-		LaunchFolder: launchDir, HookFolder: l.hookPath, Host: host, Link: link, Status: status,
-		Unit:    assert.ManagedUnit{OwnCgroup: l.unit.cgroup, HolderUnit: rec.HolderUnit, Slice: l.unit.slice},
-		Release: rel,
-		// The render broker's gate folder of this build's layout: an inputs
-		// file that names sources.render_gate_dir must name exactly it.
-		RenderGateDir: l.lay.RenderSocketDir,
-	})
+	// The recordings folder of this build's layout, below the root as the
+	// launcher names it on the starter's command line: a holder path that
+	// both halves hide by path. A folder that is a link or lies below one,
+	// existing or missing, would let a bind reach it under another path, and
+	// one that cannot be checked proves nothing, so the start is refused
+	// here as RunHolder refuses one at validation, before the workload runs;
+	// a missing folder below plain folders hides nothing yet and goes on.
+	recordings := hostJoin(l.root, l.lay.RecordingsDir)
+	var started sandboxstart.HolderStarted
+	recordingsBad := checkRecordingsFolder(recordings) != nil
+	if recordingsBad {
+		_ = status.Set(holderwire.StartStatus{Phase: holderwire.StartRefused, Reason: holderwire.StartNotQualified})
+		link.Close()
+		err = &sandboxstart.ManagedError{Reason: holderwire.StartNotQualified, Step: recordingsStep, Err: errRecordingsFolder}
+	} else {
+		started, err = runHolder(ctx, sandboxstart.HolderConfig{
+			Binding: binding, InputsSHA256: l.in.mi.SHA256, Intent: intent, Evidence: link.launch.Evidence(),
+			Tuple: rec.Tuple(), InputsRaw: l.in.mi.Raw, Workspace: l.proj.workspace,
+			LaunchFolder: launchDir, HookFolder: l.hookPath, Host: host, Link: link, Status: status,
+			Unit:    assert.ManagedUnit{OwnCgroup: l.unit.cgroup, HolderUnit: rec.HolderUnit, Slice: l.unit.slice},
+			Release: rel,
+			// The render broker's gate folder of this build's layout: an inputs
+			// file that names sources.render_gate_dir must name exactly it.
+			RenderGateDir: l.lay.RenderSocketDir,
+			RecordingsDir: recordings,
+		})
+	}
 	if err != nil {
 		reason := holderwire.StartNoRelease
 		var me *sandboxstart.ManagedError
@@ -350,50 +440,168 @@ func serveManaged(l managedLaunch, h *handoff, d deps, out holderOut) int {
 		case <-serveEnded:
 		case <-sess.Done():
 		}
-		status := fault(codeStartRefused, "%s: the managed start was refused; nothing was released", reason).say(out)
+		text := "the managed start was refused; nothing was released"
+		if recordingsBad {
+			text = recordingsFolderText
+		}
+		status := fault(codeStartRefused, "%s: %s", reason, text).say(out)
 		// The optional dev line follows the ordinary one, so a journal with room for
 		// one line still gets the ordinary refusal.
 		devRefusedAt(out, err)
 		return status
 	}
 	refusal = ""
+	parts.start(sess, srv)
+	var startEnd chan struct{} // closed once the start-end line is logged or cannot be; nil without a starter
 	if started.Starter != nil {
 		waitEnd := d.managed.waitEnd
 		if waitEnd == nil {
 			waitEnd = (*sandboxstart.StarterConn).WaitEnd
 		}
+		startEnd = make(chan struct{})
 		go func() {
+			defer close(startEnd)
 			if end, err := waitEnd(started.Starter); err == nil {
 				_ = log.Append(eventlog.KindHolder, eventlog.EventState, eventlog.Fields{Role: rec.Role, Epoch: epoch, State: "start-end", Reason: end.Code})
 			}
 		}()
 	}
 	var end *managedFault
+	terminalEnded := false
 	select {
 	case <-sess.Done():
 	case <-stop.c:
+		// An ordinary stop signals the holder just after the workload's end, so
+		// the session may still be writing its final record: Done closes only
+		// after that, but the live stream fact is there already.
+		terminalEnded = sess.Facts().StreamEnded == session.Yes
 	case <-serveEnded:
-		// The service also ends when the session does, after its Done has
-		// closed, so both may be ready here: the terminal's end wins.
-		select {
-		case <-sess.Done():
-		default:
-			end = fault(codeServeEnded, "the attach and control service ended by itself after the release")
-		}
+		end = fault(codeServeEnded, "the attach and control service ended by itself after the release")
+	}
+	// The service also ends when the session does, after its Done has closed,
+	// and a stop signal can come at the same moment, so more than one may have
+	// been ready there: the terminal's end wins.
+	select {
+	case <-sess.Done():
+		terminalEnded, end = true, nil
+	default:
+	}
+	if terminalEnded {
+		awaitServe(sess.Done(), serveEnded, d.managed.serveTimer)
 	}
 	// The order of the serve brief, whatever ended the wait: the service,
 	// the starter's connection (when the starter sees it end, it stops the
 	// lead), the link, the session. The deferred closes then return at once.
 	srv.Close()
 	if started.Starter != nil {
+		if terminalEnded {
+			// The starter sends its End once the lead has exited, which is
+			// close to the terminal's end. With a live terminal there is
+			// nothing to wait for: this close is what stops the lead.
+			awaitStartEnd(startEnd)
+		}
 		started.Starter.Close()
 	}
 	link.Close()
 	sess.Close()
+	if startEnd != nil {
+		// Before the event log is closed, and after the final record.
+		awaitStartEnd(startEnd)
+	}
 	if end != nil {
 		return end.say(out)
 	}
 	return exitOK
+}
+
+// awaitServe runs when the terminal has ended. It waits for the session to be
+// done, which it may not be yet at a stop signal, and then for the service,
+// which ends by itself once the session is done: a Close now would cut the
+// viewers off before the Exit frame, and would also cut off a control answer
+// that is still owed. Both waits share one timer of
+// serveReturnWait (nil is time.After), and at its end the holder goes on. A stop
+// signal changes nothing: an ordinary stop signals the holder at just this
+// moment.
+func awaitServe(done, serveEnded <-chan struct{}, timer func(time.Duration) <-chan time.Time) {
+	if timer == nil {
+		timer = time.After
+	}
+	bound := timer(serveReturnWait)
+	for _, ended := range []<-chan struct{}{done, serveEnded} {
+		select {
+		case <-ended:
+		case <-bound:
+			return
+		}
+	}
+}
+
+// awaitStartEnd waits for logged, for at most startEndWait.
+func awaitStartEnd(logged <-chan struct{}) {
+	select {
+	case <-logged:
+	case <-startEndTimer(startEndWait):
+	}
+}
+
+type managedSession interface {
+	Close() error
+	Final() (session.FinalRecord, error)
+}
+
+// Close waits for the session's final writes. On the released path the
+// ordered shutdown has already closed the session, so Close returns at once.
+func closeManagedSession(sess managedSession, out holderOut, code int) int {
+	sess.Close()
+	_, err := sess.Final()
+	return evidenceOutcome(out, code, err, nil)
+}
+
+// recordingsStep is the step of the holder's own refusal of the recordings
+// folder, before RunHolder; recordingsFolderText is its fault text, after the
+// reason not-qualified, which names no path.
+const (
+	recordingsStep       = "recordings-folder"
+	recordingsFolderText = "the host's recordings folder is a symbolic link, lies below one or cannot be checked; nothing was released"
+)
+
+// errRecordingsFolder is the cause of that refusal.
+var errRecordingsFolder = errors.New("the recordings folder is not its own real path")
+
+// checkRecordingsFolder refuses a recordings folder whose path as written is
+// not its real path. It looks up the folder, or, when the folder is missing,
+// the deepest of its ancestors that exists, and refuses when that path is a
+// symbolic link, is reached through a link of an ancestor, or cannot be looked
+// up for any reason but its absence (a regular file on the way, a denied
+// search). The sandbox start compares the holder paths as written and never
+// resolves them, while a bind's source is judged by its real path: a missing
+// folder below a linked ancestor would let a lead definition bind the link's
+// target, in which the folder appears once root makes it during the run. A
+// missing folder below ancestors that are their own real paths hides nothing
+// yet and is not refused. Nothing here makes a folder, and nothing is opened.
+func checkRecordingsFolder(dir string) error {
+	if !path.IsAbs(dir) || path.Clean(dir) != dir {
+		return errRecordingsFolder
+	}
+	p := dir
+	for {
+		var st unix.Stat_t
+		err := unix.Lstat(p, &st)
+		if err == nil {
+			if st.Mode&unix.S_IFMT == unix.S_IFLNK {
+				return errRecordingsFolder
+			}
+			break
+		}
+		if !errors.Is(err, unix.ENOENT) || p == "/" {
+			return errRecordingsFolder
+		}
+		p = path.Dir(p)
+	}
+	if resolved, err := filepath.EvalSymlinks(p); err != nil || resolved != p {
+		return errRecordingsFolder
+	}
+	return nil
 }
 
 // knownStartReason reports a reason of the closed list.
@@ -517,8 +725,8 @@ var (
 )
 
 // startLink is start.sock as the start sequence sees it: one acceptor for the
-// listener's life, which closes every connection with no byte while the link
-// is not open, and hands each one to Accept once it is.
+// listener's life. During the first authenticated ACK it holds a dial without
+// reading or writing. Otherwise it closes early dials immediately.
 type startLink struct {
 	dirfd      int
 	managed    hookport.Managed
@@ -527,8 +735,8 @@ type startLink struct {
 	act        activation.Verified
 
 	mu       sync.Mutex
-	open     bool
-	opened   chan struct{}
+	launch   *sandboxstart.LaunchGate
+	opened   <-chan struct{}
 	ln       net.Listener
 	gate     startwire.FileID
 	incoming chan net.Conn
@@ -539,23 +747,17 @@ type startLink struct {
 // newStartLink is the link of the hook folder open at dirfd, for the
 // workload peer m, under the open rule of the build and the installed
 // activation record act. attach gives it its listener.
-func newStartLink(dirfd int, m hookport.Managed, peers hookport.PeerReader, act activation.Verified) *startLink {
+func newStartLink(dirfd int, m hookport.Managed, peers hookport.PeerReader, act activation.Verified, binding holderwire.LaunchBinding, intent sandboxstart.LaunchIntent) *startLink {
+	launch := sandboxstart.NewLaunchGate(binding, intent)
 	return &startLink{dirfd: dirfd, managed: m, peers: peers, proofOpens: proofOpensStart, act: act,
-		opened: make(chan struct{}), incoming: make(chan net.Conn), done: make(chan struct{})}
+		launch: launch, opened: launch.Opened(), incoming: make(chan net.Conn), done: make(chan struct{})}
 }
 
-// proven is the service's DaemonProven, the open rule: the agreement opens
-// the link, and the proof only when proofOpensStart says so. It returns at
-// once and reads no file.
+// Only the dev waiver can act on a proof. The agreement notification alone
+// carries no bytes and can never open the link.
 func (l *startLink) proven(kind serve.ProvenKind) {
-	if kind != serve.ProvenAgreement && (kind != serve.ProvenProof || l.proofOpens == nil || !l.proofOpens(l.act)) {
-		return
-	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	if !l.open {
-		l.open = true
-		close(l.opened)
+	if kind == serve.ProvenProof && l.proofOpens != nil && l.proofOpens(l.act) {
+		l.launch.WaivedProof()
 	}
 }
 
@@ -574,10 +776,7 @@ func (l *startLink) acceptLoop(ln net.Listener) {
 		if err != nil {
 			return
 		}
-		l.mu.Lock()
-		open := l.open
-		l.mu.Unlock()
-		if !open {
+		if !l.launch.WaitOpen(l.done) {
 			c.Close()
 			continue
 		}
@@ -618,6 +817,7 @@ func (l *startLink) Gate() startwire.FileID {
 func (l *startLink) Close() error {
 	var err error
 	l.once.Do(func() {
+		l.launch.Close()
 		close(l.done)
 		l.mu.Lock()
 		ln, gate := l.ln, l.gate
@@ -662,6 +862,19 @@ func (c *linkConn) Admit() error {
 	}
 	c.admitted.Store(true)
 	return nil
+}
+
+// SyscallConn borrows the admitted Unix socket for delivery's sendmsg.
+// Keep the same connection (and its gate-noise reader) throughout.
+func (c *linkConn) SyscallConn() (syscall.RawConn, error) {
+	if c == nil || !c.admitted.Load() {
+		return nil, errNotAdmitted
+	}
+	u, ok := c.Conn.(*net.UnixConn)
+	if !ok || u == nil {
+		return nil, errors.New("start.sock's connection is not a unix connection")
+	}
+	return u.SyscallConn()
 }
 
 func (c *linkConn) Read(p []byte) (int, error) {

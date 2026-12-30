@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	cp "ataniq/internal/checkpoint"
 	"ataniq/internal/checkpoint/durable"
@@ -144,6 +145,8 @@ func TestReclaimOwnerCommands(t *testing.T) {
 	must(t, err)
 	w, err := cp.NewMemory(c.Slot.Witness, c.Identity.Epoch, key)
 	must(t, err)
+	// Freeze the lease because the no-op checks compare all of SlotInfo, including Remaining.
+	w.SetClock(func() time.Time { return time.Unix(1_800_000_000, 0) })
 	must(t, w.Grant(c.Slot, homePin, true))
 	root := enrollment.FileRoot{Path: t.TempDir()}
 	must(t, os.Chmod(root.Path, 0700))

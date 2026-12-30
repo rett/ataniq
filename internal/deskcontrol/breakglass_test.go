@@ -9,7 +9,7 @@ import (
 )
 
 // The tests of break-glass windows and of the list of control connections.
-// Every top-level name here starts with bg.
+// Every top-level helper here starts with bg.
 
 // bgReq is a break-glass request of p on conn for the targets, stop only, for
 // five minutes.
@@ -58,6 +58,64 @@ func bgUnchanged(r *rig, p Principal, epoch uint64, st State, ev, h int) {
 		r.t.Fatalf("epoch %d, was %d", got, epoch)
 	}
 	r.noneSince(ev, h)
+}
+
+// Root's window needs no card, so it never holds an operation that writes to
+// a lead, even in a phase that has them.
+func TestBreakGlassOnlyStops(t *testing.T) {
+	for _, phase := range []struct {
+		name string
+		mod  []func(*Config)
+	}{{"phase 1", nil}, {"every operation built", []func(*Config){allOps}}} {
+		t.Run(phase.name, func(t *testing.T) {
+			r := newRig(t, phase.mod...)
+			r.rows.set(deskP, "a", "L1")
+			conn := r.connect(deskP)
+			st, epoch := r.d.State(deskP), r.d.pr[deskP].epoch
+			ev, h := r.mark()
+			var l bgLog
+			for _, ops := range [][]Op{
+				{OpSend}, {OpInterrupt}, {OpStop, OpSend}, {OpInterrupt, OpStop}, {OpInterrupt, OpSend, OpStop}, {OpSend, OpSend},
+			} {
+				req := bgReq(deskP, conn, "a")
+				req.Ops = ops
+				if _, err := r.d.BreakGlass(req, l.log); !errors.Is(err, ErrBreakGlassStopOnly) {
+					t.Fatalf("ops %v: %v", ops, err)
+				}
+			}
+			twice := bgReq(deskP, conn, "a")
+			twice.Ops = []Op{OpStop, OpStop}
+			if _, err := r.d.BreakGlass(twice, l.log); !errors.Is(err, ErrOpNotAllowed) {
+				t.Fatalf("stop twice: %v", err)
+			}
+			if len(l.got) != 0 {
+				t.Fatal("log called on a refusal")
+			}
+			bgUnchanged(r, deskP, epoch, st, ev, h)
+
+			if w := bgOpen(r, bgReq(deskP, conn, "a")); !slices.Equal(w.Ops, []Op{OpStop}) {
+				t.Fatalf("ops %v", w.Ops)
+			}
+			for _, op := range []Op{OpSend, OpInterrupt} {
+				if _, err := r.d.Authorize(deskP, conn, ref("a", "L1"), op); !errors.Is(err, ErrOpNotAllowed) {
+					t.Fatalf("Authorize(%s): %v", op, err)
+				}
+			}
+			if _, err := r.d.Authorize(deskP, conn, ref("a", "L1"), OpStop); err != nil {
+				t.Fatalf("Authorize(stop): %v", err)
+			}
+		})
+	}
+
+	t.Run("a phase without stop", func(t *testing.T) {
+		r := newRig(t, func(c *Config) { c.Ops = []Op{OpSend} })
+		r.rows.set(deskP, "a", "L1")
+		conn := r.connect(deskP)
+		var l bgLog
+		if _, err := r.d.BreakGlass(bgReq(deskP, conn, "a"), l.log); !errors.Is(err, ErrOpNotAllowed) || len(l.got) != 0 {
+			t.Fatalf("stop: %v, log %v", err, l.got)
+		}
+	})
 }
 
 func init() {
@@ -259,37 +317,6 @@ func init() {
 					t.Fatalf("StartRequest: %v", err)
 				}
 			})
-		}
-	})
-
-	n4("BreakGlassOpsWithinPhase", func(t *testing.T) {
-		r := newRig(t)
-		r.rows.set(deskP, "a", "L1")
-		conn := r.connect(deskP)
-		for _, ops := range [][]Op{{OpSend}, {OpInterrupt}, {OpStop, OpSend}, {OpStop, OpStop}} {
-			req := bgReq(deskP, conn, "a")
-			req.Ops = ops
-			if _, err := r.d.BreakGlass(req, func(Window) error { return nil }); !errors.Is(err, ErrOpNotAllowed) {
-				t.Fatalf("phase 1 ops %v: %v", ops, err)
-			}
-		}
-		if w := bgOpen(r, bgReq(deskP, conn, "a")); !slices.Equal(w.Ops, []Op{OpStop}) {
-			t.Fatalf("ops %v", w.Ops)
-		}
-
-		r2 := newRig(t, allOps)
-		r2.rows.set(deskP, "a", "L1")
-		conn2 := r2.connect(deskP)
-		req := bgReq(deskP, conn2, "a")
-		req.Ops = []Op{OpInterrupt, OpSend, OpStop}
-		w := bgOpen(r2, req)
-		if !slices.Equal(w.Ops, []Op{OpStop, OpSend, OpInterrupt}) {
-			t.Fatalf("phase 2 ops %v", w.Ops)
-		}
-		for _, op := range []Op{OpStop, OpSend, OpInterrupt} {
-			if _, err := r2.d.Authorize(deskP, conn2, ref("a", "L1"), op); err != nil {
-				t.Fatalf("Authorize(%s): %v", op, err)
-			}
 		}
 	})
 

@@ -1,6 +1,7 @@
 package systemdmgr
 
 import (
+	"net/netip"
 	"os"
 	"strings"
 	"testing"
@@ -142,7 +143,18 @@ func (f *boundFix) workload(t *testing.T, tuple unitid.Tuple, parent string) lea
 	s.User, s.Group = f.user.workload, f.user.workload
 	slave := fixPipe(t)
 	s.Stdio = &leadunit.Stdio{Input: slave, Output: slave, Error: slave}
+	s.Network = fixNetwork()
 	return s
+}
+
+// fixNetwork is the network limit of every workload of the fixture: one IPv4
+// and one IPv6 prefix denied and one allowed, which the goldens write out word
+// by word. The unit proof's self-test has the same three.
+func fixNetwork() *leadunit.Network {
+	return &leadunit.Network{
+		Deny:  []netip.Prefix{netip.MustParsePrefix("192.0.2.0/24"), netip.MustParsePrefix("::/0")},
+		Allow: []netip.Prefix{netip.MustParsePrefix("::1/128")},
+	}
 }
 
 // wantLeadHolderArgv is the whole system-scope argv of the lead's holder,
@@ -181,7 +193,7 @@ func (f *boundFix) wantLeadHolderArgv(t *testing.T) []string {
 }
 
 // wantLeadWorkloadArgv is the whole system-scope argv of the lead's workload,
-// written out. 22 properties.
+// written out. 24 properties.
 func (f *boundFix) wantLeadWorkloadArgv(t *testing.T) []string {
 	t.Helper()
 	l := f.l
@@ -191,7 +203,7 @@ func (f *boundFix) wantLeadWorkloadArgv(t *testing.T) []string {
 	return []string{
 		"busctl", "--system", "--timeout=5s", "--", "call",
 		"org.freedesktop.systemd1", "/org/freedesktop/systemd1", "org.freedesktop.systemd1.Manager",
-		"StartTransientUnit", "ssa(sv)a(sa(sv))", unit, "fail", "22",
+		"StartTransientUnit", "ssa(sv)a(sa(sv))", unit, "fail", "24",
 		"Type", "s", "exec",
 		"CollectMode", "s", "inactive-or-failed",
 		"KillMode", "s", "control-group",
@@ -207,6 +219,11 @@ func (f *boundFix) wantLeadWorkloadArgv(t *testing.T) []string {
 		"Group", "s", f.user.workload,
 		"Slice", "s", f.slc,
 		"Conditions", "a(sbbs)", "1", "ConditionPathExists", "false", "false", l.LauncherRun + "/go/" + unit,
+		"IPAddressDeny", "a(iayu)", "2",
+		"2", "4", "192", "0", "2", "0", "24",
+		"10", "16", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0",
+		"IPAddressAllow", "a(iayu)", "1",
+		"10", "16", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "0", "1", "128",
 		"StandardInputFileDescriptor", "h", "3",
 		"StandardOutputFileDescriptor", "h", "4",
 		"StandardErrorFileDescriptor", "h", "5",

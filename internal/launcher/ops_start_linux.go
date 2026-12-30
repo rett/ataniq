@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"os"
 	"strings"
 	"time"
@@ -18,6 +19,7 @@ import (
 	"ataniq/internal/launcher/brokerwire"
 	"ataniq/internal/launchhandoff"
 	holderwire "ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/leadunit"
 	"ataniq/internal/unitid"
 )
@@ -84,10 +86,12 @@ type exeUse struct {
 // with the activation record's builds (N6 3.3): the peer daemon's first (through
 // the peer's pidfd), then each executable that names a build, so every refusal
 // of the rows before keeps its code. A swap of a file between its hash and the
-// manager's exec needs root, which is inside the trust boundary. Its last check
-// reads the kernel's ptrace floor (N7 5.3), once: at start-holder before any
-// name is consumed, at start-workload before the start is sent.
-func (rc *reqCtx) policy(v launchrec.Verified, act *activation.Verified, exes ...exeUse) (*projectConf, *Refusal) {
+// manager's exec needs root, which is inside the trust boundary. Its last two
+// checks read the kernel's ptrace floor (N7 5.3) and then the host's vsock mode
+// for new network namespaces, each once: at start-holder before any name is
+// consumed, at start-workload before the start is sent. unit is the unit that
+// is to start, for the journal.
+func (rc *reqCtx) policy(v launchrec.Verified, unit string, act *activation.Verified, exes ...exeUse) (*projectConf, *Refusal) {
 	proj, ref := rc.project(v.Role)
 	if ref != nil {
 		return nil, ref
@@ -128,6 +132,12 @@ func (rc *reqCtx) policy(v launchrec.Verified, act *activation.Verified, exes ..
 	if ref := rc.ptraceFloor(); ref != nil {
 		return nil, ref
 	}
+	if ref := rc.vsockLocal(unit); ref != nil {
+		return nil, ref
+	}
+	if ref := rc.portFloor(unit); ref != nil {
+		return nil, ref
+	}
 	return proj, nil
 }
 
@@ -147,6 +157,91 @@ func (rc *reqCtx) ptraceFloor() *Refusal {
 		return refuse(brokerwire.CodePtraceScope, "the kernel's ptrace floor is below 2")
 	}
 	return nil
+}
+
+// startRefused refuses the start of unit as unavailable for a setting or an
+// address of the host, and writes the same words as one line to the journal: the
+// daemon keeps only the code. why is one of the launcher's fixed texts. It never
+// holds what was read of the host or a reader's error.
+func (rc *reqCtx) startRefused(unit, why string) *Refusal {
+	fmt.Fprintf(rc.s.journal, "ataniq-launcher: start refused: unit %s: %s\n", unit, why)
+	return refuse(brokerwire.CodeUnavailable, "%s", why)
+}
+
+// vsockLocal refuses the start of unit unless net.vsock.child_ns_mode of the
+// host is exactly local, optionally followed by one LF: only then does every
+// network namespace made afterwards from the host's, pasta's for the sandbox
+// included, have a vsock of its own that reaches neither the host nor the
+// hypervisor. It does not show that the agent runs in one. The daemon keeps
+// only the code, so each refusal also writes one line to the journal. Neither
+// the detail nor the line holds the bytes that were read or the reader's error.
+func (rc *reqCtx) vsockLocal(unit string) *Refusal {
+	var mode []byte
+	err := errors.New("no reader")
+	if rc.cfg.VsockMode != nil {
+		mode, err = rc.cfg.VsockMode()
+	}
+	var why string
+	switch {
+	case err != nil:
+		why = "the host's vsock namespace mode cannot be read"
+	case string(mode) != "local" && string(mode) != "local\n":
+		why = "the host's vsock namespace mode is not local"
+	default:
+		return nil
+	}
+	return rc.startRefused(unit, why)
+}
+
+// floorPolicy is what portFloor reads of the launcher's network policy.
+type floorPolicy interface {
+	HasProxy() bool
+	Ready() bool
+	ProxyHostPort() uint16
+}
+
+// startNetwork is the network policy of the launcher's starts. Only tests
+// replace it.
+var startNetwork = func() (floorPolicy, error) { return sandboxnet.LookupPolicy(networkPolicy) }
+
+// errPortFloorUnread is the error CheckPortFloor gives a value that does not
+// parse: an empty value never does.
+var errPortFloorUnread = sandboxnet.CheckPortFloor(nil, 0)
+
+// portFloor refuses the start of unit under a network policy with an egress
+// proxy unless the policy is ready and the host's
+// net.ipv4.ip_unprivileged_port_start is above the proxy's host port: only
+// then can no unprivileged account bind that port while the proxy's socket
+// unit is down. Under a policy without a proxy it reads nothing and returns
+// nil. Each refusal writes one line to the journal, as vsockLocal does.
+// Neither the detail nor the line holds the bytes that were read or the
+// reader's error.
+func (rc *reqCtx) portFloor(unit string) *Refusal {
+	p, err := startNetwork()
+	var why string
+	switch {
+	case err != nil:
+		why = "the managed network policy is unknown"
+	case !p.HasProxy():
+		return nil
+	case !p.Ready():
+		why = "the managed network policy is not ready"
+	default:
+		var b []byte
+		err := errors.New("no reader")
+		if rc.cfg.UnprivPortStart != nil {
+			b, err = rc.cfg.UnprivPortStart()
+		}
+		switch ferr := sandboxnet.CheckPortFloor(b, p.ProxyHostPort()); {
+		case err != nil || errors.Is(ferr, errPortFloorUnread):
+			why = "the host's unprivileged port start cannot be read"
+		case ferr != nil:
+			why = "the host lets an unprivileged account bind the egress port"
+		default:
+			return nil
+		}
+	}
+	return rc.startRefused(unit, why)
 }
 
 // parsePtraceScope reads the floor as one ASCII digit 0 to 3, optionally
@@ -226,24 +321,34 @@ func (w *handoffWait) drop() {
 }
 
 // specOf builds the spec of a unit of the verified launch, without a
-// supplementary group: the spec every comparison with an inspection uses.
+// supplementary group and without a network limit: the spec every comparison
+// with an inspection uses.
 func (rc *reqCtx) specOf(v launchrec.Verified, proj *projectConf, purpose unitid.Purpose, stdio *leadunit.Stdio) (leadunit.Spec, *Refusal) {
 	name := v.HolderUnit
 	if purpose == unitid.Workload {
 		name = v.WorkloadUnit
 	}
-	return rc.specOfTuple(v.Record.Tuple(), proj, purpose, rc.s.cfg.GoFiles.Path(name), stdio, 0)
+	return rc.specOfTuple(v.Record.Tuple(), proj, purpose, rc.s.cfg.GoFiles.Path(name), stdio, 0, nil)
 }
 
 // workloadStartSpec builds the spec of the workload the start sends: specOf's,
 // with the render gate group's gid as its one supplementary group when gateGID
-// is not 0 (renderGateGID).
-func (rc *reqCtx) workloadStartSpec(v launchrec.Verified, proj *projectConf, stdio *leadunit.Stdio, gateGID uint32) (leadunit.Spec, *Refusal) {
-	return rc.specOfTuple(v.Record.Tuple(), proj, unitid.Workload, rc.s.cfg.GoFiles.Path(v.WorkloadUnit), stdio, gateGID)
+// is not 0 (renderGateGID), and with the network limit (hostNetwork). The spec
+// it returns validates: no workload is sent, and no go-file placed, for one
+// that would not.
+func (rc *reqCtx) workloadStartSpec(v launchrec.Verified, proj *projectConf, stdio *leadunit.Stdio, gateGID uint32, network *leadunit.Network) (leadunit.Spec, *Refusal) {
+	spec, ref := rc.specOfTuple(v.Record.Tuple(), proj, unitid.Workload, rc.s.cfg.GoFiles.Path(v.WorkloadUnit), stdio, gateGID, network)
+	if ref != nil {
+		return leadunit.Spec{}, ref
+	}
+	if err := spec.Validate(); err != nil {
+		return leadunit.Spec{}, refuse(brokerwire.CodeUnavailable, "the unit's spec cannot be built")
+	}
+	return spec, nil
 }
 
-func (rc *reqCtx) specOfTuple(t unitid.Tuple, proj *projectConf, purpose unitid.Purpose, goFile string, stdio *leadunit.Stdio, gateGID uint32) (leadunit.Spec, *Refusal) {
-	spec, err := buildSpec(specInput{Tuple: t, Purpose: purpose, Inst: rc.inst, Proj: proj, Layout: rc.cfg.Layout, Root: rc.cfg.Root, GoFile: goFile, Stdio: stdio, GateGID: gateGID})
+func (rc *reqCtx) specOfTuple(t unitid.Tuple, proj *projectConf, purpose unitid.Purpose, goFile string, stdio *leadunit.Stdio, gateGID uint32, network *leadunit.Network) (leadunit.Spec, *Refusal) {
+	spec, err := buildSpec(specInput{Tuple: t, Purpose: purpose, Inst: rc.inst, Proj: proj, Layout: rc.cfg.Layout, Root: rc.cfg.Root, GoFile: goFile, Stdio: stdio, GateGID: gateGID, Network: network})
 	if err != nil {
 		return leadunit.Spec{}, refuse(brokerwire.CodeUnavailable, "the unit's spec cannot be built")
 	}
@@ -287,6 +392,9 @@ func (rc *reqCtx) startHolder(req *brokerwire.StartHolderRequest) (*brokerwire.O
 	secret := [launchhandoff.SecretSize]byte(req.HolderSecret)
 	clear(req.HolderSecret[:])
 	defer clear(secret[:])
+	if s.uses == nil && req.BootLimitNS != 0 {
+		return nil, refuse(brokerwire.CodeMalformed, "the request body is malformed"), nil
+	}
 	// 1. The record.
 	v, ref := rc.verifyStart(req.Line)
 	if ref != nil {
@@ -297,8 +405,8 @@ func (rc *reqCtx) startHolder(req *brokerwire.StartHolderRequest) (*brokerwire.O
 	if ref != nil {
 		return nil, ref, nil
 	}
-	// 3. Root's policy, the ptrace floor last.
-	proj, ref := rc.policy(v, act, exeUse{rc.cfg.Layout.HolderExe, activation.ExeHolder}, exeUse{name: rc.cfg.Layout.ProbeExe})
+	// 3. Root's policy, the ptrace floor and the vsock mode last.
+	proj, ref := rc.policy(v, v.HolderUnit, act, exeUse{rc.cfg.Layout.HolderExe, activation.ExeHolder}, exeUse{name: rc.cfg.Layout.ProbeExe})
 	if ref != nil {
 		return nil, ref, nil
 	}
@@ -358,7 +466,7 @@ func (rc *reqCtx) startHolder(req *brokerwire.StartHolderRequest) (*brokerwire.O
 
 	// A dev launch build writes the start line (and the waiver's, when it is
 	// new) before anything below: no dev unit is sent without it on disk.
-	if ref := s.uses.beforeStart(rc, v, act); ref != nil {
+	if ref := s.uses.beforeStart(rc, v, act, uint64(req.BootLimitNS)); ref != nil {
 		return nil, ref, nil
 	}
 
@@ -507,7 +615,9 @@ func (rc *reqCtx) abortStart(v launchrec.Verified, folders *launchFolders, maste
 // leadunit.MatchBound does not accept or whose inspection names no
 // invocation or control group yet (a job still queued); the daemon inspects
 // and fences. A start answers OK only for a loaded unit that MatchBound
-// accepts and whose first observation is recorded. The one exception is a
+// accepts and whose first observation is recorded; the OK of a workload also
+// needs the proof of its network limit, which follows this function
+// (networkWait). The one exception is a
 // start the manager refused before it ran anything, which is positive
 // evidence that nothing started: its failed result keeps its refusal.
 func (rc *reqCtx) afterStart(name string, spec leadunit.Spec, state leadunit.State, startErr error) (*brokerwire.OK, *Refusal) {
@@ -611,7 +721,7 @@ func (rc *reqCtx) parentLive(v launchrec.Verified, proj *projectConf) *Refusal {
 		Authority: rc.inst.Authority, Incarnation: lead.incarnation, Role: lead.role,
 		Launch: unitid.Launch{Epoch: uint64(lead.launchID.RoleEpoch), Intent: lead.launchID.Intent},
 	}
-	spec, ref := rc.specOfTuple(tuple, proj, unitid.Holder, rc.s.cfg.GoFiles.Path(h.name), nil, 0)
+	spec, ref := rc.specOfTuple(tuple, proj, unitid.Holder, rc.s.cfg.GoFiles.Path(h.name), nil, 0, nil)
 	if ref != nil {
 		return ref
 	}

@@ -1,0 +1,27 @@
+Allow: []
+AllowedSentinel: none
+CardEgressRevision: ""
+CardText: ""
+DeniedIPv6Sentinel: none
+DeniedSentinels: []
+DenyIPv4: []
+DenyIPv6: []
+EgressSignature: ""
+HasProxy: false
+Name: "open"
+NoProxy: ""
+OutsideLoopback: none
+PastaArgs: ["-f" "-q" "--config-net" "-t" "none" "-u" "none" "-T" "none" "-U" "none" "--no-map-gw" "--"]
+Provable: false
+ProxyHostAddr: none
+ProxyHostPort: 0
+ProxyNSAddr: none
+ProxyNSPort: 0
+ProxyURL: ""
+Ready: true
+RefusalProbe: ""
+RefusedTunnels: []
+ResolvConf: ""
+SentinelPort: 0
+TunnelDigest: ""
+TunnelHosts: []

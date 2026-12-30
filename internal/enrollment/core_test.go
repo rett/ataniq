@@ -21,6 +21,8 @@ type readOnlyLedger struct {
 	locked        bool
 }
 
+var memoryIdentity = Identity{RootFilesystem: 3, RootInode: 1, LedgerFilesystem: 3, LedgerInode: 2}
+
 func (m *readOnlyLedger) rootPath() string { return "" }
 
 func (m *readOnlyLedger) lock(Fault) (lockedLedger, error) {
@@ -40,15 +42,15 @@ func (m *readOnlyLedger) createLedger(p Prepared) error {
 		return err
 	}
 	m.header = bytes.Clone(q.HeaderBytes)
-	m.pending, err = json.Marshal(preparedRecord{p, Identity{RootInode: 1, LedgerInode: 2}})
+	m.pending, err = json.Marshal(preparedRecord{p, memoryIdentity})
 	return err
 }
 func (m *readOnlyLedger) prepared() ([]byte, error) { return m.pending, nil }
 func (m *readOnlyLedger) complete(raw []byte) error { m.done = bytes.Clone(raw); return nil }
 func (m *readOnlyLedger) clearPrepared() error      { m.pending = nil; return nil }
 
-func (m *readOnlyLedger) readLedger() (io.Reader, Identity, error) {
-	return bytes.NewReader(m.header), Identity{RootInode: 1, LedgerInode: 2}, nil
+func (m *readOnlyLedger) readLedger() (io.Reader, liveIdentity, error) {
+	return bytes.NewReader(m.header), liveIdentity{filesystem: memoryIdentity}, nil
 }
 
 func (m *readOnlyLedger) check() error { return nil }

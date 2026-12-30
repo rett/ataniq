@@ -6,26 +6,37 @@
  *
  * Colour system: two voices, Dusk with red alerts. Light value, then dark.
  * The seat is cool (cyan-blue on blue-slate); the agent, when it appears, is
- * warm grey. Square corners are the seat's; round corners are the agent's.
+ * warm grey. The seat's corners are square, and 6px at most on its panels;
+ * strongly round corners are the agent's. One class, lead, is the agent's
+ * voice: every text a lead or an agent wrote stands in it, nothing of the seat
+ * or of the host does, and who speaks is written outside it.
  *
  * COLOUR ROLES
- *   ground        --bg #eef1f6, #11131b. Raised surface (the words box, inputs)
- *                 --field #fbfcfe, #0a0c12.
+ *   ground        --bg #eef1f6, #11131b. Raised surface (inputs, the
+ *                 skip link) --field #fbfcfe, #0a0c12. A panel of facts --panel #ffffff,
+ *                 #1d202c: lighter than the ground in both, and without an
+ *                 edge. The panel of a card's code --tint #dbe9f5, #13283a: the
+ *                 seat's colour, soft. Every fact on a panel has its name, so
+ *                 no panel's own shape has to be seen.
  *   text          --fg #161a24, #e7e9f0. Secondary text --muted #4d5466, #a6abb9.
  *   line          --line #858a96, #5e6270: the functional line (header rule,
  *                 status bar, box edges), at least 3:1 on --bg. Dusk's own
  *                 decorative hairline (#c6ccd9, #333747) is only 1.4:1 and 1.6:1,
  *                 so the nearest value that passes was taken: Dusk's hairline
  *                 moved toward the text colour until it reached 3:1.
+ *                 --hair #d5dae4, #333747 is such a hairline, between the rows
+ *                 of a panel: decoration alone, never a control's edge. On a
+ *                 panel an edge that says something is --muted.
  *   seat's voice  --seat #09558a, #74c7f7: the spine marker, the seat tag and
  *                 Approve (--approve #09558a, #0e4a73; --approve-ink #ffffff;
- *                 --approve-edge #09558a, #74c7f7). Links take it too. Nowhere
- *                 else: the seat colour is never a state.
+ *                 --approve-edge #09558a, #74c7f7). Links take it too, and the
+ *                 bar of the page's own section in the navigation. Nowhere
+ *                 else: the seat colour is never a state of the desk.
  *   agent's voice --bubble #e9e4da, #2b2824; --bubble-ink #4f4a42, #cdc5b8;
  *                 --bubble-line #8a8478, #857d70. Low chroma, never the seat's
  *                 hue, never filled with a state colour. Text a lead wrote
- *                 on a card (paths, refs, the plan, the note) is in it, with
- *                 round corners.
+ *                 in a conversation or on a card (paths, refs, the plan, the
+ *                 note) is in it, with round corners.
  *   danger        --stop #b3261e, #ff6b5e, with --stop-on #ffffff, #2b0504 on
  *                 a fill of it. Reserved: refusals, expiry, flagged things.
  *   hold, warn    --warn #6b4d0a, #e6c378. Quiet, with an icon and a word.
@@ -42,6 +53,9 @@
   color-scheme: light dark;
   --bg: #eef1f6;
   --field: #fbfcfe;
+  --panel: #ffffff;
+  --tint: #dbe9f5;
+  --hair: #d5dae4;
   --fg: #161a24;
   --muted: #4d5466;
   --line: #858a96;
@@ -65,6 +79,9 @@
   :root {
     --bg: #11131b;
     --field: #0a0c12;
+    --panel: #1d202c;
+    --tint: #13283a;
+    --hair: #333747;
     --fg: #e7e9f0;
     --muted: #a6abb9;
     --line: #5e6270;
@@ -110,54 +127,56 @@ body {
   overflow-wrap: anywhere;
 }
 
-header,
+/* The header is as wide as the page, with its text in line with the content's. */
+header {
+  padding: 0 max(16px, calc(50% - 19rem));
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+}
+
 main {
   max-width: 40rem;
   margin: 0 auto;
   padding-left: 16px;
   padding-right: 16px;
-}
-
-header {
-  padding-top: 12px;
-  padding-bottom: 12px;
-  border-bottom: 2px solid var(--line);
-}
-
-main {
   padding-top: 16px;
   padding-bottom: 32px;
 }
 
 .brand {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0 6px;
+  min-height: 44px;
   margin: 0;
   font-size: 1rem;
   font-weight: 700;
   color: var(--muted);
 }
 
-/*
- * The main navigation, on the pages behind a session: plain links in the
- * header. On a phone it is a compact bar at the top, beside the brand or under
- * it, in the page's flow: it never covers the content and never sits by the
- * home indicator. Each link is a 44 px target. The current section's link is
- * in the text colour, bold, without an underline and with a bar under it
- * (beside it on a wide screen), so it is told apart without colour; a screen
- * reader hears aria-current.
- */
-header {
-  display: flex;
-  flex-wrap: wrap;
+.brand a {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: 0 16px;
+  min-width: 44px;
+  min-height: 44px;
 }
 
+/*
+ * The main navigation, on the pages behind a session: plain links in a row of
+ * the header, under the brand, that wraps when it does not fit. It is in the
+ * page's flow: it never covers the content and never sits by the home
+ * indicator. Each link is a 44 px target. The current section's link is in the
+ * text colour, bold, and with a bar in the seat's colour under it (beside it
+ * on a wide screen), so it is told apart without colour; a screen reader hears
+ * aria-current. The row reaches out by a link's own padding, so the first
+ * word is in line with the brand.
+ */
 .nav {
   display: flex;
   flex-wrap: wrap;
-  gap: 0 8px;
-  margin: 0;
+  gap: 0 4px;
+  margin: 0 -10px;
   padding: 0;
   list-style: none;
 }
@@ -167,14 +186,22 @@ header {
   align-items: center;
   min-width: 44px;
   min-height: 44px;
-  padding: 0 8px;
+  padding: 0 10px;
+  color: var(--muted);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.nav a:hover {
+  color: var(--fg);
+  text-decoration: underline;
 }
 
 .nav a[aria-current="page"] {
   color: var(--fg);
   font-weight: 700;
   text-decoration: none;
-  box-shadow: inset 0 -3px 0 var(--fg);
+  box-shadow: inset 0 -3px 0 var(--seat);
 }
 
 /* The skip link: the first control of a page with the navigation, out of
@@ -205,12 +232,6 @@ header {
   white-space: nowrap;
 }
 
-h1 {
-  margin: 8px 0 16px;
-  font-size: 1.5rem;
-  line-height: 1.25;
-}
-
 h2 {
   margin: 0 0 8px;
   font-size: 1.25rem;
@@ -223,8 +244,10 @@ p {
 
 /* What the page says about the step it is on. */
 #status,
+#hold-note,
 #decide-status,
 #watch-status {
+  margin-top: 16px;
   padding: 8px 12px;
   border-left: 4px solid var(--line);
 }
@@ -237,7 +260,7 @@ button {
   min-height: 44px;
   padding: 10px 20px;
   border: 2px solid var(--approve-edge);
-  border-radius: 0;
+  border-radius: 6px;
   background: var(--approve);
   color: var(--approve-ink);
   font: inherit;
@@ -268,37 +291,145 @@ a {
   color: var(--sel-ink);
 }
 
-/* The words, to be compared with the desk console. */
-#result {
-  margin-top: 24px;
-  padding: 16px;
-  border: 2px solid var(--line);
-  border-radius: 0;
-  background: var(--field);
+/*
+ * The pairing words, to be compared with the desk console one by one: a row
+ * for each, with its number, as large as leaves the longest word whole on a
+ * 320 px screen in the largest text. What to do with them stands above them.
+ */
+#compare {
+  font-weight: 700;
 }
 
 #words {
-  margin: 0 0 16px;
-  padding-left: 2rem;
-  font-size: 1.5rem;
+  padding: 4px 16px 4px 2.5em;
+  font-size: min(1.75rem, 14vw);
   font-weight: 700;
-  line-height: 1.5;
+  line-height: 1.25;
 }
 
 #words li {
-  padding-left: 4px;
+  padding: 10px 0 10px 4px;
+}
+
+#words li:not(:last-child) {
+  border-bottom: 1px solid var(--line);
+}
+
+#words li::marker {
+  color: var(--muted);
+}
+
+#mismatch {
+  margin-bottom: 12px;
+}
+
+#words + p {
+  padding-top: 12px;
 }
 
 /* The cards. One column; every row is a link of at least 44 px. */
 .banner {
-  padding: 8px 12px;
-  border-left: 4px solid var(--warn);
-  background: var(--field);
+  padding: 12px 16px;
+  border-left: 5px solid var(--warn);
+  border-radius: 6px;
+  background: var(--panel);
 }
 
 .banner strong {
   color: var(--warn);
   letter-spacing: 0.04em;
+}
+
+/*
+ * The strip between the header and the content, as wide as the page, while a
+ * control window is open: a ring and a word say the state, beside the colour of
+ * a warning; then each window's facts, and its acts. It is in the page's flow,
+ * so it covers nothing, and all of it is always there. The notice of a new
+ * passkey stands in the same place, in the danger colour.
+ */
+.strip {
+  padding: 4px max(16px, calc(50% - 19rem)) 12px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  box-shadow: inset 5px 0 0 var(--warn);
+}
+
+.strip.flag {
+  padding-top: 12px;
+  box-shadow: inset 5px 0 0 var(--stop);
+}
+
+.strip h2 {
+  margin: 0;
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+.strip p {
+  margin: 0;
+}
+
+.strip form + p {
+  margin-top: 12px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+
+.strip-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0 16px;
+}
+
+.strip-head h2 {
+  color: var(--warn);
+}
+
+.strip-head a {
+  display: flex;
+  align-items: center;
+  min-width: 44px;
+  min-height: 44px;
+}
+
+.ring {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  margin-right: 8px;
+  border: 2px solid;
+  border-radius: 6px;
+}
+
+/* Who reported a count, inside a sentence: the sentence goes on in its line. */
+.strip .meta,
+.fact-group > p .meta {
+  display: inline;
+}
+
+/*
+ * The seat's own acts on a desk. Each only takes something from the desk, or
+ * asks for a card, so none is filled as Approve is. Side by side where they
+ * fit, else one under the other.
+ */
+.acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.acts button {
+  width: auto;
+  min-width: 44px;
+  max-width: 100%;
+  padding: 8px 12px;
+  border-color: var(--muted);
+  border-radius: 6px;
+  background: transparent;
+  color: var(--fg);
 }
 
 .cards,
@@ -337,8 +468,12 @@ a {
   color: var(--muted);
 }
 
+/* What a list came to, beside its name: a count or a word. */
+.tally {
+  font-weight: 400;
+}
+
 .held {
-  display: block;
   color: var(--warn);
   font-weight: 700;
 }
@@ -348,24 +483,41 @@ a {
   font-weight: 700;
 }
 
-.flags .lead {
-  border-color: var(--stop);
+/* The flagged path itself, not the rule that flagged it. */
+.flags li > .lead:first-child {
+  border: 2px solid var(--stop);
 }
 
 .rows li {
-  margin: 0 0 8px;
+  margin: 0 0 12px;
 }
 
-/* Lead text: the agent's voice, never the seat's. */
+/*
+ * Lead text: the agent's voice, never the seat's. A warm block with strongly
+ * round corners, and an edge that stands apart on its left. Who speaks is said
+ * above the block, outside it, in the seat's plain text: the byline of a
+ * message, or the label of a card's part.
+ */
 .lead {
   display: block;
-  margin: 0 0 4px;
-  padding: 8px 12px;
+  position: relative;
+  margin: 0 0 4px 12px;
+  padding: 10px 16px;
   border: 1px solid var(--bubble-line);
-  border-radius: 12px;
+  border-radius: 18px;
   background: var(--bubble);
   color: var(--bubble-ink);
   white-space: pre-wrap;
+}
+
+.lead::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: -13px;
+  width: 4px;
+  background: var(--bubble-line);
 }
 
 .mono,
@@ -380,8 +532,8 @@ pre {
 }
 
 .label {
+  margin: 0 0 8px;
   color: var(--muted);
-  font-style: italic;
 }
 
 .facts {
@@ -396,20 +548,399 @@ pre {
   margin: 0 0 8px;
 }
 
+/*
+ * The look of a page about one thing, the control card first: what it is, in
+ * a large title with a short line above and a quiet one below; panels on the
+ * ground, without an edge; and the group names above their panels, in line
+ * with the text inside.
+ */
+.kicker,
+.chat-state,
+.sub,
+.title,
+h1 {
+  margin: 0;
+  padding: 0 4px;
+}
+
+.kicker {
+  color: var(--seat);
+  font-weight: 700;
+}
+
+h1,
+.title {
+  font-size: 2.125rem;
+  font-weight: 800;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+}
+
+.chat-state,
+.sub {
+  margin: 4px 0 16px;
+  color: var(--muted);
+}
+
+.panel {
+  margin: 16px 0 0;
+  padding: 16px;
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.panel > :last-child {
+  margin-bottom: 0;
+}
+
+/* The code, the first thing to compare: as large as the page has. */
+.code-panel {
+  background: var(--tint);
+  text-align: center;
+}
+
+.code-panel h2 {
+  margin: 0;
+  color: var(--seat);
+  font-size: 1rem;
+  line-height: 1.5;
+}
+
+.code-panel p {
+  margin: 0 0 8px;
+}
+
+.code-panel p:not(.code-value)::first-letter {
+  text-transform: uppercase;
+}
+
+.code-panel .code-value {
+  margin: 2px 0 6px;
+  font-size: 2.75rem;
+  font-weight: 700;
+  line-height: 1.25;
+  letter-spacing: 0.08em;
+}
+
+.code-panel .facts {
+  margin: 0;
+}
+
+.code-panel dt,
+.code-panel dd {
+  display: inline;
+  margin: 0;
+  color: var(--fg);
+  font-weight: 700;
+}
+
+.code-panel dt::after {
+  content: " ";
+}
+
+/* The binding of a project card stands where a control card has its code: its
+   name on a line of its own, then the digits and the words to compare. */
+.tag-panel dt:first-child {
+  display: block;
+  color: var(--seat);
+}
+
+.tag-panel dd.mono {
+  display: block;
+  margin: 2px 0 8px;
+  font-size: 1.5rem;
+  line-height: 1.25;
+}
+
+/* A remark beside the facts: a thin rule on its left. One that has to be read,
+   such as what gives no permission, is in the text colour. */
+.readonly,
+.side-note {
+  margin: 16px 4px 0;
+  padding-left: 12px;
+  border-left: 3px solid var(--line);
+  color: var(--muted);
+}
+
 .readonly {
-  margin-top: 24px;
-  padding: 8px 12px;
-  border-left: 4px solid var(--line);
+  color: var(--fg);
+}
+
+/*
+ * A fact group: its name, then a panel with one fact a row and a hairline
+ * between the rows, which starts where the text does and runs to the panel's
+ * right edge. The name of a fact is above its value on a phone, and beside it
+ * once the group itself is 26rem wide, whatever the screen is.
+ */
+.fact-group {
+  container: facts / inline-size;
+  margin: 26px 0 0;
+}
+
+.chat-directory h2,
+.chat-layout h2,
+.fact-group > h3,
+.fact-group > h2,
+.fact-group > h4,
+.decision > h2 {
+  margin: 0;
+  padding: 0 16px 8px;
+  color: var(--muted);
+  font-size: 1rem;
+  font-weight: 700;
+  line-height: 1.5;
+}
+
+.fact-group .facts {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  margin: 0;
+  padding-left: 16px;
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.fact-group .facts dt {
+  padding: 12px 16px 0 0;
+}
+
+.fact-group .facts dd {
+  margin: 0;
+  padding: 0 16px 12px 0;
+}
+
+.fact-group .facts dt:not(:first-of-type) {
+  border-top: 1px solid var(--hair);
+}
+
+@container facts (min-width: 26rem) {
+  .fact-group .facts {
+    grid-template-columns: minmax(8rem, 1fr) minmax(0, 2fr);
+  }
+
+  .fact-group .facts dt {
+    padding-bottom: 12px;
+  }
+
+  .fact-group .facts dd {
+    padding-top: 12px;
+  }
+
+  .fact-group .facts dd:not(:first-of-type) {
+    border-top: 1px solid var(--hair);
+  }
+}
+
+/*
+ * The Desk page's groups: panels one under the other, a sentence between a
+ * group's name and its panels, the seat's acts at the foot of the panel they
+ * belong to, and a waiting card, whose whole panel is its link.
+ */
+.stack {
+  display: grid;
+  gap: 12px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.fact-group > p {
+  margin: 0;
+  padding: 0 16px 12px;
+}
+
+.fact-group .panel {
+  margin: 0;
+  padding: 16px;
+}
+
+/* Two corners deep under the facts' panel, so the two are one. */
+.fact-group .acts {
+  margin-top: -12px;
+  padding: 16px;
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.ask {
+  display: block;
+  min-height: 44px;
+  color: var(--fg);
+  text-decoration: none;
+}
+
+.ask .what {
+  font-size: 1.25rem;
+  line-height: 1.25;
+  text-decoration: underline;
+}
+
+.ask .what::first-letter {
+  text-transform: uppercase;
+}
+
+/* A project's name stands as it is written, with no letter changed. */
+.ask .name::first-letter {
+  text-transform: none;
+}
+
+/* The code of a desk request, in its row: as a card's page writes it again
+   before a decision, on a line of its own. */
+.ask .code-again {
+  display: block;
+  line-height: 1.25;
+}
+
+/* A thing that needs attention: the mark's colour down its left side too. */
+.ask.hold {
+  border-left: 5px solid var(--warn);
+}
+
+.ends {
+  margin: 16px 4px 0;
+}
+
+.panel > .ends {
+  margin: 0;
+}
+
+/*
+ * The Now page: the name of a list with what it came to at the other end of
+ * the line, or under it where both do not fit; the line that says that nothing
+ * waits; and the recent records, quieter than what waits: rows of one panel.
+ */
+.fact-group > .named {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0 16px;
+}
+
+.calm {
+  margin: 26px 4px 0;
+  font-size: 1.25rem;
+  font-weight: 700;
+}
+
+.fact-group > .banner {
+  margin: 0 0 12px;
+  padding: 12px 16px;
+}
+
+.fact-group .stack + p {
+  padding-top: 12px;
+}
+
+.fact-group > .panel + div.panel {
+  margin-top: 12px;
+}
+
+.fact-group > .readonly {
+  margin: 12px 4px 0;
+  padding: 0 0 0 12px;
+}
+
+.fact-group .cards {
+  padding: 4px 16px;
+}
+
+.cards.panel li:last-child {
+  border-bottom: 0;
+}
+
+.cards li > p {
+  margin: 0;
+  padding: 10px 0;
+}
+
+/* The page's other parts. No button of the page is filled: none decides. */
+.rest {
+  margin-top: 32px;
+}
+
+.rest button:not(:disabled) {
+  border-color: var(--muted);
+  background: transparent;
+  color: var(--fg);
+}
+
+/*
+ * What ended, at the top of the page, always in words. An expired request has
+ * the danger colour's edge; an approved one a bar in the colour of what was
+ * done; one whose outcome is not known the colour of a warning.
+ */
+.ended {
+  border-left: 5px solid var(--muted);
+}
+
+.ended h2 {
+  margin: 0 0 4px;
+  font-size: 1.375rem;
+}
+
+.ended p {
+  margin: 0;
+}
+
+.ended.expired {
+  border: 2px solid var(--stop);
+}
+
+.ended.expired h2 {
+  color: var(--stop);
+}
+
+.ended.approved {
+  border-left-color: var(--ok);
+}
+
+.ended.unsure {
+  border-left-color: var(--warn);
+}
+
+.ended.flag {
+  border-left-color: var(--stop);
+}
+
+/* A value that must not be missed: a mark and words, beside the colour. */
+.loud {
+  color: var(--stop);
+  font-weight: 700;
+}
+
+.mark {
+  display: inline-block;
+  min-width: 1.5rem;
+  border: 2px solid;
+  text-align: center;
+  line-height: 1.25;
+}
+
+/* The word between two buttons of which one is tapped, on a hairline. */
+.or {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: 0 16px 16px;
+  color: var(--muted);
+}
+
+.or::before,
+.or::after {
+  content: "";
+  flex: 1;
+  height: 1px;
+  background: var(--line);
 }
 
 /* The links that move between pages: as tall as a touch target. */
 a[href="/login/"],
-#retry,
 #watch-status a,
-#back,
-#paths,
-#prev,
-#next {
+#words + p a,
+#retry,
+.facts dd a,
+.panel > a,
+.ends a {
   display: inline-block;
   min-width: 44px;
   min-height: 44px;
@@ -417,53 +948,206 @@ a[href="/login/"],
 }
 
 /*
- * The decide form, on the Card page only. One column; every control and
- * every sign-off row is at least 44 px tall. Approve is the seat's slab;
- * Deny is outlined in the danger colour, never filled, so the two cannot be
- * taken for each other.
+ * The decide form, on the two card pages only: on the ground, under its group
+ * name, one column, each button as wide as the panels. Every control and every
+ * sign-off row is at least 44 px tall. Approve is the seat's slab; Deny is
+ * outlined in the danger colour, never filled, so the two cannot be taken for
+ * each other. The confirmation is a step of its own, with the page's title
+ * look for its question.
  */
-#decide {
-  margin-top: 24px;
-  padding-top: 16px;
-  border-top: 2px solid var(--line);
+.decision {
+  margin-top: 30px;
 }
 
+/* The buttons that decide are larger, with the panels' corner. */
 #decide button {
+  min-height: 52px;
+  border-radius: 6px;
   margin: 0 0 16px;
+}
+
+.decision .how,
+.decision .note,
+.decision .field {
+  padding: 0 16px;
+}
+
+.decision fieldset {
+  margin: 0 0 16px;
+}
+
+.decision button {
+  display: block;
+  width: 100%;
+}
+
+/*
+ * Approve by one press and hold, or by a tap and the confirmation: the second
+ * line says so, and both lines fit the height of the other buttons that decide.
+ * Its three words stand in one place and only that of the moment is seen, so the
+ * button keeps its size under the finger. A
+ * long press neither selects text nor opens the browser's menu, and a finger
+ * that moves up or down still scrolls. The fill shows how far the hold is; it
+ * only darkens the slab, so the words keep their contrast. Where less motion is
+ * asked for there is no fill, and the words alone say it.
+ */
+.decision button.hold {
+  position: relative;
+  display: grid;
+  align-items: center;
+  overflow: hidden;
+  padding: 4px 20px;
+  line-height: 1.2;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+  touch-action: pan-y pinch-zoom;
+}
+
+.hold > span {
+  grid-area: 1 / 1;
+  position: relative;
+  visibility: hidden;
+}
+
+.hold small {
+  display: block;
+  font-size: 1rem;
+  font-weight: 400;
+}
+
+.hold[data-hold="idle"] > .hold-idle,
+.hold[data-hold="wait"] > .hold-wait,
+.hold[data-hold="ready"] > .hold-ready {
+  visibility: visible;
+}
+
+.hold > progress {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+
+.hold > progress::-webkit-progress-bar {
+  background: transparent;
+}
+
+.hold > progress::-webkit-progress-value {
+  background: rgb(0 0 0 / 0.4);
+}
+
+.hold > progress::-moz-progress-bar {
+  background: rgb(0 0 0 / 0.4);
+}
+
+/*
+ * The words about the hold stand right under its button, where they are seen
+ * without scrolling. While the button is held they keep their room and are not
+ * seen: a page that grew shorter at its end would move under the finger, which
+ * ends the hold. What the button says is said to a screen reader by a line of
+ * no size.
+ */
+.hold:not([data-hold="idle"]) ~ #hold-note {
+  visibility: hidden;
+}
+
+.unseen {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .hold > progress {
+    display: none;
+  }
+}
+
+/* The confirmation's heading. It takes the focus when it is shown. */
+.decision .confirm-action {
+  margin: 26px 0 0;
+  padding: 0 4px;
+  font-size: 2.125rem;
+  font-weight: 800;
+  line-height: 1.12;
+  letter-spacing: -0.02em;
+}
+
+.decision .fact-group {
+  margin: 26px 0 20px;
+}
+
+.decision button.quiet {
+  background: var(--panel);
+}
+
+.code-again {
+  font-size: 1.5rem;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+}
+
+/* What came of a decision, and the end of this page's part in it. */
+#decide-status.answer {
+  padding: 16px;
+  border-left: 5px solid var(--muted);
+  border-radius: 6px;
+  background: var(--panel);
+  font-weight: 700;
 }
 
 fieldset {
-  margin: 0 0 16px;
-  padding: 0;
+  min-width: 0;
   border: 0;
 }
 
+/* Floated, so that it stands on its panel and not across its top edge. */
 legend {
+  float: left;
+  width: 100%;
   margin: 0 0 8px;
   padding: 0;
   font-weight: 700;
 }
 
+legend ~ * {
+  clear: both;
+}
+
 .check {
-  display: flex;
-  gap: 12px;
-  align-items: flex-start;
+  display: grid;
+  grid-template-columns: 24px minmax(0, 1fr);
+  gap: 4px 12px;
+  align-items: start;
   min-height: 44px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--line);
+  padding: 12px 0;
   cursor: pointer;
 }
 
+.check + .check,
+.options > li + li {
+  border-top: 1px solid var(--line);
+}
+
+.check > :not(input) {
+  grid-column: 2;
+}
+
 .check input {
-  flex: none;
   width: 24px;
   height: 24px;
   margin: 0;
   accent-color: var(--seat);
-}
-
-.check .lead {
-  flex: 1;
 }
 
 .field {
@@ -478,22 +1162,24 @@ textarea {
   min-height: 88px;
   margin: 0 0 16px;
   padding: 10px 12px;
-  border: 2px solid var(--line);
-  border-radius: 0;
+  border: 2px solid var(--muted);
+  border-radius: 6px;
   background: var(--field);
   color: var(--fg);
   font: inherit;
 }
 
+button.stop,
 button.deny {
   background: transparent;
   color: var(--stop);
   border-color: var(--stop);
 }
 
-.confirm-action {
-  font-size: 1.25rem;
-  font-weight: 700;
+/* A Deny that is off looks off, as every other button does. */
+button.deny:disabled {
+  color: var(--muted);
+  border-color: var(--line);
 }
 
 .note {
@@ -504,6 +1190,7 @@ button.deny {
   white-space: pre-line;
 }
 
+#hold-note:empty,
 #decide-status:empty,
 #logout-status:empty,
 #watch-status:empty {
@@ -512,17 +1199,15 @@ button.deny {
   border: 0;
 }
 
-#look {
-  display: inline-block;
-  min-height: 44px;
-  padding: 10px 0;
-}
-
 /* A quiet control: not the seat's slab. */
 button.quiet {
   background: transparent;
   color: var(--fg);
-  border-color: var(--line);
+  border-color: var(--muted);
+}
+
+button + button.quiet {
+  margin-top: 8px;
 }
 
 .leave {
@@ -530,21 +1215,13 @@ button.quiet {
 }
 
 /*
- * The new-project pages: one question block per question, each choice a
- * row of at least 44 px with a real radio or checkbox, its label and its
- * one-line example. The owner's own words are quoted, in the text colour.
+ * The new-project pages: a panel for each question, each choice a row of it
+ * with a real radio or checkbox, its label and its one-line example, as a
+ * sign-off on a card has. The owner's own words are quoted, in the text colour.
  */
-.note-line {
-  padding: 8px 12px;
-  border-left: 4px solid var(--line);
-}
-
-.progress {
-  font-weight: 700;
-}
-
-.question {
-  margin: 0 0 24px;
+.question legend {
+  font-size: 1.25rem;
+  line-height: 1.25;
 }
 
 .options {
@@ -553,33 +1230,8 @@ button.quiet {
   list-style: none;
 }
 
-.option {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 4px 12px;
-  align-items: flex-start;
-  min-height: 44px;
-  padding: 10px 0;
-  border-bottom: 1px solid var(--line);
-  cursor: pointer;
-}
-
-.option input {
-  flex: none;
-  width: 24px;
-  height: 24px;
-  margin: 0;
-  accent-color: var(--seat);
-}
-
 .choice {
   font-weight: 700;
-}
-
-.example {
-  flex-basis: 100%;
-  padding-left: 36px;
-  color: var(--muted);
 }
 
 input[type="text"] {
@@ -588,8 +1240,8 @@ input[type="text"] {
   min-height: 44px;
   margin: 0 0 16px;
   padding: 10px 12px;
-  border: 2px solid var(--line);
-  border-radius: 0;
+  border: 2px solid var(--muted);
+  border-radius: 6px;
   background: var(--field);
   color: var(--fg);
   font: inherit;
@@ -600,15 +1252,9 @@ q.owners {
   font-style: italic;
 }
 
-#keep,
-#discard-link,
-#project-list,
-#project-page,
-#see-plan,
-.facts dd a {
-  display: inline-block;
-  min-height: 44px;
-  padding: 10px 0;
+/* A line that is a block already needs no line break after it. */
+.meta + br {
+  display: none;
 }
 
 /* The plan page: a milestone is a native details element, its tasks an
@@ -616,15 +1262,15 @@ q.owners {
    the words, never a colour. */
 details.milestone {
   margin: 0 0 12px;
-  border: 1px solid var(--line);
-  background: var(--field);
+  border-radius: 6px;
+  background: var(--panel);
 }
 
 details.milestone > summary {
   min-height: 44px;
-  padding: 10px 12px;
+  padding: 12px 16px;
   cursor: pointer;
-  font-weight: 600;
+  font-weight: 700;
 }
 
 details.milestone > summary:focus-visible {
@@ -632,9 +1278,9 @@ details.milestone > summary:focus-visible {
   outline-offset: 2px;
 }
 
-details.milestone .goal,
-details.milestone .tasks {
-  margin: 0 12px 12px;
+details.milestone > :not(summary) {
+  margin: 0 16px;
+  padding-bottom: 16px;
 }
 
 .tasks li {
@@ -642,24 +1288,26 @@ details.milestone .tasks {
 }
 
 ul.plain {
+  margin: 0 0 16px;
   padding-left: 1.25rem;
 }
 
-.binds,
-.always {
-  font-weight: 600;
+.fact-group ul.panel.plain {
+  padding-left: 2.25rem;
 }
 
-button.stop {
-  background: transparent;
-  color: var(--stop);
-  border-color: var(--stop);
+/* What gives no permission. */
+.binds {
+  font-weight: 700;
 }
 
 #send,
-#finish-go,
-#start-project-go,
 #discard-go {
+  margin: 16px 0;
+}
+
+/* A warning inside a form, between its sentence and its button. */
+form > p.panel {
   margin: 0 0 16px;
 }
 
@@ -671,17 +1319,40 @@ button.stop {
   }
 }
 
+/*
+ * The Leads pages: the list of the leads and a pane's facts are panels, as on
+ * the other pages; the conversation stands on the ground. In it a system entry
+ * is a square panel and a lead's message the lead's block, each under a line
+ * that says who speaks and when.
+ */
 .chat-rows,
 .chat-log {
-  list-style: none;
+  margin: 0;
   padding: 0;
-  margin: 0 0 1rem;
+  list-style: none;
 }
 
-.chat-rows > li,
-.chat-log > li {
-  padding: 0.75rem 0;
+.chat-rows,
+.chat-events {
+  border-radius: 6px;
+  background: var(--panel);
+}
+
+.chat-rows {
+  padding: 4px 16px;
+}
+
+.chat-rows > li {
+  padding: 8px 0 12px;
+}
+
+.chat-rows > li:not(:last-child),
+.chat-events > li:not(:last-child) {
   border-bottom: 1px solid var(--line);
+}
+
+.chat-log > li {
+  padding: 0 0 20px;
 }
 
 .chat-rows a,
@@ -691,7 +1362,6 @@ button.stop {
   min-width: 44px;
   min-height: 44px;
   max-width: 100%;
-  padding: 0.375rem 0.25rem;
   overflow-wrap: anywhere;
 }
 
@@ -708,17 +1378,9 @@ button.stop {
 .chat-badge {
   display: inline-block;
   max-width: 100%;
-  margin-top: 0.25rem;
-  padding: 0.125rem 0.5rem;
-  border: 1px solid var(--line);
-}
-
-.chat-state {
-  display: block;
-  margin-top: 0.25rem;
-  color: var(--muted);
-  font-size: 1rem;
-  font-weight: 400;
+  margin-top: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--muted);
 }
 
 .chat-aside {
@@ -729,14 +1391,11 @@ button.stop {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
   grid-template-areas: "thread" "context" "directory" "evidence" "timeline";
-  gap: 1.5rem;
-  margin-top: 1rem;
+  gap: 26px;
 }
 
 .chat-layout section {
   min-width: 0;
-  border-top: 2px solid var(--line);
-  padding-top: 0.75rem;
 }
 
 .chat-directory { grid-area: directory; }
@@ -745,22 +1404,25 @@ button.stop {
 .chat-evidence { grid-area: evidence; }
 .chat-timeline { grid-area: timeline; }
 
-.chat-context dt,
-.chat-source,
-.chat-events time {
+.chat-layout .fact-group,
+.chat-layout .panel {
+  margin-top: 0;
+}
+
+.chat-source {
+  margin: 0 0 8px;
+  padding: 0 4px;
   color: var(--muted);
 }
 
-.chat-context dd {
-  margin: 0 0 0.5rem;
-}
-
 .chat-events {
-  padding-left: 1.5rem;
+  margin: 0;
+  padding: 4px 16px;
+  list-style: none;
 }
 
-.chat-events li {
-  margin-bottom: 1rem;
+.chat-events > li {
+  padding: 12px 0;
 }
 
 .chat-links,
@@ -768,31 +1430,38 @@ button.stop {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: 0.25rem 1rem;
+  gap: 0 16px;
+  margin: 0 0 8px;
+  padding: 0 4px;
 }
 
-.chat-byline {
-  margin: 0 0 0.375rem;
+nav.chat-links {
+  margin-top: 12px;
 }
 
-.chat-byline time {
+.chat-log .meta {
+  padding: 0 4px;
+}
+
+.chat-byline,
+.chat-events time {
   color: var(--muted);
 }
 
+.chat-byline strong {
+  color: var(--fg);
+}
+
 .chat-body {
-  margin: 0 0 0.375rem;
+  margin-bottom: 4px;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
-.chat-body:not(.lead),
-.chat-epoch {
-  padding: 0.5rem 0.75rem;
-  border-left: 3px solid var(--line);
-}
-
-.chat-epoch {
-  margin: 1rem 0;
+.chat-log .chat-body:not(.lead) {
+  padding: 10px 16px;
+  border-radius: 6px;
+  background: var(--panel);
 }
 
 /*
@@ -803,23 +1472,38 @@ button.stop {
  * layout gives their body the class nav-page) change; the public pages keep
  * their one centred column. The markup and its order are the same at every
  * width, and below this one every page keeps the phone's layout.
+ *
+ * What stands between the header and the content (the notice of an open
+ * control window, the one of a new passkey) is in the content's column, above
+ * it: the rail has the left column in every row, and the last of the three
+ * rows takes what the rail is taller by, so no notice is stretched.
  */
 @media (min-width: 60rem) {
   .nav-page {
     display: grid;
     grid-template-columns: 14rem minmax(0, 1fr);
+    grid-template-rows: auto auto 1fr;
     align-items: start;
   }
 
+  .nav-page > section,
+  .nav-page > main {
+    grid-column: 2;
+  }
+
+  .nav-page > section {
+    padding-left: 32px;
+    padding-right: 32px;
+  }
+
   .nav-page > header {
+    grid-column: 1;
+    grid-row: 1 / -1;
     position: sticky;
     top: 0;
-    display: block;
-    max-width: none;
     height: 100vh;
     height: 100dvh;
     overflow-y: auto;
-    margin: 0;
     padding: 24px 16px;
     border-bottom: 0;
     border-right: 2px solid var(--line);
@@ -828,7 +1512,7 @@ button.stop {
   .nav-page .nav {
     flex-direction: column;
     gap: 4px;
-    margin-top: 24px;
+    margin: 12px 0 0;
   }
 
   .nav-page .nav a {
@@ -836,7 +1520,7 @@ button.stop {
   }
 
   .nav-page .nav a[aria-current="page"] {
-    box-shadow: inset 4px 0 0 var(--fg);
+    box-shadow: inset 4px 0 0 var(--seat);
   }
 
   .nav-page > main {
@@ -868,8 +1552,10 @@ button.stop {
   .chat-aside {
     display: block;
     grid-area: aside;
-    border-right: 1px solid var(--line);
-    padding-right: 1rem;
+  }
+
+  .chat-aside .chat-directory {
+    margin-top: 26px;
   }
 
   .chat-thread {

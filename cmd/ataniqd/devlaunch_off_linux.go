@@ -23,6 +23,10 @@ const managedComposes = false
 // devManagedUsage is the dev launch build's paragraph of the usage: none here.
 const devManagedUsage = ""
 
+// devCommand knows no command: a word of the dev launch build is an unknown one
+// here and gets the usage.
+func (*app) devCommand([]string) (int, bool) { return 0, false }
+
 func (*app) devAdmin([]string) (int, bool) { return 0, false }
 
 // devLaunchManaged is the dev launch build's part of run --managed
@@ -31,3 +35,6 @@ func (*app) devAdmin([]string) (int, bool) { return 0, false }
 func (a *app) devLaunchManaged(*leaddaemon.ManagedConfig, activation.State) (stop func(), code int) {
 	return func() {}, -1
 }
+
+// refusedStart does nothing: no other build writes a lead handover file.
+func (a *app) refusedStart(managedConfig) {}

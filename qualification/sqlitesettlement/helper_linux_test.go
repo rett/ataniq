@@ -21,7 +21,7 @@ import (
 	"modernc.org/sqlite"
 )
 
-const helperOperationTimeout = 30 * time.Second
+const helperOperationTimeout = 2 * time.Minute
 
 type step struct {
 	Stage      string

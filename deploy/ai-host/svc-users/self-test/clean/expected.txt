@@ -11,6 +11,7 @@
   | passwd ataniq-render:982:982:/usr/bin/nologin
   | passwd ataniq-render-witness:981:981:/usr/bin/nologin
   | passwd ataniq-render-anchor-relay:978:978:/usr/bin/nologin
+  | passwd ataniq-render-egress:977:977:/usr/bin/nologin
   | passwd ataniq-h01:988:988:/usr/bin/nologin
   | passwd ataniq-w01:987:987:/usr/bin/nologin
   | passwd ataniq-desk-owner:986:986:/usr/lib/ataniq/ataniq-desk
@@ -19,12 +20,14 @@
   | pwclass ataniq-render bang
   | pwclass ataniq-render-witness bang
   | pwclass ataniq-render-anchor-relay bang
+  | pwclass ataniq-render-egress bang
   | pwclass ataniq-h01 star
   | pwclass ataniq-w01 bang
   | pwclass ataniq-desk-owner star
   | pwhome ataniq-render root
   | pwhome ataniq-render-witness root
   | pwhome ataniq-render-anchor-relay root
+  | pwhome ataniq-render-egress root
   | group root:0:
   | group daemon:1:
   | group wheel:10:agent
@@ -35,6 +38,7 @@
   | group ataniq-render:982:
   | group ataniq-render-witness:981:
   | group ataniq-render-anchor-relay:978:
+  | group ataniq-render-egress:977:
   | group ataniq-h01:988:
   | group ataniq-w01:987:
   | group ataniq-desk-owner:986:
@@ -131,11 +135,11 @@
   | polkit abababababababababababababababababababababababababababababababab 0 0 /usr/share/polkit-1/rules.d/10-vendor.rules
   | yama 2
 == shape of the listing
-check: 129 records, every one of a shape this check knows
+check: 133 records, every one of a shape this check knows
 == what the check could not see
 check: every path and file this check needs could be read and listed
 == accounts and groups (N2 section 4.1)
-check: 5 fixed service accounts and 1 holder and 1 workload accounts: unique numbers in the system range, outside the dynamic and subuid ranges, locked, no shell, not lingering; the shared groups hold only their members, and ataniq-render-gate none
+check: 6 fixed service accounts and 1 holder and 1 workload accounts: unique numbers in the system range, outside the dynamic and subuid ranges, locked, no shell, not lingering; the shared groups hold only their members, and ataniq-render-gate none
 == files, folders and sockets (N2 sections 3.2, 3.5, 4.2 and 4.3)
 check: /usr/lib/ataniq, /etc/ataniq/launcher, their files and every folder above them are root's, not links, and not writable by group or others
 check: the render broker and witness each own their state folder with their own group and mode 0700

@@ -82,6 +82,8 @@ func TestDevLayout(t *testing.T) {
 			InstanceRun:        "/run/ataniq-devlaunch-instance",
 			DeskState:          "/var/lib/ataniq-devlaunch-desk",
 			WitnessGuard:       "/var/lib/ataniq-devlaunch-witness",
+			RecordingsDir:      "/var/lib/ataniq-devlaunch-recordings",
+			RecordingSwitchDir: "/etc/ataniq-devlaunch/recording",
 
 			RenderStateDir:             "/var/lib/ataniq-devlaunch-render",
 			RenderSocketDir:            "/run/ataniq-devlaunch-render",
@@ -115,6 +117,7 @@ func TestDevLayout(t *testing.T) {
 			RenderUser:            "ataniq-render-dev",
 			RenderWitnessUser:     "ataniq-render-witness-dev",
 			RenderAnchorRelayUser: "ataniq-render-anchor-relay-dev",
+			RenderEgressUser:      "ataniq-render-egress-dev",
 
 			HolderUserPrefix:   "ataniq-dev-h",
 			WorkloadUserPrefix: "ataniq-dev-w",
@@ -136,6 +139,8 @@ func TestDevLayout(t *testing.T) {
 			RenderOperatorSocketUnit: "ataniq-dev-render-operator.socket",
 			RenderWitnessUnit:        "ataniq-dev-render-witness.service",
 			RenderAnchorRelayUnit:    "ataniq-dev-render-anchor-relay.service",
+			RenderEgressUnit:         "ataniq-dev-render-egress.service",
+			RenderEgressSocketUnit:   "ataniq-dev-render-egress.socket",
 			RenderWitnessSocketUnit:  "ataniq-dev-render-witness.socket",
 		}
 		if got := Current(); got != want {
@@ -250,7 +255,7 @@ func TestDevLayout(t *testing.T) {
 			}
 		}
 
-		accounts := []string{"DaemonUser", "HomeUser", "WitnessUser", "RenderUser", "RenderWitnessUser", "RenderAnchorRelayUser", "HolderUserPrefix", "WorkloadUserPrefix", "DeskUser", "HomeGateGroup", "LaunchGroup", "DeskGroup", "RenderGateGroup"}
+		accounts := []string{"DaemonUser", "HomeUser", "WitnessUser", "RenderUser", "RenderWitnessUser", "RenderAnchorRelayUser", "RenderEgressUser", "HolderUserPrefix", "WorkloadUserPrefix", "DeskUser", "HomeGateGroup", "LaunchGroup", "DeskGroup", "RenderGateGroup"}
 		for _, dn := range accounts {
 			if (strings.HasSuffix(dn, "User") || strings.HasPrefix(dn, "Render")) && !strings.HasSuffix(d[dn], "-dev") {
 				t.Errorf("dev %s %q lacks the -dev suffix", dn, d[dn])

@@ -13,8 +13,9 @@ func (in Inputs) layout() profile.Layout {
 	return profile.Layout{StateRoot: in.StateRoot, Role: in.LayoutRole, Project: in.Project}
 }
 
-// profileInputs builds the profile's inputs from the file's values. The two
-// files the sequence writes, resolv.conf and the spec folder, are the places
+// profileInputs builds the profile's inputs from the file's values. What the
+// sequence writes, resolv.conf, the passwd and the group file, the machine id
+// and the empty covers of the "user" identity and the spec folder, are the places
 // of the bound folder in the runtime folder of the role; the git metadata
 // folder is the layout's own, as the profile requires. uid and gid are the
 // calling user's, for the "owner" identity.
@@ -38,13 +39,25 @@ func (in Inputs) profileInputs(uid, gid uint32) (profile.Inputs, error) {
 		QargiRecordsInside: in.Sources.QargiRecordsInside,
 		AssignmentDir:      in.Sources.AssignmentDir, ProjectionDir: in.Sources.ProjectionDir,
 		ResolvConf:   boundResolv(in.RuntimeRoot, in.LayoutRole),
+		Network:      in.Network,
 		NeverMounted: append([]string(nil), in.NeverMounted...),
 		Term:         in.Terminal.Term, ColorTerm: in.Terminal.ColorTerm, Lang: in.Terminal.Lang, TZ: in.Terminal.TZ,
 		ExtraEnv: append([]profile.EnvVar(nil), in.AgentEnv...),
 	}
-	if in.Identity == string(profile.IdentityOwner) {
+	switch in.Identity {
+	case string(profile.IdentityOwner):
 		pin.Identity = profile.IdentityOwner
 		pin.OwnerUID, pin.OwnerGID, pin.OwnerUser = uid, gid, in.OwnerUser
+	case string(profile.IdentityUser):
+		pin.Identity = profile.IdentityUser
+		pin.PasswdFile = boundPasswd(in.RuntimeRoot, in.LayoutRole)
+		pin.GroupFile = boundGroup(in.RuntimeRoot, in.LayoutRole)
+		pin.MachineIDFile = boundMachineID(in.RuntimeRoot, in.LayoutRole)
+		pin.EmptyMnt = boundEmptyMnt(in.RuntimeRoot, in.LayoutRole)
+	}
+	if _, _, ok := profile.ManagedPlaces(rt, pin.Identity); ok {
+		pin.EmptySkills = boundEmptySkills(in.RuntimeRoot, in.LayoutRole)
+		pin.EmptyInstruction = boundEmptyInstruction(in.RuntimeRoot, in.LayoutRole)
 	}
 	if s := in.Sources.Seccomp; s != nil {
 		pin.SeccompFile, pin.SeccompSHA256 = s.File, s.SHA256
@@ -52,6 +65,7 @@ func (in Inputs) profileInputs(uid, gid uint32) (profile.Inputs, error) {
 	// The render gate folder, which only a managed start names: Run refuses
 	// it for a scratch start and the holder pins it to the layout's.
 	pin.RenderGateDir = in.Sources.RenderGateDir
+	pin.GitInfoDir = in.Sources.GitInfoDir
 	for _, p := range in.Sources.ExtraPlaceholders {
 		pin.ExtraPlaceholders = append(pin.ExtraPlaceholders, profile.Placeholder{Rel: p.Rel, Source: p.Source, Dir: p.Dir})
 	}

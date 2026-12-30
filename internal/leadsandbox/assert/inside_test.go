@@ -20,8 +20,8 @@ func TestRunInsideAllOK(t *testing.T) {
 			if rep.Version != ReportVersion || rep.Digest != s.Digest {
 				t.Errorf("report header %d %s", rep.Version, rep.Digest)
 			}
-			// The inside half of 1 to 8, then 11.
-			numbers := []int{1, 2, 3, 4, 5, 6, 7, 8, 11}
+			// The inside half of 1 to 8, then 11 and 12.
+			numbers := []int{1, 2, 3, 4, 5, 6, 7, 8, 11, 12}
 			if len(rep.Results) != len(numbers) {
 				t.Fatalf("got %d results, want %d", len(rep.Results), len(numbers))
 			}
@@ -391,7 +391,7 @@ func TestRunInsideRefusedSpec(t *testing.T) {
 	f := goodSystem(s)
 	s.Tree = "relative"
 	rep := RunInside(s, f)
-	if len(rep.Results) != 9 {
+	if len(rep.Results) != 10 {
 		t.Fatalf("got %d results", len(rep.Results))
 	}
 	for _, res := range rep.Results {
@@ -400,7 +400,7 @@ func TestRunInsideRefusedSpec(t *testing.T) {
 		}
 	}
 	// Even a spec that lists everything as optional does not allow it.
-	s.Optional = []int{1, 2, 3, 4, 5, 6, 7, 8, 11}
+	s.Optional = []int{1, 2, 3, 4, 5, 6, 7, 8, 11, 12}
 	if !Failed(rep, s) {
 		t.Errorf("a refused spec allowed a start")
 	}

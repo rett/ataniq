@@ -776,7 +776,7 @@ func testAuthorityHostPull(t *testing.T, flat string, section func(from, to stri
 		"/etc/authority-host/fetch/fetch-key",
 		"/etc/authority-host/fetch/known_hosts",
 		"/etc/authority-host/fetch.conf",
-		"ssh-keyscan -T 10 -t ed25519 AI-HOST-ADDR > \"$HOME/ah-ai-host.key\"",
+		"ssh-keyscan -T 10 -t ed25519 AI-HOST-ADDR | grep -v '^#' > \"$HOME/ah-ai-host.key\"",
 		"ssh-keygen -lf \"$HOME/ah-ai-host.key\"",
 		"no sftp client of a hand step runs as root",
 		"cp OWNER-HOME/ah-ai-host.key /root/ah-known/ai-host.key",

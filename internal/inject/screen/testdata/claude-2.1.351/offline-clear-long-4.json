@@ -1,0 +1,23 @@
+{
+ "source": "offline/clear-long-4",
+ "description": "the wrapped line after four Ctrl+U, an empty row below the first row; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 2,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [],
+ "want": {
+  "known": true,
+  "composer": true,
+  "composer_text": "One long line for the test: word00 word01 word02 word03 word04 word05 word06",
+  "cursor_in_composer": true,
+  "mode": "acceptEdits",
+  "notes": [
+   "filled composer: this version's footer then shows neither the working hint nor the shell count, so Working and BackgroundTask are not observed; take the working state from the OSC 7501 report"
+  ],
+  "state_hidden": true
+ }
+}

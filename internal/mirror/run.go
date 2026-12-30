@@ -157,7 +157,13 @@ func (l Limits) check() error {
 // Option changes how [Create] or [Open] makes a [Mirror].
 type Option func(*options)
 
-type options struct{ limits Limits }
+type options struct {
+	limits Limits
+	// readers is set by [ForReaders].
+	readers bool
+	// owner is the account that [OwnedBy] names, or nil.
+	owner *uint32
+}
 
 // UseLimits gives the mirror the limits l, for the git runs of [Create] and
 // [Open] themselves and for the mirror they return. Without it the defaults
@@ -167,9 +173,47 @@ func UseLimits(l Limits) Option {
 	return func(o *options) { o.limits = l }
 }
 
-// applyOptions returns the limits that the options set, or the error for
-// limits that are not valid.
-func applyOptions(opts []Option) (Limits, error) {
+// ForReaders makes [Create] build a mirror that a group may read: the group of
+// the parent folder. It is an option of Create only; [Open] refuses it.
+//
+// The group is the choice of whoever prepares the parent folder, which is
+// root: this package names no group and changes none. Everybody in the group
+// reads every commit that is collected in the mirror, of every lead of the
+// project. Nobody in it can write, and an account outside it can do neither.
+//
+// The parent folder must have the setgid bit, so that what is made in it gets
+// its group, must give others nothing, and must not be writable by the group,
+// which could put another folder in the place of the mirror. The calling
+// user must be a member of that group, when the mirror is made and as long as
+// it is written: the kernel drops the setgid bit from a chmod by an account
+// that is not, without an error, and git makes such a chmod on every new
+// folder. Create reads the result back and fails when the bit or the group is
+// lost.
+func ForReaders() Option {
+	return func(o *options) { o.readers = true }
+}
+
+// OwnedBy makes [Open] accept a mirror that belongs to the account uid, and to
+// no other, for reading only. It is an option of Open only; [Create] refuses
+// it. The folder must then give its group no write and others nothing, which
+// is what Create with [ForReaders] makes. Everything else that Open checks
+// stays as it is.
+//
+// The mirror that Open returns is read-only, also when uid is the calling
+// user: what would write it returns [ErrReadOnly]. That holds for the methods
+// of a [Mirror]; what keeps an account from writing the folder by other means
+// is its mode.
+//
+// The caller names the account. There is no default and no way to accept any
+// owner. By naming it the caller trusts it: see "What a reader trusts" in the
+// package comment.
+func OwnedBy(uid uint32) Option {
+	return func(o *options) { o.owner = &uid }
+}
+
+// applyOptions returns what the options set, or the error for limits that are
+// not valid.
+func applyOptions(opts []Option) (options, error) {
 	var o options
 	for _, opt := range opts {
 		if opt != nil {
@@ -177,9 +221,9 @@ func applyOptions(opts []Option) (Limits, error) {
 		}
 	}
 	if err := o.limits.check(); err != nil {
-		return Limits{}, err
+		return options{}, err
 	}
-	return o.limits, nil
+	return o, nil
 }
 
 // gitExit is the error of a git run that ended with a non-zero status. It

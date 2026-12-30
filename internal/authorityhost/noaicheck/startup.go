@@ -2,6 +2,7 @@ package noaicheck
 
 import (
 	"slices"
+	"strings"
 )
 
 // startupFile is a shell or environment startup file the startup scan
@@ -46,9 +47,11 @@ var (
 // environment.d files), and, transitively, every file one of them sources
 // (see sourcePaths), in that order, each once. A home-relative source is
 // resolved in the home of the file that sources it, or in every home for
-// a system file. The environment check reports what they set (CheckEnv)
-// and the binary check what they put on PATH (pathDirs), from this one
-// scan.
+// a system file. A source whose path holds a brace list (see braceList) or
+// lies in one of the kernel's own trees (see kernelTree) is one the check
+// cannot resolve. The environment check reports what they
+// set (CheckEnv) and the binary check what they put on PATH (pathDirs),
+// from this one scan.
 //
 // XDG_CONFIG_HOME is read first: the value each of these files (not a
 // sourced one) gives it is resolved like a source's path, in the file's
@@ -193,11 +196,20 @@ more:
 			}
 			globbed := true
 			ok := c.sourcePaths(w, home, func(s string) bool {
+				if kernelTree(clean(s)) {
+					// /dev/stdin, /proc/self/fd/0: what it holds depends on
+					// who runs the file, not on the host.
+					sf.unresolved = true
+					return !b.out()
+				}
 				globbed = c.envFileGlob(s, func(m string) {
 					if b.entry() && b.hold(queueCost(m)) {
 						queue = append(queue, envFile{m, syntaxShell, f.fish})
 					}
 				}) && globbed
+				if braceList(s) {
+					sf.unresolved = true
+				}
 				return !b.out()
 			})
 			if !ok || !globbed {
@@ -218,6 +230,17 @@ more:
 		b.release(queueCost(f.rel))
 	}
 	return c.su.files
+}
+
+// braceList reports whether the path s of a source, as sourcePaths yields it
+// (its $HOME or ${XDG_CONFIG_HOME:-...} already replaced), may hold a brace
+// list the shell expands to several paths ({a,b}, x{1..3}): a '{' with a ','
+// or ".." between it and a later '}'. The check expands none. Quotes are gone
+// from s, so a quoted list, which the shell reads literally, counts too: that
+// is the safe side.
+func braceList(s string) bool {
+	i, j := strings.IndexByte(s, '{'), strings.LastIndexByte(s, '}')
+	return i >= 0 && i < j && (strings.Contains(s[i:j], ",") || strings.Contains(s[i:j], ".."))
 }
 
 // loadStartup resolves the startup file f and returns its resolved path

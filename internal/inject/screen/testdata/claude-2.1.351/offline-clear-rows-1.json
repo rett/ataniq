@@ -1,0 +1,23 @@
+{
+ "source": "offline/clear-rows-1",
+ "description": "a message of three rows after one Ctrl+U, which leaves its last row empty; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 2,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [],
+ "want": {
+  "known": true,
+  "composer": true,
+  "composer_text": "[ataniq-msg id=sample-1 from=ataniq kind=desk]\nPlease read the notes.",
+  "cursor_in_composer": true,
+  "mode": "acceptEdits",
+  "notes": [
+   "filled composer: this version's footer then shows neither the working hint nor the shell count, so Working and BackgroundTask are not observed; take the working state from the OSC 7501 report"
+  ],
+  "state_hidden": true
+ }
+}

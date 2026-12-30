@@ -176,7 +176,11 @@ func TestReplayNoResultWithoutACommit(t *testing.T) {
 	run.pty.waitFor(t, 0, bothQueries)
 	run.pty.send(t, pasteOf("no token here")+"\r")
 	run.pty.send(t, "\r")
-	time.Sleep(200 * time.Millisecond)
+	// The stand-in handles its input in order, and answers the first reply to
+	// the support query with the idle report: when the report is there, every
+	// input before the reply has been handled.
+	answerSupport(t, run)
+	run.pty.waitFor(t, 0, "\x1b]7501;"+sampleReport+"\x1b\\")
 	if err := run.finish(t); err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +224,7 @@ func TestReplayResultIsNotWrittenThroughALink(t *testing.T) {
 		if err == nil {
 			t.Fatal("Run wrote through a link")
 		}
-	case <-time.After(10 * time.Second):
+	case <-time.After(testBound):
 		t.Fatal("Run did not return")
 	}
 	if b, _ := os.ReadFile(target); string(b) != "keep\n" {

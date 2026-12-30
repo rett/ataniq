@@ -1,0 +1,1 @@
+the launcher digests file pins ataniq-render-devlaunch but not ataniq-render-witness-devlaunch: the render pair is pinned both or neither

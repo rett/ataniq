@@ -208,7 +208,7 @@ func TestStopLeadLeavesCoordinatorsNotRunByAtaniqAndNeverLaunchedAlone(t *testin
 	never := r.defineCoord("alpha", "never")
 	tm, err := leadrole.Coordinator("alpha", "tmux")
 	noErr(t, err)
-	_, err = r.reg.Define(tm, leadregistry.ManagerTmux, leadregistry.Requested{})
+	_, err = r.reg.Define(tm, leadregistry.ManagerTmux, coordProfile())
 	noErr(t, err)
 	r.mustStart(lead)
 	rev := r.revision()

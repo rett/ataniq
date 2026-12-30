@@ -24,8 +24,6 @@ import (
 	"ataniq/internal/approval/seatkeys"
 	"ataniq/internal/assignment"
 	"ataniq/internal/clientapi"
-	"ataniq/internal/controljournal"
-	"ataniq/internal/controljournal/deskevent"
 	"ataniq/internal/deskcontrol"
 	"ataniq/internal/homeclient"
 	"ataniq/internal/homegate"
@@ -83,6 +81,20 @@ const (
 	managedRefreshEvery = 60 * time.Second
 )
 
+// deskViewWrite is how long a desk may leave one line of a view unread. A desk
+// reads nothing while its renderer starts, for which it allows 15 seconds, so
+// the general write limit of 5 seconds would lose a view that starts slowly.
+//
+// The relay reads nothing from the holder while a line waits, and the holder
+// removes a viewer that takes nothing of a 16 KiB chunk for 30 seconds. One line
+// stays within that. A holder frame can be many lines (a snapshot is up to
+// 19 MiB, a line carries at most 512 KiB), so a desk that is slow on several
+// lines in a row can still lose its view to the holder. So can one whose lead
+// writes much meanwhile: the holder removes a viewer whose queue of 1 MiB
+// overflows a second time within 10 seconds. The longer limit helps with a lead
+// that writes little.
+const deskViewWrite = 20 * time.Second
+
 // managedKeysFile is the seat's key list in the gate's folder (seatkeys keeps
 // its head beside it).
 const managedKeysFile = "keys.log"
@@ -93,6 +105,7 @@ const managedKeysFile = "keys.log"
 type ManagedConfig struct {
 	Config
 	devExpiryConfig
+	devHandoverConfig
 
 	// Instance is the daemon's instance, the state root's.
 	Instance instanceid.Identity
@@ -126,8 +139,8 @@ type ManagedConfig struct {
 	SeatPins     string
 	RosterAnchor string
 	// GateDir is the gate's folder in the state folder (its identity and the
-	// seat's key list) and ControlDir the control journal's. Each is made
-	// with mode 0700 when missing.
+	// seat's key list) and ControlDir the control journal's. Only a fresh
+	// installation may create these stores.
 	GateDir    string
 	ControlDir string
 	// HomeName is the home's display name, which every card shows.
@@ -192,6 +205,15 @@ type ManagedConfig struct {
 	stopped  func(string)
 	// driveSeams changes the composed drive before it is completed.
 	driveSeams func(*managedDrive)
+	// sendPermit, when set, stands in for the dev launch build's waiver
+	// check of lead.send (sendPermit of the build), and sendHolders, when
+	// set, for the holders a send reaches.
+	sendPermit  func() error
+	sendHolders sendHolders
+	// interruptPermit and interruptHolders are the same two for
+	// lead.interrupt.
+	interruptPermit  func() error
+	interruptHolders interruptHolders
 }
 
 // ManagedSeat is the seat gate's address and the seat origin of the managed
@@ -275,16 +297,30 @@ type managedDaemon struct {
 	drive         *managedDrive
 	holderSockets dialConfig
 	viewRelay     *ViewRelay
+	// removed is the projects root's mark names as removed.
+	removed *removedMarks
 
-	dir      *DirectoryHandler
-	desk     *deskcontrol.Desk
-	deskSrv  DeskServer
-	journal  *controljournal.Journal
-	keys     *seatkeys.KeyFile
-	cards    atomic.Pointer[ControlCards]
-	admin    *Admin
-	adminL   net.Listener
-	gateStop func()
+	dir                              *DirectoryHandler
+	desk                             *deskcontrol.Desk
+	deskSrv                          DeskServer
+	journal                          *managedJournal
+	keys                             *seatkeys.KeyFile
+	cards                            atomic.Pointer[ControlCards]
+	admin                            *Admin
+	adminL                           net.Listener
+	gateStop                         func()
+	deskEnded, adminEnded, gateEnded atomic.Bool
+	// sendBuilt says that the desk was composed with send among its
+	// operations: only the dev launch build with a waiver that permits it.
+	sendBuilt bool
+	// interruptBuilt says the same of interrupt.
+	interruptBuilt bool
+	// kept are the leads of an earlier daemon that this one took back. It is
+	// written before the daemon is ready and only read afterwards.
+	kept keptLeads
+	// handoverTaken says that the start got as far as takeHandover, whatever
+	// that found.
+	handoverTaken bool
 }
 
 func (m *managedDaemon) trace(s string) {
@@ -345,7 +381,13 @@ func RunManaged(ctx context.Context, cfg ManagedConfig) error {
 			}
 		}()
 	}
-	return m.run(ctx)
+	err := m.run(ctx)
+	if err == nil && !m.handoverTaken {
+		// The start was ended before it took the handover. After an error the
+		// caller removes the file, but this start counts as a run that ended.
+		m.dropHandover()
+	}
+	return err
 }
 
 func (m *managedDaemon) checkConfig() error {
@@ -397,10 +439,8 @@ func (m *managedDaemon) run(ctx context.Context) error {
 	}
 
 	m.step(StepState)
-	for _, dir := range []string{m.StateDir, m.cfg.GateDir, m.cfg.ControlDir} {
-		if err := ensureStateDir(dir); err != nil {
-			return &StartupError{Step: StepState, Err: err}
-		}
+	if err := ensureStateDir(m.StateDir); err != nil {
+		return &StartupError{Step: StepState, Err: err}
 	}
 	if ctx.Err() != nil {
 		return nil
@@ -446,6 +486,14 @@ func (m *managedDaemon) run(ctx context.Context) error {
 			m.stopped("socket-lock")
 		}
 	}()
+	// A handover that the daemon before may have left is taken now, as soon as
+	// both locks are held, so that nobody else takes it. A start that is refused
+	// or ended before this line removes the file unused (RemoveHandover). So the
+	// file stays for a later start only if this one is killed before, or cannot
+	// remove it. The leads are taken back after the composition (reattach).
+	m.handoverTaken = true
+	handed := m.takeHandover()
+	defer handed.wipe()
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -518,6 +566,10 @@ func (m *managedDaemon) run(ctx context.Context) error {
 	if m.cfg.composed != nil {
 		m.cfg.composed(m)
 	}
+	// Every launch that the restart pass found open is in the closing set. The
+	// leads that are proven to run on leave it here, before the daemon answers
+	// a desk and before the closer begins.
+	m.reattach(serveCtx, handed)
 	m.trace("ready")
 	if m.Ready != nil {
 		m.Ready(socket)
@@ -526,9 +578,11 @@ func (m *managedDaemon) run(ctx context.Context) error {
 	m.step(StepServe)
 	done := make(chan error, 1)
 	go func() {
-		done <- clientapi.Serve(serveCtx, l, &handler{reg: m.reg, version: m.Version, info: info, devLaunch: m.banner.Clone()}, m.Server)
+		done <- clientapi.Serve(serveCtx, l, &handler{reg: m.reg, version: m.Version, info: info, devLaunch: m.banner.Clone(), controls: m.controls}, m.Server)
 	}()
 	listeners := m.serveListeners(serveCtx)
+	m.logf("%s", controlLine(m.controls()))
+	m.logHandoverLine()
 	loopCtx, loopCancel := context.WithCancel(serveCtx)
 	loopDone := make(chan struct{})
 	go func() {
@@ -574,7 +628,11 @@ func (m *managedDaemon) run(ctx context.Context) error {
 			"a listener or the launch check did not stop within %s; the registry is left open and the daemon lock held, the socket lock too, and all end with this process", m.ShutdownGrace)}
 	}
 	if !abandoned {
-		m.closeStores()
+		// Nothing runs any more and both locks are still held. Only a stop
+		// that was asked for hands its leads over, not a server that failed.
+		if pin, sealed := m.closeStoresSealed(); serveErr == nil {
+			m.handOver(pin, sealed)
+		}
 	}
 	if s := m.cfg.Starts; s != nil {
 		s.bind(nil, managedPlanner{})
@@ -840,6 +898,13 @@ func (m *managedDaemon) launchClosed(role leadrole.Role, id assignment.LaunchID)
 // sees no seat before its address is reachable.
 func (m *managedDaemon) compose(ctx context.Context) {
 	m.dir = NewDirectoryHandler(m.reg, HomeDirectorySnapshots{View: m.home.View}, m.cfg.Instance, m.scope)
+	m.removed = newRemovedMarks(m.cfg.projectRemoved, m.logf)
+	var closing func(leadrole.Role) bool
+	if m.drive != nil {
+		closing = m.drive.closer.holds
+	}
+	m.dir.setRemovedPorts(m.removed.has, closing)
+	m.loadRemoved()
 	dir := managedDeskDirectory{m}
 	// The relay's MaxRelays is its default, one limit shared by every
 	// principal: there is one desk on the scratch machine.
@@ -861,7 +926,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		rootRecheck: m.cfg.RootRecheck, ctx: ctx, logf: m.logf}
 	planner := managedPlanner{plan: m.cfg.Plan}
 	if planner.plan == nil && m.cfg.SandboxInputs != "" {
-		source := newManagedPlanner(m.reg, m.home.StartAllowed, m.dir, m.cfg.readInputs, m.cfg.Instance.Authority, m.logf)
+		source := newManagedPlanner(m.reg, m.home.StartAllowed, m.dir, m.removed.clearing(m.cfg.readInputs), m.cfg.Instance.Authority, m.logf)
 		planner.plan, planner.boundFacts = source.plan, source.boundFacts
 	}
 	if d := m.drive; d != nil {
@@ -874,7 +939,21 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		}
 	}()
 
-	journal, err := m.openJournal()
+	// Send is among the desk's operations only when the build's waiver check
+	// passes now; the handler checks it again at each send.
+	sendPermit := m.sendPermit()
+	if m.cfg.sendPermit != nil {
+		sendPermit = m.cfg.sendPermit
+	}
+	m.sendBuilt = sendPermit != nil && sendPermit() == nil
+	// Interrupt likewise, by its own check, whether or not send is there.
+	interruptPermit := m.interruptPermit()
+	if m.cfg.interruptPermit != nil {
+		interruptPermit = m.cfg.interruptPermit
+	}
+	m.interruptBuilt = interruptPermit != nil && interruptPermit() == nil
+
+	journal, desk, err := m.openJournal()
 	if err != nil {
 		m.logf("desk: off: the control journal cannot be opened: %s", SafeText(err.Error()))
 		m.trace("desk")
@@ -883,28 +962,28 @@ func (m *managedDaemon) compose(ctx context.Context) {
 		return
 	}
 	m.journal = journal
-	appendEvent := deskevent.Appender(journal, func(err error) {
-		m.logf("control journal: broken, every later admission is refused: %s", SafeText(err.Error()))
-	})
-	desk, err := deskcontrol.New(deskcontrol.Config{
-		Now: m.Clock.Now, Rand: m.cfg.Rand, Directory: dir, Home: managedHomeView{m.home}, LaunchSupersedes: launchSupersedes,
-		Admissions: deskevent.Admissions(journal), EndConn: m.endConn,
-		AppendEvent: appendEvent,
-		Sink: func(e deskcontrol.Event) {
-			if c := m.cards.Load(); c != nil {
-				c.Observe(e)
-			}
-		},
-	})
-	if err != nil {
-		m.logf("desk: off: %s", SafeText(err.Error()))
-		m.trace("desk")
-		m.trace("admin")
-		m.trace("gate")
-		return
-	}
 	m.desk = desk
 	m.starter.desk = desk
+	var sends *managedSends
+	if m.sendBuilt {
+		var sh sendHolders = managedSendHolders{views: holders}
+		if m.cfg.sendHolders != nil {
+			sh = m.cfg.sendHolders
+		}
+		if sends, err = newManagedSends(sendPermit, sh, m.Clock.Now, journal); err != nil {
+			m.logf("send: off: the sends of the control journal cannot be read: %s", SafeText(err.Error()))
+		} else {
+			m.logf("send: on: a control window may allow send to a lead whose holder takes messages")
+		}
+	}
+	var interrupts *managedInterrupts
+	if m.interruptBuilt {
+		interrupts = &managedInterrupts{permit: interruptPermit, holders: managedSendHolders{views: holders}}
+		if m.cfg.interruptHolders != nil {
+			interrupts.holders = m.cfg.interruptHolders
+		}
+		m.logf("interrupt: on: a control window may allow interrupt to a lead whose holder takes it")
+	}
 
 	var desks []ControlDeskName
 	if m.cfg.DeskOff != "" {
@@ -917,10 +996,10 @@ func (m *managedDaemon) compose(ctx context.Context) {
 			}
 		}
 		ops := &deskOperations{ManagedHandler: ViewOpen{Tokens: desk}.Wrap(m.dir), m: m, starts: m.deskStarts(planner),
-			replyTime: replyClock(m.Clock.Now),
+			sends: sends, interrupts: interrupts, replyTime: replyClock(m.Clock.Now),
 		}
 		srv, err := take(ops,
-			clientapi.ManagedOptions{Gate: desk, ServeView: relay.Serve, OnClose: desk.OnClose}, m.cfg.Desk)
+			clientapi.ManagedOptions{Gate: desk, ServeView: relay.Serve, OnClose: desk.OnClose, ViewWriteTimeout: deskViewWrite}, m.cfg.Desk)
 		if err != nil {
 			m.logf("desk: off: the desk socket was not taken: %s", SafeText(err.Error()))
 		} else {
@@ -1010,6 +1089,7 @@ func (m *managedDaemon) compose(ctx context.Context) {
 			break
 		}
 		l := &SeatGateListener{Addr: m.cfg.Seat.Addr, Identity: trust.id, Pins: trust.pins, Log: m.logf, Presence: cards.PeerUp}
+		l.onStop = func() { m.listenerEnded(&m.gateEnded, "seat_gate") }
 		serve := m.cfg.ServeGate
 		if serve == nil {
 			serve = (*SeatGateListener).Serve
@@ -1024,34 +1104,54 @@ func (m *managedDaemon) compose(ctx context.Context) {
 	m.trace("gate")
 }
 
+func (m *managedDaemon) newDesk(journal *managedJournal) (*deskcontrol.Desk, error) {
+	ops := []deskcontrol.Op{deskcontrol.OpStop, deskcontrol.OpStart}
+	if m.sendBuilt {
+		ops = append(ops, deskcontrol.OpSend)
+	}
+	if m.interruptBuilt {
+		ops = append(ops, deskcontrol.OpInterrupt)
+	}
+	return deskcontrol.New(deskcontrol.Config{
+		Ops:     ops,
+		Recover: journal.recoverDesk, StartSpent: journal.startSpent,
+		Now: m.Clock.Now, Rand: m.cfg.Rand, Directory: managedDeskDirectory{m}, Home: managedHomeView{m.home}, LaunchSupersedes: launchSupersedes,
+		Admissions: journal, EndConn: m.endConn,
+		AppendEvent: func(e deskcontrol.Event) error {
+			err := journal.appendDeskEvent(e)
+			if err != nil {
+				m.logf("control journal: broken, every later admission is refused: %s", SafeText(err.Error()))
+			}
+			return err
+		},
+		Sink: func(e deskcontrol.Event) {
+			if c := m.cards.Load(); c != nil {
+				c.Observe(e)
+			}
+		},
+	})
+}
+
 func slicesClone(d []ControlDeskName) []ControlDeskName { return append([]ControlDeskName(nil), d...) }
 
-// preflightFirst is the planner seam with the drive's preflight before it: a
-// refused preflight raises no card and asks nothing of the home or the
-// launcher, and the dev request answers it as any planner error.
+// preflightFirst is the planner seam with the drive's preflight before it. The
+// desk calls the planner for the card, when it sends the approved start and in
+// the last recheck before the bind, and the preflight runs at all three. A
+// refused preflight asks nothing of the home or the launcher; at the first call
+// it also raises no card. Its line is the planner's own refusal line, which is
+// true at each call. The dev request answers it as any planner error.
 func (m *managedDaemon) preflightFirst(plan func(project, role string) (StartPlan, error)) func(project, role string) (StartPlan, error) {
 	return func(project, role string) (StartPlan, error) {
 		if r, err := leadrole.Parse(project + "/" + role); err == nil {
 			if err := m.drive.Preflight(r); err != nil {
 				var dr *DriveRefusal
 				errors.As(err, &dr)
-				m.logf("managed start of %s: no card is asked for: %s", r, dr.Code)
+				m.logf("start plan of %s: refused %s", r, dr.Code)
 				return StartPlan{}, err
 			}
 		}
 		return managedPlanner{plan: plan}.PlanStart(project, role)
 	}
-}
-
-// openJournal opens the control journal in its folder, and makes it there
-// the first time.
-func (m *managedDaemon) openJournal() (*controljournal.Journal, error) {
-	opts := controljournal.Options{Now: m.Clock.Now, Rand: m.cfg.Rand}
-	j, err := controljournal.Open(m.cfg.ControlDir, opts)
-	if errors.Is(err, fs.ErrNotExist) {
-		j, err = controljournal.Create(m.cfg.ControlDir, opts)
-	}
-	return j, err
 }
 
 // endConn is the desk's EndConn: a lock ends every connection of the
@@ -1344,6 +1444,43 @@ func (h managedHomeView) Current() deskcontrol.HomeView {
 	return v
 }
 
+// controls reads only local composition and observed failures. Never wait
+// behind journal I/O or inspect the on-disk seal during a live run.
+func (m *managedDaemon) controls() clientapi.ManagedControls {
+	journal := clientapi.ControlDegraded
+	if j := m.journal; j != nil {
+		if j.mu.TryLock() {
+			if j.active && j.log.Available() {
+				journal = clientapi.ControlReady
+			}
+			j.mu.Unlock()
+		} else {
+			journal = clientapi.ControlUnknown
+		}
+	}
+	listener := func(configured, taken bool, ended *atomic.Bool) string {
+		switch {
+		case !configured:
+			return clientapi.ControlDisabled
+		case !taken || ended.Load():
+			return clientapi.ControlDegraded
+		default:
+			return journal
+		}
+	}
+	return clientapi.ManagedControls{
+		Journal:  journal,
+		Desk:     listener(true, m.deskSrv != nil && m.deskSrv.Map().Len() > 0, &m.deskEnded),
+		Admin:    listener(m.cfg.AdminSocket != "", m.adminL != nil, &m.adminEnded),
+		SeatGate: listener(m.cfg.Seat != nil, m.gateStop != nil, &m.gateEnded),
+	}
+}
+
+func (m *managedDaemon) listenerEnded(ended *atomic.Bool, name string) {
+	ended.Store(true)
+	m.logf("managed-controls stopped=%s", name)
+}
+
 // managedListeners are the desk's and the admin's serving goroutines.
 type managedListeners struct {
 	deskCancel, adminCancel context.CancelFunc
@@ -1358,7 +1495,9 @@ func (m *managedDaemon) serveListeners(ctx context.Context) *managedListeners {
 	if m.deskSrv != nil {
 		go func() {
 			defer close(ls.deskDone)
-			if err := m.deskSrv.Serve(dctx); err != nil {
+			err := m.deskSrv.Serve(dctx)
+			m.listenerEnded(&m.deskEnded, "desk")
+			if err != nil {
 				m.logf("desk: stopped: %s", SafeText(err.Error()))
 			}
 		}()
@@ -1370,7 +1509,9 @@ func (m *managedDaemon) serveListeners(ctx context.Context) *managedListeners {
 	if m.adminL != nil {
 		go func() {
 			defer close(ls.adminDone)
-			if err := m.admin.Serve(actx, m.adminL); err != nil {
+			err := m.admin.Serve(actx, m.adminL)
+			m.listenerEnded(&m.adminEnded, "admin")
+			if err != nil {
 				m.logf("admin: stopped: %s", SafeText(err.Error()))
 			}
 		}()
@@ -1417,15 +1558,21 @@ func (m *managedDaemon) shutdownListeners(ls *managedListeners, loopCancel conte
 	return ok
 }
 
-// closeStores closes the seat's key list and the control journal.
-func (m *managedDaemon) closeStores() {
+// closeStoresSealed closes the seat's key list and the control
+// journal. It passes on whether the journal was sealed and the digest of
+// the sealed pin (closeSealed); without a journal nothing was sealed.
+func (m *managedDaemon) closeStoresSealed() (digest string, sealed bool) {
 	m.startWorkers.Wait()
 	if m.keys != nil {
 		m.keys.Close()
 	}
 	if m.journal != nil {
-		m.journal.Close()
+		var err error
+		if digest, sealed, err = m.journal.closeSealed(); err != nil {
+			m.logf("control journal shutdown: %s", SafeText(err.Error()))
+		}
 	}
+	return digest, sealed
 }
 
 // loop is the launch check loop (N6 4.3), from Ready until the daemon stops:

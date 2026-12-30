@@ -57,6 +57,9 @@ qualified with it, and no daemon or holder calls it: the owner runs it by hand,
 and in the canary slice too (see [the canary slice guide](canary-slice.md)).
 The opt-in harness for a real sandbox template is in
 [the lead mirror qualification manual](qualification-lead-mirror.md).
+[The mailbox guide](lead-mailbox.md) describes the other direction: two
+subcommands that put a text into a managed lead's read-only mailbox folder. The dev
+agent kit renders the units for it. Nobody has tried them on a host yet.
 
 [The runbooks](runbooks.md) are the owner's plain steps for the scratch leads
 that exist today: after a crash or a reboot, a lead that looks stuck, a revoked
@@ -97,6 +100,15 @@ short-lived members. Qargi keeps tasks, skills, review and gates. Ataniq may
 also define and change other agents with custom skillsets for any project,
 including work beyond code.
 
+The owner's ruling of 2026-12-29 goes further: supervisors and agents are
+general purpose and persistent, and are not only for software. The binding to a
+Qargi project therefore holds for software projects. A supervisor for other work
+needs neither Qargi nor a Git repository. How its workspace, tools and results
+look is not designed yet. The ruling also asks that web access and access to
+outside services can be set for each agent separately. The plan is to keep each of
+them off until the owner allows it for that agent. Today they are off for every
+managed lead.
+
 To create an agent, a request comes first. Qargi then seals the skillset, and
 Ataniq defines the agent from the pinned hashes. One seat card shows the
 definition and hashes; each start gets its own card. A managed lead reaches
@@ -111,8 +123,19 @@ skillset. The owner approves a signed envelope once per profile. Launches inside
 it need no further tap; anything outside it asks on the seat. Qargi picks the
 skills from sealed skills, and Ataniq accepts only hashes in the envelope.
 
-Still undecided: the audience, the scope line, where the new agents' memory
-and scheduling live, and whether Qargi freezes its guard.
+The owner has answered three open questions: who Ataniq is for, what its scope
+is, and where the new agents' memory and scheduling live:
+
+- The audience is the owner first, then invited users, each on an instance of
+  their own with credentials of their own.
+- The scope: Ataniq assembles and governs agent environments from reviewed
+  parts. Qargi makes and stores the parts.
+- Memory lives in Qargi's tiers. An agent gets it as a sealed read-only
+  snapshot with a folder for proposals. This is not built.
+- Scheduling: Ataniq owns the clock and the launches, and Qargi defines the
+  task. This is not built.
+
+Still undecided: whether Qargi freezes its guard.
 See [the maturity table](maturity.md).
 
 ## Authentication and authority

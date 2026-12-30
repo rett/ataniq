@@ -71,6 +71,7 @@ type armedDeskPTY struct {
 	keys           chan keyMsg
 	sigs           chan os.Signal
 	actions        chan deskKey
+	updates        chan *deskScreen
 	done           chan struct{}
 	advance        func(time.Duration)
 }
@@ -98,6 +99,7 @@ func newDeskPTY(t *testing.T) *armedDeskPTY {
 	d.advance = fakePromptClock(&d.terminal)
 	d.terminal.keyboard(input)
 	updates := make(chan *deskScreen)
+	d.updates = updates
 	end := make(chan error)
 	d.done = make(chan struct{})
 	go func() {
@@ -324,7 +326,7 @@ func TestDeskCrossedQuitDuringUnfinishedPaint(t *testing.T) {
 			synctest.Test(t, func(t *testing.T) {
 				d := newArmedDeskPTY(t)
 				quit := d.readAcrossResize(t, tc.key, 8, 100)
-				if quit.err != nil || string(quit.data) != tc.key || quit.quitPrompt != d.prompt.generation {
+				if quit.err != nil || string(quit.data) != tc.key || quit.prompt != d.prompt.generation {
 					t.Fatalf("crossed quit: %+v", quit)
 				}
 				// Keep a byte readable at every queue check, so the resize repaint
@@ -1054,4 +1056,139 @@ func testQuitAtRefitDeadline(t *testing.T, replacement, timerFirst, crossed bool
 			}
 		}
 	})
+}
+
+// A key read before the worker waits for one is handed over when the worker
+// arrives. A resize notice, a new screen or a later key retires it first.
+func TestDeskKeyWaitsForWorker(t *testing.T) {
+	for _, event := range []string{"worker arrives", "resize notice", "new screen", "later key"} {
+		t.Run(event, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := newArmedDeskPTY(t)
+				d.actions <- deskKey{key: '!'} // the worker is not receiving yet
+				d.queue(t, "y")
+				msg := d.read()
+				if msg.err != nil || string(msg.data) != "y" {
+					t.Fatalf("armed read: %q, %v", msg.data, msg.err)
+				}
+				d.keys <- msg
+				synctest.Wait()
+				switch event {
+				case "resize notice":
+					d.sigs <- syscall.SIGWINCH
+				case "new screen":
+					d.updates <- lockScreen()
+				case "later key":
+					// This does not pin deliver = nil: the worker's place is still full.
+					d.queue(t, "n")
+					d.keys <- d.read()
+				}
+				synctest.Wait()
+				if k := <-d.actions; k.key != '!' {
+					t.Fatalf("worker's place held %q", k.key)
+				}
+				synctest.Wait()
+				var got deskKey
+				select {
+				case got = <-d.actions:
+				default:
+				}
+				switch {
+				case event == "worker arrives":
+					if got.key != 'y' || got.screen != d.prompt || !d.prompt.promptLive() {
+						t.Fatalf("waiting confirmation: key %q, screen %p (want %p), prompt live %v", got.key, got.screen, d.prompt, d.prompt.promptLive())
+					}
+				case got.key != 0:
+					t.Fatalf("retired confirmation reached the worker as %q", got.key)
+				case event == "later key" && (got.screen != d.prompt || d.prompt.promptLive()):
+					t.Fatalf("cancelling key: screen %p (want %p), prompt live %v", got.screen, d.prompt, d.prompt.promptLive())
+				}
+			})
+		})
+	}
+}
+
+// A y waits for the worker, and its prompt ends or a signal comes in the instant
+// before the worker takes it. The loop then keeps it. A plain key does not
+// belong to a prompt, and a cancel has to reach the worker.
+func TestDeskHeldKeyRetired(t *testing.T) {
+	const none = '!'
+	signal := func(sig os.Signal) func(*armedDeskPTY) {
+		return func(d *armedDeskPTY) { d.sigs <- sig }
+	}
+	for name, tc := range map[string]struct {
+		plain   bool     // no prompt is open
+		resized bool     // the terminal was resized at the prompt before
+		keys    []string // one read each
+		instant func(*armedDeskPTY)
+		want    byte
+		resizes uint64
+		ends    bool
+	}{
+		"nothing happens":          {keys: []string{"y"}, instant: func(*armedDeskPTY) {}, want: 'y'},
+		"prompt cancelled":         {keys: []string{"y"}, instant: func(d *armedDeskPTY) { d.prompt.generation.cancelled.Store(true) }, want: none},
+		"resize pending":           {keys: []string{"y"}, instant: signal(syscall.SIGWINCH), want: none, resizes: 1},
+		"hangup pending":           {keys: []string{"y"}, instant: signal(syscall.SIGHUP), want: none, ends: true},
+		"plain key, resize":        {plain: true, keys: []string{"L"}, instant: signal(syscall.SIGWINCH), want: 'L', resizes: 1},
+		"cancel":                   {keys: []string{"y", "n"}, instant: func(*armedDeskPTY) {}, want: 0},
+		"cancel by an arrow key":   {keys: []string{"y", "\x1b[A"}, instant: func(*armedDeskPTY) {}, want: 0},
+		"plain key, arrow key":     {plain: true, keys: []string{"L", "\x1b[A"}, instant: func(*armedDeskPTY) {}, want: 'L'},
+		"cancel after a resize":    {resized: true, keys: []string{"y", "n"}, instant: func(*armedDeskPTY) {}, want: 0},
+		"cancel, a resize pending": {keys: []string{"y", "n"}, instant: signal(syscall.SIGWINCH), want: 0, resizes: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				d := newArmedDeskPTY(t)
+				screen := d.prompt
+				if tc.plain {
+					screen = ordinaryScreen()
+					d.updates <- screen
+					synctest.Wait()
+				}
+				if tc.resized {
+					d.sigs <- syscall.SIGWINCH
+					synctest.Wait()
+					advanceAndArm(t, &d.terminal, d.advance)(promptDwell)
+				}
+				d.actions <- deskKey{key: none} // the worker is not receiving yet
+				for _, key := range tc.keys {
+					d.queue(t, key)
+					d.keys <- d.terminal.readKey(d.terminal.painted.Load(), make([]byte, 256))
+					synctest.Wait()
+				}
+				resizes := d.terminal.resize.Load()
+				// A repaint begins with a look at the size. The worker gets ready
+				// then, so the loop finds both when it comes to its select.
+				size := d.terminal.size
+				d.terminal.size = func(fd uintptr) (int, int, bool) {
+					d.terminal.size = size
+					tc.instant(d)
+					<-d.actions
+					return size(fd)
+				}
+				d.keys <- keyMsg{} // of no paint: the loop drops it and repaints
+				synctest.Wait()
+				got := deskKey{screen: screen, key: none}
+				select {
+				case got = <-d.actions:
+				default:
+				}
+				if got.key != tc.want || got.screen != screen {
+					t.Errorf("the worker got %q for its screen: %v, want %q", got.key, got.screen == screen, tc.want)
+				}
+				if seen := d.terminal.resize.Load() - resizes; seen != tc.resizes {
+					t.Errorf("%d resizes counted, want %d", seen, tc.resizes)
+				}
+				ended := false
+				select {
+				case <-d.done:
+					ended = true
+				default:
+				}
+				if ended != tc.ends {
+					t.Errorf("session ended: %v, want %v", ended, tc.ends)
+				}
+			})
+		})
+	}
 }

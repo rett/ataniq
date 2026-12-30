@@ -21,6 +21,9 @@ var (
 	// ErrBusy is returned by a fetch when another fetch into the same mirror
 	// holds the lock.
 	ErrBusy = errors.New("mirror: another fetch into this mirror is running")
+	// ErrReadOnly is returned by a method that would write a mirror that was
+	// opened with [OwnedBy], before it does anything.
+	ErrReadOnly = errors.New("mirror: the mirror is open for reading only")
 	// ErrHostileTree is returned by a fetch when the owner-side check of the
 	// lead's clone refuses it: a folder on the way that is not a real folder,
 	// a ".git" that is not a real folder, or a file that sends git
@@ -39,9 +42,10 @@ var (
 	ErrUpstreamChanged = errors.New("mirror: a ref outside the lead's namespace holds what this fetch staged")
 	// ErrRefused is returned by a fetch when what arrived in the staging
 	// repository is refused: a lead ref that fails the checks of this
-	// package or is not a commit, or a staging repository that is not what
-	// this package made. The mirror is unchanged. The error text holds
-	// counts and fixed words, and no ref name.
+	// package or is not a commit, a staging repository that is not what
+	// this package made, or a refusal of the request's [Screen], whose error
+	// it wraps. The mirror is unchanged. The error text holds counts and
+	// fixed words, and no ref name, besides the text of a screen's error.
 	ErrRefused = errors.New("mirror: the fetched content is refused")
 	// ErrFetchTimeout is returned by a fetch that ran past its time limit.
 	ErrFetchTimeout = errors.New("mirror: the fetch ran past its time limit")
@@ -77,6 +81,19 @@ type FetchRequest struct {
 	// Limits bounds the fetch. A zero field means the default of
 	// [DefaultFetchLimits].
 	Limits FetchLimits
+	// Remote says that the lead's clone is not visible to the caller: the
+	// plan reaches it through a launcher that a unit on the serving side
+	// answers, and the clone at [LeadTree](StateRoot, Role) is neither
+	// opened nor checked here. A remote fetch needs a Screen, and its plan
+	// must not name the clone's host path ([ErrRemotePlan]). See
+	// [Mirror.Fetch] for the steps it skips.
+	Remote bool
+	// Screen, when it is not nil, judges what arrived before it moves into
+	// the mirror, for a remote fetch and for a local one. See [Screen]. It
+	// must be a usable value, never a typed nil pointer: the fetch tells
+	// only an untyped nil interface from a screen, so a nil *T in the
+	// interface passes the check of a remote request and is called.
+	Screen Screen
 }
 
 // RefUpdate is one change of a lead ref. Old is empty when the ref was
@@ -137,6 +154,14 @@ const maxWatchFailures = 3
 // measure fail.
 var watchMeasureHook func() (safefs.Size, error)
 
+// fetchTimeoutHook is called by a fetch once, in step 1 before the lock, with
+// the cancel function of the fetch's own context, the one that carries the
+// time limit. Calling it ends that context while the caller's goes on, which
+// the fetch takes as the end of its time limit ([ErrFetchTimeout]). It is nil
+// outside the tests, which use it to end the time limit at a moment of their
+// choice instead of waiting for it.
+var fetchTimeoutHook func(cancel context.CancelFunc)
+
 // fetchHook is called by a fetch right before each of the steps 3 to 10, with
 // the number of the step, once more, with 60, right after the check of the
 // repository path of step 6 and before the receiving half is prepared and
@@ -163,22 +188,32 @@ func (m *Mirror) lockPath() string { return m.path + ".lock" }
 // leaves and what the next fetch does.
 //
 // The steps are, in this order:
-//  1. The request is checked and an exclusive, non-blocking lock beside the
+//  1. A mirror opened with [OwnedBy] is [ErrReadOnly], and nothing else
+//     happens. The request is checked and an exclusive, non-blocking lock beside the
 //     mirror is taken, so that two fetches into one mirror cannot overlap
-//     ([ErrBusy]). A staging folder that a crashed fetch left is removed.
+//     ([ErrBusy]). A remote request without a screen is an error before the
+//     lock. A staging folder that a crashed fetch left is removed.
 //  2. The owner checks the lead's clone without following anything:
 //     [ErrHostileTree]. See the comment of checkLeadTree on what this check
-//     is worth.
+//     is worth. A remote request skips this step: the caller cannot open the
+//     clone and may not, and the serving side makes the same walk before it
+//     starts git.
 //  3. The planner gives the sandboxed upload-pack command. A planner error,
 //     [sandboxplan.ErrNotConfigured] included, stops the fetch. No command
-//     runs before this. The plan's repository path must not exist on the
-//     host: [ErrRepositoryPath]. This is a second layer: the fetch names its
-//     source as a "file://" URL, which git never reads as a bundle, so the
-//     sandboxed command starts whatever is at the path. The clone's own path
-//     passes only while it is a real folder: [ErrHostileTree] otherwise.
+//     runs before this. For a remote request, a plan that names the clone's
+//     host path as its repository or in the argv of its upload-pack or its
+//     measure is [ErrRemotePlan]. The plan's repository path must not exist
+//     on the host: [ErrRepositoryPath]. This is a second layer: the fetch
+//     names its source as a "file://" URL, which git never reads as a
+//     bundle, so the sandboxed command starts whatever is at the path. The
+//     clone's own path passes only while it is a real folder (and never for
+//     a remote request): [ErrHostileTree] otherwise.
 //  4. The sandbox measures the clone's object store; more than MaxSource is a
-//     [*LimitError]. The mirror is measured; a mirror at or over MaxMirror is
-//     a [*LimitError].
+//     [*LimitError]. A remote request runs the measure as a local one does;
+//     the error of a measure that fails holds the start of its error
+//     stream, quoted, so a refusal that the serving side writes there before
+//     the fetch reaches the caller. The mirror is measured; a mirror at or
+//     over MaxMirror is a [*LimitError].
 //  5. A staging repository is made beside the mirror, with the mirror's
 //     objects as its alternate, and the mirror's refs are noted.
 //  6. The repository path is checked again, and then the receiving half of
@@ -186,13 +221,19 @@ func (m *Mirror) lockPath() string { return m.path + ".lock" }
 //     as upload-pack, into the staging repository. The fetch has a time limit
 //     ([ErrFetchTimeout]) and a watchdog that stops it when the staging
 //     repository passes MaxStaged or MaxEntries, or when three measures of
-//     the staging folder in a row fail.
+//     the staging folder in a row fail. The error of a git run that fails
+//     holds no output of git: a refusal of the serving side in this phase,
+//     after the measure, shows only as a failed git run.
 //  7. What arrived is checked in the staging repository: the sizes, the count
 //     of refs, and every ref, which must be under the lead's namespace, have
 //     a name that this package accepts and point at a commit. A name that
 //     fails refuses the whole fetch with [ErrRefused] and the count of such
 //     refs, never their names. The staging repository must still be what this
-//     code made.
+//     code made. Last, when the request has a [Screen], the screen judges
+//     the staging repository; its refusal is an [ErrRefused] that wraps the
+//     screen's error. The screen runs under the lock, and the time limit
+//     covers it only as far as it honours ctx. Nothing has entered the
+//     mirror before the end of this step.
 //  8. The branches move from the staging repository into the mirror, in two
 //     parts. First the objects that the mirror lacks are fetched from the
 //     staging repository by object id, with no ref destination, so the fetch
@@ -241,6 +282,9 @@ func (m *Mirror) Fetch(ctx context.Context, req FetchRequest) (FetchReport, erro
 
 func (m *Mirror) fetch(ctx context.Context, req FetchRequest, rep *FetchReport) (err error) {
 	// Step 1.
+	if m.readOnly {
+		return ErrReadOnly
+	}
 	if m.project == "" {
 		return errors.New("mirror: the mirror was not made by Create or Open")
 	}
@@ -252,6 +296,9 @@ func (m *Mirror) fetch(ctx context.Context, req FetchRequest, rep *FetchReport) 
 	}
 	if req.Planner == nil {
 		return errors.New("mirror: the fetch has no planner")
+	}
+	if req.Remote && req.Screen == nil {
+		return errors.New("mirror: a remote fetch needs a screen")
 	}
 	lim := req.Limits.withDefaults()
 	if err := lim.check(); err != nil {
@@ -275,6 +322,9 @@ func (m *Mirror) fetch(ctx context.Context, req FetchRequest, rep *FetchReport) 
 	parent := ctx
 	ctx, cancel := context.WithTimeout(ctx, lim.Timeout)
 	defer cancel()
+	if fetchTimeoutHook != nil {
+		fetchTimeoutHook(cancel)
+	}
 	timedOut := func(err error) error {
 		if parent.Err() == nil && ctx.Err() != nil {
 			return fmt.Errorf("%w: %w", ErrFetchTimeout, context.DeadlineExceeded)
@@ -289,9 +339,13 @@ func (m *Mirror) fetch(ctx context.Context, req FetchRequest, rep *FetchReport) 
 	defer release()
 	m.removeStale()
 
-	// Step 2.
-	if err := checkLeadTree(req.StateRoot, req.Role); err != nil {
-		return err
+	// Step 2. A remote fetch does not walk the clone: the caller cannot open
+	// it and may not, since it belongs to another account, and the serving
+	// side makes the same walk before it starts git.
+	if !req.Remote {
+		if err := checkLeadTree(req.StateRoot, req.Role); err != nil {
+			return err
+		}
 	}
 
 	// Step 3.
@@ -302,6 +356,13 @@ func (m *Mirror) fetch(ctx context.Context, req FetchRequest, rep *FetchReport) 
 	}
 	if err := plan.Validate(); err != nil {
 		return fmt.Errorf("mirror: the sandbox plan is not valid: %w", err)
+	}
+	if req.Remote {
+		// Before checkRepositoryPath, which answers a repository path that
+		// is the clone's and missing with ErrHostileTree.
+		if err := checkRemotePlan(plan, tree); err != nil {
+			return err
+		}
 	}
 	if err := checkRepositoryPath(plan.Repository, tree); err != nil {
 		return err
@@ -371,6 +432,14 @@ func (m *Mirror) fetch(ctx context.Context, req FetchRequest, rep *FetchReport) 
 	}
 	if err := ctx.Err(); err != nil {
 		return timedOut(err)
+	}
+	if req.Screen != nil {
+		if err := m.screen(ctx, req.Screen, st, snapBefore, stagedRecs); err != nil {
+			return timedOut(err)
+		}
+		if err := ctx.Err(); err != nil {
+			return timedOut(err)
+		}
 	}
 
 	// Step 8. The move is not cancelled: see the comment of Fetch.
@@ -860,6 +929,9 @@ func (m *Mirror) changeNamespace(ctx context.Context, prefix string, from, to []
 // updateRefs runs one transaction of git update-ref --no-deref --stdin -z. The
 // text is the commands, each ending in NUL: all of them apply or none.
 func (m *Mirror) updateRefs(ctx context.Context, tx string) error {
+	if m.readOnly {
+		return ErrReadOnly
+	}
 	_, err := m.run(ctx, gitenv.Cmd{
 		GitDir: m.path,
 		Args:   []string{"update-ref", "--no-deref", "--stdin", "-z"},
@@ -880,6 +952,9 @@ func (m *Mirror) updateRefs(ctx context.Context, tx string) error {
 // works here because gitenv selects protocol version 2, where upload-pack
 // serves any object that it has; the staging repository has every tip.
 func (m *Mirror) fetchObjects(ctx context.Context, st *staging, tips map[string]bool) error {
+	if m.readOnly {
+		return ErrReadOnly
+	}
 	if len(tips) == 0 {
 		return nil
 	}

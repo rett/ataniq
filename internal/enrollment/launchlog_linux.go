@@ -231,7 +231,7 @@ func (s *Store) applyLaunchPlan(p *launchPlan) error {
 	fl := s.files.(*fileLedger)
 	size := p.pin.size
 	if p.create != nil {
-		err := fl.publish(launchLogName, func(syscall.Stat_t) ([]byte, error) { return p.create, nil })
+		err := fl.publish(launchLogName, func(*os.File) ([]byte, error) { return p.create, nil })
 		if err == nil {
 			err = after(s.fault, "launch-log.created")
 		}

@@ -177,7 +177,7 @@ func TestDrainWire(t *testing.T) {
 				t.Errorf("%s without the member: %v", name, err)
 			}
 		}
-		for _, op := range []wire.Operation{wire.OpStatus, wire.OpStop, wire.OpReleaseWriter, wire.OpInject} {
+		for _, op := range []wire.Operation{wire.OpStatus, wire.OpStop, wire.OpReleaseWriter, wire.OpInject, wire.OpInterrupt} {
 			d := drainOrder()
 			if p, err := wire.EncodeRequest(wire.Request{Op: op, Epoch: 3, Drain: &d}); !errors.Is(err, wire.ErrInvalid) || p != nil {
 				t.Errorf("encoded %s with a drain order: %s, %v", op, p, err)

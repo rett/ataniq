@@ -596,7 +596,9 @@ func TestFirstMatchOrder(t *testing.T) {
 	mustMatch(t, s, "scripts/go.mod", "scripts/")
 }
 
-func TestGlob(t *testing.T) {
+// TestMatchElement: "*" and "?" inside one element, and no folding: a
+// pattern and a name that differ in case only do not match.
+func TestMatchElement(t *testing.T) {
 	for _, tc := range []struct {
 		pat, name string
 		want      bool
@@ -620,9 +622,11 @@ func TestGlob(t *testing.T) {
 		{"*.mk", ".mk", true},
 		{".env.*", ".env", false},
 		{".env.*", ".env.", true},
+		{"Make*", "makefile", false},
+		{"make*", "Makefile", false},
 	} {
-		if got := glob(tc.pat, tc.name); got != tc.want {
-			t.Errorf("glob(%q, %q) = %v, want %v", tc.pat, tc.name, got, tc.want)
+		if got := MatchElement(tc.pat, tc.name); got != tc.want {
+			t.Errorf("MatchElement(%q, %q) = %v, want %v", tc.pat, tc.name, got, tc.want)
 		}
 	}
 }

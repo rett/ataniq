@@ -1,0 +1,5 @@
+dir / 0 0 755 20 4096 1690000000 directory
+dir /etc 0 0 755 90 4096 1690000000 directory
+dir /etc/ataniq-devlaunch 0 0 755 6 4096 1690000000 directory
+dir /etc/ataniq-devlaunch/recording 0 0 755 3 4096 1690000000 directory
+self /etc/ataniq-devlaunch/recording/capture 0 0 777 1 9 1690000000 symbolic link

@@ -1,20 +1,21 @@
 package main
 
 import (
-	"strings"
+	"flag"
+	"fmt"
 
 	"ataniq/internal/exchange/leadtext"
-	"ataniq/internal/exchange/sandboxplan"
 	"ataniq/internal/intake"
 	"ataniq/internal/intake/execconfig"
+	"ataniq/internal/intake/policy"
 )
 
 // maxShownVerifications is the most verification records that review shows
 // for a tip, newest first.
 const maxShownVerifications = 3
 
-// Bounds for the commit lines of a review. Paths are never cut: the owner
-// types them back.
+// Bounds for the commit lines of a review. Paths are never cut, so that the
+// owner reads each in full before accepting it.
 const (
 	maxNameBytes    = 80
 	maxSubjectBytes = 200
@@ -34,10 +35,12 @@ func (e *env) cmdReview(args []string) int {
 	fs := flagSet("review")
 	var c common
 	c.bind(fs)
+	c.bindOwner(fs)
 	var (
-		role, branch, target, records string
-		rules                         listFlag
-		diff                          bool
+		role, branch, target, records, policyPath string
+		rules                                     listFlag
+		diff                                      bool
+		recordsOwner                              accountFlag
 	)
 	fs.StringVar(&role, "role", "", "")
 	fs.StringVar(&branch, "branch", "", "")
@@ -45,9 +48,13 @@ func (e *env) cmdReview(args []string) int {
 	fs.Var(&rules, "path-rule", "")
 	fs.BoolVar(&diff, "diff", false, "")
 	fs.StringVar(&records, "records", "", "")
+	fs.Var(&recordsOwner, "records-owner", "")
+	fs.StringVar(&policyPath, "policy", "", "")
 	if code, done := e.parse("review", fs, args); done {
 		return code
 	}
+	given := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { given[f.Name] = true })
 	if err := e.check(c); err != nil {
 		return e.fail("review", err)
 	}
@@ -66,16 +73,34 @@ func (e *env) cmdReview(args []string) int {
 	if err != nil {
 		return e.fail("review", err)
 	}
+	underPolicy, err := policyForm(given, policyPath)
+	if err != nil {
+		return e.fail("review", err)
+	}
+	if underPolicy && given["path-rule"] {
+		return e.fail("review", usagef("--path-rule does not go with --policy: the rules are the policy's"))
+	}
 	tipRef, baseRef, err := refs(role, b, t)
 	if err != nil {
 		return e.fail("review", err)
 	}
 	// The records folder is optional here: with it, review shows which
 	// gates a verification of the tip stands for.
+	if recordsOwner.given && records == "" {
+		return e.fail("review", usagef("--records-owner needs --records DIR: it names the account that the folder belongs to"))
+	}
 	if records != "" {
 		if err := owned("records", records, c.state); err != nil {
 			return e.fail("review", err)
 		}
+	}
+	req := intake.Request{BaseRef: baseRef, TipRef: tipRef, Rules: set}
+	var pol *policy.Policy
+	if underPolicy {
+		if pol, err = e.projectPolicy(policyPath, c.project, role); err != nil {
+			return e.fail("review", err)
+		}
+		req = policyRequest(pol, baseRef, tipRef)
 	}
 	m, err := e.mirrorOf(c)
 	if err != nil {
@@ -83,27 +108,43 @@ func (e *env) cmdReview(args []string) int {
 	}
 	var store *intake.Store
 	if records != "" {
-		if store, err = intake.OpenStore(records); err != nil {
+		if store, err = openRecords(records, recordsOwner); err != nil {
 			return e.fail("review", err)
 		}
 		defer store.Close()
 	}
 	src := sourceOf(e, m)
-	rev, err := intake.Inspect(e.ctx, src, intake.Request{BaseRef: baseRef, TipRef: tipRef, Rules: set})
+	rev, err := intake.Inspect(e.ctx, src, req)
 	if err != nil {
 		return e.fail("review", err)
 	}
-
-	var vers []intake.VerificationRecord
-	if store != nil {
-		all, err := store.Verifications(rev.Tip)
-		if err != nil {
+	var (
+		v      policy.Verdict
+		failed intake.VerificationRecord
+		found  bool
+	)
+	if pol != nil {
+		// Without the records there is no failure to see, as there is no
+		// pass.
+		if store != nil {
+			if _, failed, found, err = e.finalFailure(src, c.project, pol.Digest(), rev.Tip, store); err != nil {
+				return e.fail("review", err)
+			}
+		}
+		if v, err = e.policyVerdict(src, rev, pol, store, found); err != nil {
 			return e.fail("review", err)
 		}
-		for _, v := range all {
-			if v.Project == c.project {
-				vers = append(vers, v)
-			}
+	}
+
+	// Only the newest few are held, whatever the folder has; versTotal is the
+	// number of all the records of the project for the tip.
+	var (
+		vers      []intake.VerificationRecord
+		versTotal int
+	)
+	if store != nil {
+		if vers, versTotal, err = store.LastVerifications(c.project, rev.Tip, maxShownVerifications); err != nil {
+			return e.fail("review", err)
 		}
 	}
 
@@ -124,9 +165,20 @@ func (e *env) cmdReview(args []string) int {
 	printCommits(p, rev)
 	printChanges(p, rev)
 	if store != nil {
-		printVerifications(p, vers)
+		title := verificationsHeading
+		if recordsOwner.given {
+			title = fmt.Sprintf(verificationsOfHeading, recordsOwner.uid)
+		}
+		printVerifications(p, title, vers, versTotal, pol)
 	}
-	printSignOff(p, rev, rules)
+	printSignOff(p, rev, rules, underPolicy)
+	if pol != nil {
+		p.f("Policy digest: %s", pol.Digest())
+		if found {
+			p.f("Failed check: commit %s at %s; final for this tree under this policy", failed.Tip, utc(failed.Started))
+		}
+		p.f("Verdict: %s", verdictText(v))
+	}
 	if diff {
 		p.f("%s", heading("Patch of the change"))
 		p.f("The first line below is the command's own. The rest is the patch.")
@@ -167,33 +219,49 @@ func printChanges(p *printer, rev *intake.Review) {
 }
 
 // printVerifications prints the verification records of the tip, newest
-// first, with the gates that each stands for. The newest record decides
+// first, with the gates that each stands for. vers are the newest records,
+// oldest first, and total the number of all the records of the tip, so the
+// others are counted and not held. title is the heading, which says
+// whose records they are. The newest record decides
 // whether integrate accepts the tip. It is printed before the sign-off, so
-// that the owner sees which gates a pass stands for.
-func printVerifications(p *printer, vers []intake.VerificationRecord) {
-	if len(vers) == 0 {
+// that the owner sees which gates a pass stands for. Under a policy, pol, a
+// pass that was not made under it does not count, and its line says so. There
+// the newest record decides only when no check failed on the files of the tip,
+// which the line of the verdict's section says.
+func printVerifications(p *printer, title string, vers []intake.VerificationRecord, total int, pol *policy.Policy) {
+	if total == 0 {
 		p.f("Verification: no verification recorded for this tip")
 		return
 	}
-	p.f("%s", verificationsHeading)
+	p.f("%s", title)
 	shown := 0
 	for i := len(vers) - 1; i >= 0 && shown < maxShownVerifications; i-- {
 		v := vers[i]
 		shown++
 		note := ""
+		if pol != nil && v.Passed && v.PolicyDigest != pol.Digest() {
+			note = ", not made under this policy"
+		}
 		if i == len(vers)-1 {
-			note = ", the newest, which decides"
+			note += ", the newest, which decides"
+			if pol != nil {
+				note += " only when no check failed"
+			}
 		}
 		p.f("%s%s of %s, plan digest %s%s", indent, verdict(v), utc(v.Started), v.PlanDigest, note)
 		printGates(p, indent+indent, v.Gates)
 	}
-	if n := len(vers) - shown; n > 0 {
+	if n := total - shown; n > 0 {
 		p.f("%d earlier records are not shown.", n)
 	}
 }
 
 // verificationsHeading is the heading of the verification records of a tip.
 const verificationsHeading = "Verification of this tip (your records, shown escaped):"
+
+// verificationsOfHeading is verificationsHeading for the records of another
+// account.
+const verificationsOfHeading = "Verification of this tip (records of the account %d, shown escaped):"
 
 // verdict says how a verification record ended. Only a clean pass allows an
 // integration.
@@ -207,12 +275,16 @@ func verdict(v intake.VerificationRecord) string {
 	return "fail"
 }
 
-// printSignOff prints the section of paths that need their own sign-off.
-func printSignOff(p *printer, rev *intake.Review, rules []string) {
+// printSignOff prints the section of paths that need their own sign-off, and
+// what integrate must be given for this very review.
+func printSignOff(p *printer, rev *intake.Review, rules []string, underPolicy bool) {
 	paths := signPaths(rev)
 	p.f("%s", heading("Needs your sign-off"))
 	for _, sp := range paths {
-		p.f("%spath: %s", indent, leadtext.Escape(sp.path))
+		// Every blank of the path is shown as \x20, so that a path cannot end
+		// in blanks that nobody sees, and a row of a long path that the
+		// terminal wraps cannot look like a line of the command.
+		p.f("%spath: %s", indent, leadtext.EscapeName(sp.path))
 		for _, f := range sp.flags {
 			p.f("%s%s%s: %s", indent, indent, f.Kind, safeText(f.Reason))
 		}
@@ -225,6 +297,9 @@ func printSignOff(p *printer, rev *intake.Review, rules []string) {
 	p.f("To integrate, give integrate this tip and this digest: --tip %s --digest %s", rev.Tip, rev.Digest())
 	if len(rules) > 0 {
 		p.f("Give integrate the same --path-rule list.")
+	}
+	if underPolicy {
+		p.f("Give integrate the same --policy.")
 	}
 }
 
@@ -247,13 +322,10 @@ func signPaths(rev *intake.Review) []signPath {
 	return out
 }
 
-// acceptArg returns the exact argument to type for a flagged path: the
-// escaped path, as one shell word.
+// acceptArg returns the exact argument to paste for a flagged path. It holds
+// only bytes that this command made: the flag and the digest of the path. The
+// path itself stands on a line of its own above it, for the owner to read, and
+// is not in this line on purpose.
 func acceptArg(path string) string {
-	word, err := sandboxplan.ShellQuote([]string{leadtext.Escape(path)})
-	if err != nil {
-		// The escaped text holds no NUL byte; this cannot happen.
-		word = "'" + strings.ReplaceAll(leadtext.Escape(path), "'", `'\''`) + "'"
-	}
-	return "--accept-path " + word
+	return "--accept-path-sha256 " + pathDigest(path)
 }

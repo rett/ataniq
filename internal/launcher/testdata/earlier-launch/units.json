@@ -1,0 +1,50 @@
+[
+  {
+    "Unit": "ataniq-m2-ece6de73097a1a711f2dd9996de0ba4d-holder.service",
+    "Loaded": true,
+    "Active": "active",
+    "InvocationID": "00000000000000000000000000000001",
+    "ControlGroup": "/fake.slice/ataniq-m2-ece6de73097a1a711f2dd9996de0ba4d-holder.service",
+    "ControlGroupID": "cg-1",
+    "MainPID": 1001,
+    "BootID": "fake-boot-1",
+    "Description": "ataniq managed holder p/lead e1 aaaaaaaa 8f3a1c5e8f3a1c5e",
+    "Epoch": 0,
+    "Intent": "",
+    "Ours": false,
+    "Parent": "",
+    "Names": [
+      "ataniq-m2-ece6de73097a1a711f2dd9996de0ba4d-holder.service"
+    ],
+    "Transient": true,
+    "FragmentPath": "",
+    "SourcePath": "",
+    "DropInPaths": null,
+    "Slice": "ataniq-dev-8f3a1c5e8f3a1c5e.slice",
+    "User": "ataniq-dev-h01"
+  },
+  {
+    "Unit": "ataniq-m2-ece6de73097a1a711f2dd9996de0ba4d-workload.service",
+    "Loaded": true,
+    "Active": "active",
+    "InvocationID": "00000000000000000000000000000002",
+    "ControlGroup": "/fake.slice/ataniq-m2-ece6de73097a1a711f2dd9996de0ba4d-workload.service",
+    "ControlGroupID": "cg-2",
+    "MainPID": 1002,
+    "BootID": "fake-boot-1",
+    "Description": "ataniq managed workload p/lead e1 aaaaaaaa 8f3a1c5e8f3a1c5e",
+    "Epoch": 0,
+    "Intent": "",
+    "Ours": false,
+    "Parent": "ataniq-m2-ece6de73097a1a711f2dd9996de0ba4d-holder.service",
+    "Names": [
+      "ataniq-m2-ece6de73097a1a711f2dd9996de0ba4d-workload.service"
+    ],
+    "Transient": true,
+    "FragmentPath": "",
+    "SourcePath": "",
+    "DropInPaths": null,
+    "Slice": "ataniq-dev-8f3a1c5e8f3a1c5e.slice",
+    "User": "ataniq-dev-w01"
+  }
+]

@@ -354,7 +354,10 @@ func TestTimeoutFromLaunch(t *testing.T) {
 	defer close(release)
 	r := newRig(t, p, nil)
 	s := submitTo("https://" + apiHost + "/v1/flux")
-	s.Deadline = time.Now().Add(150 * time.Millisecond)
+	// The request must be sent before the wall clock ends, which takes the
+	// resolver's answer, the dial, the TLS handshake and the provider's
+	// handler, so the time is a second and not a moment of a busy host's.
+	s.Deadline = time.Now().Add(time.Second)
 	start := time.Now()
 	if _, err := r.t.Send(s); !errors.Is(err, rbstate.ErrConnectionLost) || errors.Is(err, rbstate.ErrNotSent) {
 		t.Fatalf("slow answer: %v", err)
@@ -365,6 +368,11 @@ func TestTimeoutFromLaunch(t *testing.T) {
 	s.Deadline = time.Time{}
 	if _, err := r.t.Send(s); !errors.Is(err, rbstate.ErrWallClockBeforeDial) || !errors.Is(err, rbstate.ErrNotSent) {
 		t.Fatalf("spent wall clock: %v", err)
+	}
+	// The provider records a request on its own goroutine, which may lag a
+	// moment behind the client's return.
+	for end := time.Now().Add(5 * time.Second); len(p.seen()) < 1 && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
 	}
 	if n := len(p.seen()); n != 1 {
 		t.Errorf("requests %d, want 1", n)

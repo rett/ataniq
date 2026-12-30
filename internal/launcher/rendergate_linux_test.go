@@ -177,7 +177,9 @@ func TestRenderGateGroupFromInputs(t *testing.T) {
 	// Everything else is the golden workload's.
 	got := w
 	got.Stdio, got.Bound, got.SupplementaryGroups = nil, nil, nil
-	if want := workloadGolden(tr, l.holder, l.workload, 1, 'a'); !reflect.DeepEqual(got, want) {
+	want := workloadGolden(tr, l.holder, l.workload, 1, 'a')
+	want.Network = networkGolden()
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("workload:\n got  %+v\n want %+v", got, want)
 	}
 	if err := w.Validate(); err != nil {

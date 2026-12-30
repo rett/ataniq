@@ -1,0 +1,4 @@
+finding: DeskSocketNotFromManager: /etc/systemd/system/ataniqd-desk.socket is not root-owned, or can be written by its group or by others (uid 1000, mode 644)
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again
+exit: 1

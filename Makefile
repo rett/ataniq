@@ -16,8 +16,12 @@ bootstrap:
 doctor:
 	@sh scripts/go-tool.sh doctor
 
+# ./tests/ is named first: go starts the packages in the order of the patterns
+# and runs one that two patterns name once, so the same packages run and the
+# slowest, ./tests/, starts first instead of last. Go prints the results in
+# that order too, so nothing is printed until ./tests/ ends.
 test: doctor
-	@sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) ./...
+	@sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) ./tests/ ./...
 	@sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) $(PATCHED_PACKAGES)
 
 # The shell tests of ./tests/ again, under dash, the shell CI's /bin/sh is, from
@@ -37,6 +41,21 @@ test-dash: doctor
 test-patched: doctor
 	@sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) $(PATCHED_PACKAGES)
 
+# $(call tagged_packages,variable,tag pattern) sets a shell variable. Only
+# grep's no-match status with empty output selects the fallback. Check each
+# stage before using its output, even when a failed tool printed some paths.
+tagged_packages = \
+	if files=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*$(2)' .); then \
+		[ -n "$$files" ] || exit 1; \
+		dirs=$$(printf '%s\n' "$$files" | while IFS= read -r f; do dirname "$$f" || exit $$?; done) || exit $$?; \
+		$(1)=$$(printf '%s\n' "$$dirs" | LC_ALL=C sort -u) || exit $$?; \
+		[ -n "$${$(1)}" ] || exit 1; \
+	else \
+		rc=$$?; \
+		[ "$$rc" -eq 1 ] && [ -z "$$files" ] || exit "$$rc"; \
+		$(1)=./tests/; \
+	fi
+
 # The tests of the code behind the canary build tag, which make test does not
 # build. They run with the tag, over every package that holds a Go file whose
 # build constraint names it, found here by grep so that no list needs editing.
@@ -53,8 +72,8 @@ test-patched: doctor
 # empty list, which would test the current folder. It builds no binary and
 # runs nothing but tests.
 test-canary: doctor
-	@pkgs=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_canary' . | while IFS= read -r f; do dirname "$$f"; done | LC_ALL=C sort -u); \
-	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_canary $${pkgs:-./tests/}
+	@$(call tagged_packages,pkgs,ataniq_canary); \
+	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_canary $$pkgs
 
 # The tests of the code behind the owner channel's build tag, which make test
 # does not build, in two runs: with that tag alone, and with it and the canary
@@ -67,13 +86,15 @@ test-canary: doctor
 # runs nothing but tests (make ownerchannel-build and make scratch-seat-build
 # build the daemon).
 test-ownerchannel: doctor
-	@own=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_ownerchannel' . | while IFS= read -r f; do dirname "$$f"; done | LC_ALL=C sort -u); \
-	both=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_(canary|ownerchannel)' . | while IFS= read -r f; do dirname "$$f"; done | LC_ALL=C sort -u); \
-	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_ownerchannel $${own:-./tests/} && \
-	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_ownerchannel,ataniq_canary $${both:-./tests/}
+	@$(call tagged_packages,own,ataniq_ownerchannel); \
+	$(call tagged_packages,both,ataniq_(canary|ownerchannel)); \
+	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_ownerchannel $$own && \
+	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_ownerchannel,ataniq_canary $$both
 
 # The tests of the code behind the dev launch build tag, which make test does not
-# build. They run with that tag alone, over every package that holds a Go file
+# build, except that one check of ./tests/ runs the waiver reader of
+# ./internal/activation/ with the tag. This target runs the tests with that tag
+# alone, over every package that holds a Go file
 # whose build constraint names it, found here by the same grep as make
 # test-canary (it reads the same folders and the same line forms), so that no
 # list needs editing. With no tagged package the target runs ./tests/ alone, so
@@ -86,10 +107,22 @@ test-ownerchannel: doctor
 # before any test runs, so that a failed scan never selects ./tests/ and drops
 # the tagged packages' tests unseen.
 test-devlaunch: doctor
-	@rc=0; files=$$(grep -rl --include='*.go' --exclude-dir='.?*' --exclude-dir='_*' --exclude-dir=testdata -E '^[[:space:]]*//(go:build|[[:space:]]*\+build)[[:space:]].*ataniq_devlaunch' .) || rc=$$?; \
-	[ "$$rc" -le 1 ] || exit "$$rc"; \
-	pkgs=$$(printf '%s\n' "$$files" | while IFS= read -r f; do [ -z "$$f" ] || dirname "$$f"; done | LC_ALL=C sort -u); \
-	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_devlaunch $${pkgs:-./tests/}
+	@$(call tagged_packages,pkgs,ataniq_devlaunch); \
+	sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) -tags ataniq_devlaunch $$pkgs
+
+# The whole suite on one machine, as groups side by side: the tests of make
+# test and of the three tagged test targets, each test and each package in
+# exactly one group, none from Go's test cache. scripts/suite.sh holds the
+# groups, their order and their load limits, prints each group's output,
+# result and time, and fails when a group fails or did not run. GROUP=NAME
+# runs one group; sh scripts/suite.sh --list prints them. The four targets
+# above and CI's four jobs stay as they are: CI has a runner for each job.
+# The recipe is one line without a make call, so make -n prints it and runs
+# nothing.
+GROUP =
+.PHONY: suite
+suite: doctor
+	@TEST_TIMEOUT=$(TEST_TIMEOUT) sh scripts/suite.sh $(GROUP)
 
 # The daemon with the owner channel, built with the owner channel's build tag
 # into build/owner/, which git ignores, and nothing else: no console, no holder,

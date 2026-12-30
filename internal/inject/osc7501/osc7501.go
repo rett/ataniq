@@ -21,7 +21,7 @@ const (
 	MaxPayload = 4096
 	// MaxText is the most bytes of a decoded msg or title that are kept.
 	MaxText = 1024
-	// MaxToken is the longest app or kind value, in bytes.
+	// MaxToken is the longest app, kind or id value, in bytes.
 	MaxToken = 64
 	// MaxFields is the most fields a payload may hold.
 	MaxFields = 32
@@ -63,6 +63,9 @@ type Report struct {
 	// Kind says why the agent is blocked, for example permission. Empty when
 	// absent.
 	Kind string
+	// ID names the background task of the agent that the report is about.
+	// Empty when the report has none: it is then about the session itself.
+	ID string
 	// Msg and Title are the decoded msg and title fields: valid UTF-8, with
 	// control characters replaced and at most MaxText bytes. They are text the
 	// agent chose; show them as text, never act on them.
@@ -79,7 +82,7 @@ var (
 	ErrField     = errors.New("osc7501: malformed field")
 	ErrDuplicate = errors.New("osc7501: duplicate key")
 	ErrState     = errors.New("osc7501: missing or unknown state")
-	ErrToken     = errors.New("osc7501: app or kind is not a short token")
+	ErrToken     = errors.New("osc7501: app, kind or id is not a short token")
 	ErrText      = errors.New("osc7501: msg or title cannot be read")
 )
 
@@ -125,8 +128,8 @@ func Reply(payload []byte) ([]byte, bool) {
 // state is required and must be one of the six states. msg and title are
 // standard base64 of valid UTF-8; the decoded text has control characters (and
 // the line separators and bidirectional controls that can disguise text)
-// replaced by U+FFFD and is cut to MaxText bytes at a character boundary. app
-// and kind are kept only as tokens of letters, digits, "-" and "_" up to
+// replaced by U+FFFD and is cut to MaxText bytes at a character boundary. app,
+// kind and id are kept only as tokens of letters, digits, "-" and "_" up to
 // MaxToken bytes. Other keys are ignored and counted in Report.Unknown.
 //
 // Any error returns the zero Report: a report that cannot be read is not
@@ -168,14 +171,17 @@ func Parse(payload []byte) (Report, error) {
 				return Report{}, ErrState
 			}
 			state = true
-		case "app", "kind":
+		case "app", "kind", "id":
 			if !token(value) {
 				return Report{}, fmt.Errorf("%w: %s", ErrToken, key)
 			}
-			if key == "app" {
+			switch key {
+			case "app":
 				r.App = value
-			} else {
+			case "kind":
 				r.Kind = value
+			default:
+				r.ID = value
 			}
 		case "msg", "title":
 			text, err := decodeText(value)

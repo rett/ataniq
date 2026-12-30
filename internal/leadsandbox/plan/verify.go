@@ -6,7 +6,6 @@ import (
 	"strings"
 
 	"ataniq/internal/leadsandbox/profile"
-	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // ProblemKind names what a Problem is about.
@@ -18,7 +17,7 @@ const (
 	ProbOptions      ProblemKind = "options"          // the options are refused
 	ProbShape        ProblemKind = "shape"            // a plan with missing or inconsistent parts
 	ProbExecutable   ProblemKind = "executable"       // pasta or bubblewrap path is not the one of the options
-	ProbPasta        ProblemKind = "pasta"            // pasta arguments differ from sandboxnet.PastaArgs
+	ProbPasta        ProblemKind = "pasta"            // not the pasta arguments of the inputs' network policy
 	ProbPassFDs      ProblemKind = "pass-fds"         // the pass-through step or the list of descriptors
 	ProbReport       ProblemKind = "report"           // the report channel
 	ProbForbidden    ProblemKind = "forbidden-flag"   // an option of profile.ForbiddenFlags
@@ -235,7 +234,7 @@ func Verify(p *Plan, in profile.Inputs, opt Options) []Problem {
 		return v.out
 	}
 	v.shape(p)
-	v.pasta(p, opt)
+	v.pasta(p, in, opt)
 	v.passFDs(p, in, opt, f)
 	v.gate(p, opt)
 	v.inner(p, opt, f.digest)
@@ -277,17 +276,22 @@ func (v *verifier) shape(p *Plan) {
 	}
 }
 
-func (v *verifier) pasta(p *Plan, opt Options) {
+func (v *verifier) pasta(p *Plan, in profile.Inputs, opt Options) {
 	if len(p.Pasta) == 0 {
 		return
 	}
 	if p.Pasta[0] != opt.PastaPath {
 		v.add(ProbExecutable, "the pasta executable is not the one of the options")
 	}
-	want := sandboxnet.PastaArgs()
+	network, err := in.NetworkPolicy()
+	if err != nil {
+		v.add(ProbInputs, "%s", err)
+		return
+	}
+	want := network.PastaArgs()
 	got := p.Pasta[1:]
 	if !equal(got, want) {
-		v.add(ProbPasta, "the pasta arguments are not the %d of sandboxnet.PastaArgs", len(want))
+		v.add(ProbPasta, "the pasta arguments are not the %d of the network policy %s", len(want), network.Name())
 	}
 }
 
@@ -415,7 +419,7 @@ func (v *verifier) gate(p *Plan, opt Options) {
 // inner checks the probe command line against the options: the fixed head
 // (the probe, --spec and the spec file, --report-fd with its number, and with
 // a gate --release-fd with its number and --release-expect with the binding,
-// then --) and the agent argv.
+// the explicit strict delivery option if selected, then --) and the agent argv.
 func (v *verifier) inner(p *Plan, opt Options, digest string) {
 	i := p.Inner
 	want := probeCommand(opt, digest)
@@ -430,6 +434,10 @@ func (v *verifier) inner(p *Plan, opt Options, digest string) {
 	}
 	for n := 0; n < head; n++ {
 		if i[n] == want[n] {
+			continue
+		}
+		if opt.Gate != nil && (want[n] == ProbeStrictDeliveryV2 || i[n] == ProbeStrictDeliveryV2) {
+			v.add(ProbGate, "element %d of the probe command line disagrees with the gate's delivery mode", n)
 			continue
 		}
 		if opt.Gate != nil && n >= 3 && n < head-1 {

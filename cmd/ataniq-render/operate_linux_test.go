@@ -170,7 +170,13 @@ func newCLI(t *testing.T) *cli {
 	cfg := ipc.Config{Broker: c.broker, Keys: c.keys,
 		GatePeers: []ipc.GatePeer{{Project: cliProject, Role: cliRole, UID: gateUID, Cgroup: gateGroup}},
 		Peer:      &peercred.Fake{Cred: peercred.Cred{UID: 0, PID: 1}},
-		Evidence:  peeradmit.NewFake(gateUID, 77, 2, gateGroup)}
+		Evidence:  peeradmit.NewFake(gateUID, 77, 2, gateGroup),
+		// The server frees a connection's slot only after the client may have
+		// read its reply and gone on, so commands run one after the other can
+		// meet the default limit. This one is well above the commands that any
+		// one test runs (about 250). TestConnectionLimit in package ipc tests the
+		// limiting itself.
+		Limits: ipc.Limits{OperatorConns: 1024}}
 	srv, err := ipc.New(cfg)
 	if err != nil {
 		t.Fatal(err)

@@ -29,6 +29,8 @@ func TestParseProperties(t *testing.T) {
 		{"unexpected", "Id=a\nLoadState=x\nJob=0\nExtra=1\n", 4096, nil, "unexpected show property"},
 		{"prefix of a key is not a key", "Id=a\nLoad=x\nJob=0\n", 4096, nil, "unexpected show property"},
 		{"missing", "Id=a\nJob=0\n", 4096, nil, "missing show property"},
+		{"key that joins two required names", "Id=a\nLoadState=b\nJob=0\nId,LoadState=x\n", 4096, nil, "unexpected show property"},
+		{"key that joins two required names, alone", "LoadState,Job=x\n", 4096, nil, "unexpected show property"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got, err := ParseProperties(tc.in, required, tc.max)

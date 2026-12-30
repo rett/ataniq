@@ -10,14 +10,21 @@ import (
 	"ataniq/internal/leadunit"
 )
 
+// coordProfile is the profile a coordinator of the tests is defined with: the
+// runtime of profile() and a model, which a coordinator needs, and nothing
+// else.
+func coordProfile() leadregistry.Requested {
+	return leadregistry.Requested{Provider: profile().Provider, Model: "model-c"}
+}
+
 // defineCoord defines the coordinator of a feature of a project, run by
-// ataniq, with the default profile.
+// ataniq, with coordProfile.
 func (r *rig) defineCoord(project, feature string) leadrole.Role {
 	r.t.Helper()
 	r.enroll(project)
 	role, err := leadrole.Coordinator(project, feature)
 	noErr(r.t, err)
-	_, err = r.reg.Define(role, leadregistry.ManagerAtaniq, leadregistry.Requested{})
+	_, err = r.reg.Define(role, leadregistry.ManagerAtaniq, coordProfile())
 	noErr(r.t, err)
 	return role
 }

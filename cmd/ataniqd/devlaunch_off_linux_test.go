@@ -164,6 +164,21 @@ func z(c *cfg) { c.DevLaunch = nil }
 	})
 }
 
+// TestLeadHandoverIsUnknownUntagged holds that a build without the dev launch
+// tag answers the command as any word that it does not know: with the usage,
+// which does not name it, and no line on standard output.
+func TestLeadHandoverIsUnknownUntagged(t *testing.T) {
+	for _, args := range [][]string{{"no-such-command"}, {"lead-handover"}, {"lead-handover", "extra"}} {
+		ta := newTestApp(t, nil)
+		if code := ta.run(args); code != leaddaemon.ExitUsage || ta.out.Len() != 0 || ta.err.String() != usageText() {
+			t.Errorf("%q: exit %d, printed %q, standard error %q", args, code, ta.out.String(), ta.err.String())
+		}
+	}
+	if strings.Contains(usageText(), "handover") {
+		t.Error("the usage names the command")
+	}
+}
+
 // scanDevLaunchSetters reads every non-test Go file of the tree, whatever its
 // build constraint, and returns what it found that builds or sets the banner
 // outside the files that may, and the number of files it read. A file under

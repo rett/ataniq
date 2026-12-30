@@ -20,6 +20,8 @@ const (
 	// KindReset throws away the picture and starts it empty, at the size the
 	// last resize gave. Its payload is empty.
 	KindReset Kind = 3
+	// KindSnapshot carries a total length, an offset and one canonical chunk.
+	KindSnapshot Kind = 4
 )
 
 // MaxPayload is the most bytes a frame carries.
@@ -60,6 +62,9 @@ func ParseResize(p []byte) (rows, cols int, err error) {
 // checkFrame is the rule both directions apply.
 func checkFrame(kind Kind, payload []byte) error {
 	switch kind {
+	case KindSnapshot:
+		_, _, err := ChunkBounds(payload)
+		return err
 	case KindBytes:
 		if len(payload) == 0 {
 			return fmt.Errorf("%w: empty bytes frame", ErrFrame)
@@ -91,7 +96,10 @@ func WriteFrame(w io.Writer, kind Kind, payload []byte) error {
 	b = binary.BigEndian.AppendUint32(b, uint32(len(payload)))
 	b = append(b, byte(kind))
 	b = append(b, payload...)
-	_, err := w.Write(b)
+	n, err := w.Write(b)
+	if err == nil && n != len(b) {
+		return io.ErrShortWrite
+	}
 	return err
 }
 

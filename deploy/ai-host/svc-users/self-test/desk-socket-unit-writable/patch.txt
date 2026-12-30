@@ -1,0 +1,2 @@
+- stat f 0 0 644 /etc/systemd/system/ataniqd-desk.socket
++ stat f 0 0 666 /etc/systemd/system/ataniqd-desk.socket

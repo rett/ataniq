@@ -33,6 +33,7 @@ import (
 	"ataniq/internal/leadholder/serve"
 	"ataniq/internal/leadholder/session"
 	"ataniq/internal/leadrole"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/managedprovision"
 )
 
@@ -69,7 +70,14 @@ type mhost struct {
 
 func newMHost(t *testing.T) *mhost {
 	t.Helper()
-	return newMHostIn(t, filepath.Join(t.TempDir(), "host"))
+	// The temporary folder is resolved once, so that the test root is its own
+	// real path: the holder refuses a recordings folder whose deepest existing
+	// path is reached through a link (checkRecordingsFolder).
+	base, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return newMHostIn(t, filepath.Join(base, "host"))
 }
 
 // newMHostIn makes the test root at root, a folder that does not exist yet.
@@ -353,7 +361,7 @@ type actSpec struct {
 	// taken, for a file that Encode itself would refuse to make.
 	editFile func([]byte) []byte
 	// unverifiable makes a record the build's reader refuses (unverifiable,
-	// in the fixture's split files): another signer, or a dev waiver's phase 2.
+	// in the fixture's split files): another signer, or a dev waiver's phase 3.
 	unverifiable bool
 }
 
@@ -565,7 +573,11 @@ var (
 	testSettingsBytes = []byte("{\"obvious\":\"test bytes\"}\n")
 )
 
-// goldenInputs reads the managed inputs golden with a start card.
+// goldenInputs reads the managed inputs golden with a start card. The golden's
+// egress is a sample; the card it returns, a copy, has the text and revision
+// of the network policy of a managed start, as the holder requires. When that
+// policy has an egress proxy, the inner inputs name the first of its tunnel
+// hosts as the provider host, in place of the golden's host under .invalid.
 func goldenInputs(t *testing.T) managedprovision.Managed {
 	t.Helper()
 	raw, err := os.ReadFile(filepath.Join("..", "..", "internal", "managedprovision", "testdata", "inputs-card.golden"))
@@ -576,6 +588,20 @@ func goldenInputs(t *testing.T) managedprovision.Managed {
 	if err != nil {
 		t.Fatal(err)
 	}
+	policy, err := sandboxnet.LookupPolicy(sandboxnet.ManagedPolicy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if policy.HasProxy() {
+		const golden = `"provider_host":"provider.example.invalid"`
+		if n := strings.Count(string(m.Inputs), golden); n != 1 {
+			t.Fatalf("the golden holds %d times %s", n, golden)
+		}
+		m.Inputs = []byte(strings.Replace(string(m.Inputs), golden, `"provider_host":"`+policy.TunnelHosts()[0]+`"`, 1))
+	}
+	card := *m.Card
+	card.Sandbox.Egress, card.Sandbox.EgressRevision = policy.CardText(), policy.CardEgressRevision()
+	m.Card = &card
 	return m
 }
 

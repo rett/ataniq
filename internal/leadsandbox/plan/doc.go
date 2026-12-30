@@ -20,9 +20,10 @@
 // A plan with a gate ([Options.Gate], a managed start) opens no report path and
 // connects instead:
 //
-//	PASTA ARGS... -- PROBE_HOST pass-fds [--read FD=PATH]... [--walk-dir FD ROOT REL]... [--walk-file FD ROOT REL]... --connect R,L DEV:INO SOCKET -- BWRAP ARGS... -- /ataniq/probe --spec /ataniq/spec/spec.json --report-fd R --release-fd L --release-expect EPOCH:INTENT:DIGEST -- AGENT ARGV...
+//	PASTA ARGS... -- PROBE_HOST pass-fds [--read FD=PATH]... [--walk-dir FD ROOT REL]... [--walk-file FD ROOT REL]... --connect R,L DEV:INO SOCKET -- BWRAP ARGS... -- /ataniq/probe --spec /ataniq/spec/spec.json --report-fd R --release-fd L --release-expect EPOCH:INTENT:DIGEST [--strict-delivery-v2] -- AGENT ARGV...
 //
-// ARGS after pasta are sandboxnet.PastaArgs. The bubblewrap arguments come in a
+// ARGS after pasta are the pasta arguments of the inputs' network policy
+// (profile.Inputs.NetworkPolicy). The bubblewrap arguments come in a
 // fixed order: the profile's flag set (--die-with-parent --unshare-all
 // --share-net --unshare-user --uid --gid --cap-drop ALL --clearenv, with the ids
 // of the identity mode), one --setenv per allowlist entry in name order, the
@@ -107,6 +108,14 @@
 // gate under options without one, or the other way round, another --connect,
 // a missing one, a --write beside it, and a probe command line without the
 // gate's options.
+//
+// [Options.StrictDeliveryV2] is internal and requires a gate. It adds
+// [ProbeStrictDeliveryV2] once immediately before the probe's "--". [Verify]
+// checks the position and selection against the supplied options. [ArgvSHA256]
+// covers the choice. The profile digest stays the same. Both sides must
+// select V2 independently and the caller must separately pin the final probe
+// and authenticate the gate. Delivery follows the all-OK report and precedes
+// the separate bound release. Current managed and waiver paths leave it off.
 //
 // # Bind sources reach bubblewrap as descriptors
 //

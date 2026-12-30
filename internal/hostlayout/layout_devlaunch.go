@@ -52,6 +52,8 @@ var dev = Layout{
 	InstanceRun:        "/run/ataniq-devlaunch-instance",
 	DeskState:          "/var/lib/ataniq-devlaunch-desk",
 	WitnessGuard:       "/var/lib/ataniq-devlaunch-witness",
+	RecordingsDir:      "/var/lib/ataniq-devlaunch-recordings",
+	RecordingSwitchDir: "/etc/ataniq-devlaunch/recording",
 
 	RenderStateDir:             "/var/lib/ataniq-devlaunch-render",
 	RenderSocketDir:            "/run/ataniq-devlaunch-render",
@@ -87,6 +89,7 @@ var dev = Layout{
 	RenderUser:            "ataniq-render-dev",
 	RenderWitnessUser:     "ataniq-render-witness-dev",
 	RenderAnchorRelayUser: "ataniq-render-anchor-relay-dev",
+	RenderEgressUser:      "ataniq-render-egress-dev",
 
 	HolderUserPrefix:   "ataniq-dev-h",
 	WorkloadUserPrefix: "ataniq-dev-w",
@@ -112,6 +115,8 @@ var dev = Layout{
 	RenderOperatorSocketUnit: "ataniq-dev-render-operator.socket",
 	RenderWitnessUnit:        "ataniq-dev-render-witness.service",
 	RenderAnchorRelayUnit:    "ataniq-dev-render-anchor-relay.service",
+	RenderEgressUnit:         "ataniq-dev-render-egress.service",
+	RenderEgressSocketUnit:   "ataniq-dev-render-egress.socket",
 	RenderWitnessSocketUnit:  "ataniq-dev-render-witness.socket",
 }
 

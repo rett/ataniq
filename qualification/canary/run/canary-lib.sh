@@ -1,4 +1,4 @@
-# The code canary-prepare.sh and canary-reset.sh share. It is sourced, never
+# The code the run kit shares. It is sourced, never
 # run: it defines names and runs nothing. The caller sets CC_NAME (its own
 # name, for messages) and REPO (the checkout the kit lies in, resolved).
 #
@@ -19,6 +19,28 @@ cc_say() { printf '%s\n' "$*"; }
 cc_die() {
   printf '%s: %s\n' "$CC_NAME" "$*" >&2
   exit 1
+}
+
+# Exercise the same byte stream and status check with a shell function.
+cc_version_sample() {
+  printf '%b' "$1"
+  printf '%b' "${3:-}" >&2
+  return "$2"
+}
+
+cc_version_self_test() {
+  for _line in "$1" "$1 (Claude Code)"; do
+    cc_version_ok "$1" cc_version_sample "$_line" 0 || cc_die "self-test refused $_line"
+    cc_version_ok "$1" cc_version_sample "$_line\n" 0 || cc_die "self-test refused $_line with LF"
+    if cc_version_ok "$1" cc_version_sample "$_line\n" 3; then cc_die 'self-test accepted a failed command'; fi
+    if cc_version_ok "$1" cc_version_sample "$_line\n" 0 'warning\n'; then cc_die 'self-test ignored stderr'; fi
+    for _bad in '' " $_line" "$_line " "version $_line" "1$_line" "$_line.1" "$_line-beta" \
+      "$_line (other)" "$_line\0000 (Claude Code)" "$_line\r\n" "\n$_line" "$_line\n\n" "$_line\n$_line" \
+      "warning\n$_line" "$_line\nwarning" "\0000$_line" "$_line\0000\n"; do
+      if cc_version_ok "$1" cc_version_sample "$_bad" 0; then cc_die "self-test accepted '$_bad'"; fi
+    done
+  done
+  cc_say "$CC_NAME self-test: pass B version checks passed"
 }
 
 # cc_resolve PATH prints the absolute path with every symbolic link resolved

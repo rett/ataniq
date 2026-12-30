@@ -6,15 +6,26 @@
       "allowManagedHooksOnly": true,
       "allowManagedPermissionRulesOnly": true,
       "allowManagedMcpServersOnly": true,
+      "allowedMcpServers": [],
+      "disableClaudeAiConnectors": true,
+      "strictKnownMarketplaces": [],
       "enableAllProjectMcpServers": false,
       "disableSideloadFlags": true,
       "disableRemoteControl": {{.RemoteControlDisabled}},
       "permissions": {
         "defaultMode": "default",
+        "deny": ["WebFetch", "WebSearch"],
         "disableAutoMode": "disable",
         "disableBypassPermissionsMode": "disable"
       },
-      "env": {"LD_PRELOAD": "", "LD_LIBRARY_PATH": "", "BASH_ENV": "", "ENV": ""},
+      "env": {
+        "LD_PRELOAD": "", "LD_LIBRARY_PATH": "", "BASH_ENV": "", "ENV": "",
+        "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+        "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1",
+        "DISABLE_ERROR_REPORTING": "1",
+        "DISABLE_TELEMETRY": "1",
+        "DISABLE_UPDATES": "1"
+      },
       "hooks": {
         {{range $i, $row := .Rows}}{{if $i}},{{end}}
         {{quote .Event}}: [{

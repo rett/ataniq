@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net"
 	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -106,21 +107,47 @@ func TestOneOutstandingMutationPerEnrollment(t *testing.T) {
 	must(t, <-first)
 }
 
+// endedGrant keeps the error that ended the grant check at the witness. The
+// home's own error cannot tell a cancelled check from one that ran out of time.
+type endedGrant struct {
+	blockedGrant
+	ended chan error
+}
+
+func (w endedGrant) CheckHome(ctx context.Context, slot cp.Slot, key ed25519.PublicKey) error {
+	err := w.blockedGrant.CheckHome(ctx, slot, key)
+	w.ended <- err
+	return err
+}
+
 func TestPollShutdownCancelsGrant(t *testing.T) {
 	f := newFixture(t, "witness")
 	e, r := f.listener(t)
-	w := blockedGrant{Witness: memoryWitness{f.w}, entered: make(chan struct{})}
+	w := endedGrant{blockedGrant{Witness: memoryWitness{f.w}, entered: make(chan struct{})}, make(chan error, 1)}
 	stop := startPolling(t, f.s, r, w)
+	// The grant check is offered once more after the witness stops, and no
+	// witness comes back to take it.
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
 	result := make(chan error, 1)
-	go func() { _, err := e.Connect(t.Context(), f.slot, f.home, f.session); result <- err }()
+	go func() { _, err := e.Connect(ctx, f.slot, f.home, f.session); result <- err }()
 	select {
 	case <-w.entered:
 	case <-time.After(time.Second):
 		t.Fatal("grant check did not start")
 	}
 	stop()
+	// The poll loop has returned, so the grant check has too.
+	select {
+	case err := <-w.ended:
+		if !errors.Is(err, context.Canceled) {
+			t.Fatalf("the shutdown did not cancel the grant check: %v", err)
+		}
+	default:
+		t.Fatal("the grant check outlived the poll loop")
+	}
 	if err := <-result; err == nil {
-		t.Fatal("grant was not canceled")
+		t.Fatal("an unanswered grant check passed")
 	}
 }
 
@@ -140,12 +167,12 @@ func TestPermanentPollConfigurationError(t *testing.T) {
 
 type slowCurrentRead struct {
 	memoryWitness
-	entered chan struct{}
+	enter func() // called for each current read
 }
 
 func (w slowCurrentRead) ReadHome(ctx context.Context, q cp.ReadRequest, key ed25519.PublicKey) (cp.View, error) {
 	if q.ReceiptID == (cp.ID{}) {
-		close(w.entered)
+		w.enter()
 		<-ctx.Done()
 		return cp.View{}, ctx.Err()
 	}
@@ -154,13 +181,14 @@ func (w slowCurrentRead) ReadHome(ctx context.Context, q cp.ReadRequest, key ed2
 func TestRecoveryBehindSlowOrdinaryRead(t *testing.T) {
 	f := newFixture(t, "witness")
 	e, r := f.listener(t)
-	w := slowCurrentRead{memoryWitness{f.w}, make(chan struct{})}
+	entered := make(chan struct{})
+	w := slowCurrentRead{memoryWitness{f.w}, sync.OnceFunc(func() { close(entered) })}
 	startPolling(t, f.s, r, w)
 	f.enroll(t, f.w.Administration())
 	c, err := e.Connect(t.Context(), f.slot, f.home, f.session)
 	must(t, err)
 	go c.Read(t.Context(), cp.ReadRequest{Slot: f.slot, Challenge: cp.ID{1}})
-	<-w.entered
+	<-entered
 	ctx, cancel := context.WithTimeout(t.Context(), 4*time.Second)
 	defer cancel()
 	_, err = c.Settle(ctx, 1, f.slot, cp.ID{2})

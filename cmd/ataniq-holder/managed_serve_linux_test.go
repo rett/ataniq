@@ -20,11 +20,13 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"golang.org/x/sys/unix"
 
 	"ataniq/internal/activation"
+	"ataniq/internal/assignment/launchrec"
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/launchhandoff"
 	"ataniq/internal/leadholder/buildid"
@@ -79,6 +81,10 @@ func (s *fakeServer) Serve() error {
 }
 
 func (s *fakeServer) Close() error { s.once.Do(func() { close(s.stop) }); return nil }
+
+// Record attaches no recorder: the test's service records nothing, as the real
+// one answers once it is closing.
+func (s *fakeServer) Record(net.Conn) error { return serve.ErrRecordClosed }
 
 // startPhase and startPhases read the phase and the phases taken under the
 // server's lock.
@@ -139,6 +145,121 @@ type linkRig struct {
 	peers *fakePeers
 }
 
+func sampleIntent() sandboxstart.LaunchIntent {
+	return sandboxstart.LaunchIntent{Want: wire.LaunchRequirements{SpecDigest: sha256Hex([]byte("sample"))}}
+}
+
+func sampleBinding(t *testing.T) wire.LaunchBinding {
+	return launchBinding(launchrec.Verified{Record: firstLeadRecord(t)})
+}
+
+func TestLaunchLink(t *testing.T) {
+	b, intent := sampleBinding(t), sampleIntent()
+	link := newStartLink(-1, hookport.Managed{}, nil, activation.Verified{}, b, intent)
+	defer link.Close()
+	link.proofOpens = func(activation.Verified) bool { return true }
+	link.proven(serve.ProvenProof)
+	link.proven(serve.ProvenAgreement)
+	stale := b
+	stale.Epoch++
+	link.launch.Agreed(stale, intent.Want, "sample")
+	link.launch.Agreed(b, intent.Want, "substitution")
+	select {
+	case <-link.opened:
+		t.Fatal("opened without matching launch evidence")
+	default:
+	}
+	link.launch.Agreed(b, intent.Want, "sample")
+	select {
+	case <-link.opened:
+	default:
+		t.Fatal("missing agreement")
+	}
+	first := link.launch.Evidence()
+	link.launch.Agreed(stale, intent.Want, "sample")
+	link.proven(serve.ProvenProof)
+	if first == (sandboxstart.LaunchEvidence{}) || first != link.launch.Evidence() {
+		t.Fatal("lost or replaced the first agreement")
+	}
+}
+
+// oneDial models the starter's sole connection without a host socket.
+type oneDial struct {
+	net.Listener
+	conn net.Conn
+}
+
+func (l *oneDial) Accept() (net.Conn, error) {
+	if l.conn == nil {
+		return nil, net.ErrClosed
+	}
+	c := l.conn
+	l.conn = nil
+	return c, nil
+}
+
+func TestLaunchLinkAdmission(t *testing.T) {
+	for _, mode := range []string{"early", "published", "failed then retried", "shutdown", "timeout"} {
+		t.Run(mode, func(t *testing.T) {
+			b, intent := sampleBinding(t), sampleIntent()
+			synctest.Test(t, func(t *testing.T) {
+				link := newStartLink(-1, hookport.Managed{}, nil, activation.Verified{}, b, intent)
+				defer link.Close()
+				now := time.Now()
+				var finish func()
+				if mode != "early" {
+					finish = link.launch.BeginACK(now.Add(time.Second))
+				}
+				starter, holder := net.Pipe()
+				defer starter.Close()
+				go link.acceptLoop(&oneDial{conn: holder})
+				synctest.Wait()
+				if mode != "early" {
+					// No bytes and no handoff until the validated ACK resolves.
+					if err := starter.SetReadDeadline(now.Add(time.Second)); err != nil {
+						t.Fatalf("lost dial during publication: %v", err)
+					}
+					select {
+					case <-link.incoming:
+						t.Fatal("handed off before publication")
+					default:
+					}
+				}
+				switch mode {
+				case "published":
+					link.launch.Agreed(b, intent.Want, "sample")
+					finish()
+					ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+					defer cancel()
+					c, err := link.Accept(ctx)
+					if err != nil || c.(*linkConn).Conn != holder {
+						t.Fatalf("lost the only dial: %v", err)
+					}
+					c.Close()
+				case "failed then retried":
+					finish()
+					retry := link.launch.BeginACK(now.Add(time.Second))
+					link.launch.Agreed(b, intent.Want, "sample")
+					retry()
+				case "shutdown":
+					link.Close()
+					defer finish()
+				case "timeout":
+					time.Sleep(time.Second)
+					defer finish()
+				}
+				synctest.Wait()
+				if mode != "timeout" && !time.Now().Equal(now) {
+					t.Fatal("waited for the deadline")
+				}
+				if err := starter.SetReadDeadline(time.Now()); !errors.Is(err, io.ErrClosedPipe) {
+					t.Fatalf("dial still held: %v", err)
+				}
+			})
+		})
+	}
+}
+
 func newLinkRig(t *testing.T) *linkRig {
 	t.Helper()
 	fd, err := unix.Open(t.TempDir(), unix.O_PATH|unix.O_DIRECTORY|unix.O_CLOEXEC, 0)
@@ -149,7 +270,7 @@ func newLinkRig(t *testing.T) *linkRig {
 	r := &linkRig{t: t, dirfd: fd, sock: fmt.Sprintf("/proc/self/fd/%d/%s", fd, hookport.StartSocket)}
 	unit := "/test.slice/" + stemPrefix + testHex32 + "-workload.service"
 	r.peers = &fakePeers{uid: testWorkloadUID, cgroup: unit}
-	r.link = newStartLink(fd, hookport.Managed{UID: testWorkloadUID, GID: testWorkloadGID, Unit: unit}, r.peers, activation.Verified{})
+	r.link = newStartLink(fd, hookport.Managed{UID: testWorkloadUID, GID: testWorkloadGID, Unit: unit}, r.peers, activation.Verified{}, sampleBinding(t), sampleIntent())
 	r.link.attach(r.listen(), r.identity())
 	t.Cleanup(func() { r.link.Close() })
 	return r
@@ -195,6 +316,67 @@ func (r *linkRig) isOpen() bool {
 	}
 }
 
+func TestStrictAdmittedUnixGate(t *testing.T) {
+	r := newLinkRig(t)
+	r.link.launch.Agreed(sampleBinding(t), sampleIntent().Want, "sample")
+	for _, deny := range []bool{true, false} {
+		r.peers.setDeny(deny)
+		d := r.dial()
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		c, err := r.link.Accept(ctx)
+		cancel()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		gate := c.(syscall.Conn)
+		if raw, err := gate.SyscallConn(); raw != nil || err != errNotAdmitted {
+			t.Fatal("socket exposed before admission", err)
+		}
+		if (c.Admit() != nil) != deny {
+			t.Fatal("unexpected admission decision")
+		}
+		raw, err := gate.SyscallConn()
+		if deny {
+			if raw != nil || err != errNotAdmitted {
+				t.Fatal("refused socket exposed", err)
+			}
+			continue
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		var writeErr error
+		if err := raw.Control(func(fd uintptr) {
+			_, writeErr = unix.Write(int(fd), []byte{42})
+		}); err != nil || writeErr != nil {
+			t.Fatal("cannot use admitted gate", err, writeErr)
+		}
+		d.SetReadDeadline(time.Now().Add(5 * time.Second))
+		var b [1]byte
+		if _, err := io.ReadFull(d, b[:]); err != nil || b[0] != 42 {
+			t.Fatal("wrong gate", err)
+		}
+	}
+}
+
+func TestStrictAdmittedNonUnix(t *testing.T) {
+	// Even a connection advertising syscall.Conn must be a UnixConn.
+	type rawGate interface{ syscall.Conn }
+	type other struct {
+		net.Conn
+		rawGate
+	}
+	a, b := net.Pipe()
+	defer a.Close()
+	defer b.Close()
+	c := &linkConn{Conn: other{a, nil}}
+	c.admitted.Store(true)
+	if raw, err := c.SyscallConn(); raw != nil || err == nil {
+		t.Fatal("non-Unix connection exposed")
+	}
+}
+
 // TestManagedStartLink holds the link's rules, called directly: nothing
 // before the open, the open rule, the admission before any byte, and the
 // unlink by identity.
@@ -219,12 +401,23 @@ func TestManagedStartLink(t *testing.T) {
 		}{{"no rule", false, false}, {"a rule that says no", true, false}, {"a rule that says yes", true, true}} {
 			setProofOpens(t, c.set, c.open)
 			r := newLinkRig(t)
-			r.link.proven(serve.ProvenProof)
-			if r.isOpen() != c.open {
-				t.Errorf("%s: the proof opened the link: %v", c.name, r.isOpen())
+			if c.open {
+				// Only a link without a spec expectation may use the waiver.
+				proof := newStartLink(-1, hookport.Managed{}, nil, activation.Verified{}, sampleBinding(t), sandboxstart.LaunchIntent{})
+				proof.proven(serve.ProvenProof)
+				select {
+				case <-proof.opened:
+				default:
+					t.Error("the waived proof did not open the link")
+				}
 			}
+			r.link.proven(serve.ProvenProof)
 			r.link.proven(serve.ProvenAgreement)
-			r.link.proven(serve.ProvenAgreement)
+			if r.isOpen() {
+				t.Errorf("%s: a notification without spec bytes opened the link", c.name)
+			}
+			r.link.launch.Agreed(sampleBinding(t), sampleIntent().Want, "sample")
+			r.link.launch.Agreed(sampleBinding(t), sampleIntent().Want, "sample")
 			if !r.isOpen() {
 				t.Errorf("%s: the agreement did not open the link", c.name)
 			}
@@ -232,7 +425,7 @@ func TestManagedStartLink(t *testing.T) {
 	})
 	t.Run("AdmittedBeforeAnyByte", func(t *testing.T) {
 		r := newLinkRig(t)
-		r.link.proven(serve.ProvenAgreement)
+		r.link.launch.Agreed(sampleBinding(t), sampleIntent().Want, "sample")
 		d := r.dial()
 		c, err := r.link.Accept(context.Background())
 		if err != nil {
@@ -434,6 +627,9 @@ func newSRig(t *testing.T, f *mfix) *srig {
 			c.StreamWait = 50 * time.Millisecond // the holder closes a terminal the test keeps open
 		}
 		m := &d.managed
+		if proofOpensStart == nil || !proofOpensStart(*f.act.Verified) {
+			m.intent = sampleIntent()
+		}
 		m.carrier, m.handoffWait, m.peers, m.refusedWait, m.waitEnd = r.carrier.carrier, 10*time.Second, r.peers, r.refusedWait, r.waitEnd
 		m.host = func(rule managedprovision.Rule) sandboxstart.HolderHost {
 			return canaryHost{HolderHost: sandboxstart.NewHolderHost(rule), r: r}
@@ -587,7 +783,15 @@ func (r *srig) serving() {
 }
 
 // open is the daemon proven by kind.
-func (r *srig) open(kind serve.ProvenKind) { r.config().DaemonProven(kind) }
+func (r *srig) open(kind serve.ProvenKind) {
+	c := r.config()
+	if kind == serve.ProvenAgreement {
+		finish := c.LaunchPending(time.Now().Add(serve.DefaultHandshakeTimeout))
+		c.LaunchAgreed(c.LaunchAuth.Binding, c.Launch, "sample")
+		finish()
+	}
+	c.DaemonProven(kind)
+}
 
 func (r *srig) dial() net.Conn {
 	r.t.Helper()
@@ -858,7 +1062,7 @@ func managedServeCases(t *testing.T) {
 					r.open(serve.ProvenAgreement)
 				}
 				if how == "released" {
-					<-r.started
+					starterOf(t, r)
 					r.slave.Close()
 				}
 				r.ended()
@@ -1415,7 +1619,7 @@ func managedServeCases(t *testing.T) {
 		r.sigc = make(chan os.Signal) // a send returns only once the holder took it
 		r.serving()
 		r.open(serve.ProvenAgreement)
-		starter := <-r.started
+		starter := starterOf(t, r)
 		r.stillServing()
 		if _, err := starter.Write([]byte{1}); err != nil {
 			t.Fatalf("the starter's connection is closed while the terminal lives: %v", err)
@@ -1501,7 +1705,7 @@ func managedServeCases(t *testing.T) {
 		r.sigc = make(chan os.Signal) // a send returns only once the holder took it
 		r.serving()
 		r.open(serve.ProvenAgreement)
-		starter := <-r.started
+		starter := starterOf(t, r)
 		r.stillServing()
 		r.srv.Close()
 		r.endedWith(exitRefuse, codeServeEnded, "the attach and control service ended by itself after the release")
@@ -1551,7 +1755,7 @@ func managedServeCases(t *testing.T) {
 		r.sigc = make(chan os.Signal) // a send returns only once the holder took it
 		r.serving()
 		r.open(serve.ProvenAgreement)
-		<-r.started
+		starterOf(t, r)
 		r.stillServing()
 		r.signal(syscall.SIGTERM)
 		r.endedWith(exitOK, "", "")
@@ -1610,6 +1814,8 @@ func managedServeCases(t *testing.T) {
 			t.Fatal(err)
 		}
 		if h.Release != r.release || !bytes.Equal(h.InputsRaw, raw) || h.Workspace != testWorkspace || h.LaunchFolder != f.dir ||
+			h.Binding != launchBinding(rc.Record) || h.InputsSHA256 != managedprovision.Digest(raw) ||
+			h.Intent != sampleIntent() || h.Evidence == (sandboxstart.LaunchEvidence{}) ||
 			h.HookFolder != f.hookDir || h.Unit.OwnCgroup != f.ownCgroup() ||
 			h.Unit.HolderUnit != f.base.Unit.Name || h.Records != nil || h.After != nil || h.Tuple != f.base.Tuple() {
 			t.Errorf("RunHolder was given %+v", h)
@@ -1619,6 +1825,220 @@ func managedServeCases(t *testing.T) {
 		if want := hostlayout.Current().RenderSocketDir; want == "" || h.RenderGateDir != want {
 			t.Errorf("RunHolder was given the render gate folder %q, want %q", h.RenderGateDir, want)
 		}
+		// The recordings folder is the layout's below the root, the path the
+		// launcher names on the starter's command line (--recordings), so the
+		// holder paths of the two halves agree.
+		if want := hostJoin(f.root, hostlayout.Current().RecordingsDir); hostlayout.Current().RecordingsDir == "" || h.RecordingsDir != want {
+			t.Errorf("RunHolder was given the recordings folder %q, want %q", h.RecordingsDir, want)
+		}
+	})
+
+	t.Run("RecordingsFolder", func(t *testing.T) { testRecordingsFolder(t) })
+}
+
+// testRecordingsFolder is the holder's check of the layout's recordings
+// folder before RunHolder: a folder that is a symbolic link or lies below one,
+// existing or missing, and one that cannot be checked, are refused with the
+// reason not-qualified and the check's own fault text, RunHolder never runs
+// and start.sock is gone; a plain folder, and a missing one below plain
+// folders, go on to RunHolder with the path as written.
+func testRecordingsFolder(t *testing.T) {
+	// rig is a serve rig on a test root without a link on its way, so that
+	// only the case's own link is one.
+	rig := func(t *testing.T) (*srig, string, bool) {
+		t.Helper()
+		base, err := filepath.EvalSymlinks(t.TempDir())
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := newMFixIn(t, newMHostIn(t, filepath.Join(base, "host")))
+		if f.underTag(f.lineArgs()...) {
+			return nil, "", true
+		}
+		dir := hostJoin(f.root, hostlayout.Current().RecordingsDir)
+		if dir == f.root {
+			t.Fatal("the layout has no recordings folder")
+		}
+		return newSRig(t, f), dir, false
+	}
+	// mkdirAll makes dir and its missing parents, mode 0755.
+	mkdirAll := func(t *testing.T, dir string) {
+		t.Helper()
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	refused := func(t *testing.T, r *srig) {
+		t.Helper()
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		r.endedWith(exitRefuse, codeStartRefused, string(wire.StartNotQualified)+": "+recordingsFolderText)
+		if want := "ataniq-holder: refused: " + codeStartRefused + ": " + string(wire.StartNotQualified) + ": " + recordingsFolderText + "\n"; !strings.HasPrefix(r.stderr(), want) {
+			t.Errorf("stderr %q, want the line %q first", r.stderr(), want)
+		}
+		if n := r.called("RunHolder"); n != 0 {
+			t.Errorf("RunHolder ran %d times", n)
+		}
+		if got := r.srv.startPhases(); len(got) == 0 || got[len(got)-1] != wire.StartRefused {
+			t.Errorf("the phases %v, want refused last", got)
+		}
+		reason := ""
+		for _, e := range r.events() {
+			if e.State == "start-"+string(wire.StartRefused) {
+				reason = e.Reason
+			}
+		}
+		if reason != string(wire.StartNotQualified) {
+			t.Errorf("the refused phase was logged with the reason %q, want %q", reason, wire.StartNotQualified)
+		}
+		if slices.Contains(r.hookEntries(), hookport.StartSocket) {
+			t.Error("start.sock is still in the hook folder")
+		}
+	}
+	wentOn := func(t *testing.T, r *srig, dir string) {
+		t.Helper()
+		r.serving()
+		r.open(serve.ProvenAgreement)
+		r.endedWith(exitRefuse, codeStartRefused, "gate-silent")
+		h := r.ranWith()
+		if h == nil {
+			t.Fatal("RunHolder did not run")
+		}
+		if h.RecordingsDir != dir {
+			t.Errorf("RunHolder was given the recordings folder %q, want %q", h.RecordingsDir, dir)
+		}
+	}
+
+	t.Run("ALinkRefused", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		target := filepath.Join(r.root, "elsewhere", "recordings")
+		mkdirAll(t, target)
+		mkdirAll(t, filepath.Dir(dir))
+		if err := os.Symlink(target, dir); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, r)
+	})
+	t.Run("ADanglingLinkRefused", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		mkdirAll(t, filepath.Dir(dir))
+		if err := os.Symlink(filepath.Join(r.root, "nowhere"), dir); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, r)
+	})
+	t.Run("AFolderBelowALinkedParentRefused", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		// The parent is a link to a real folder that holds the recordings
+		// folder: the folder exists, and its real path is another one.
+		parent := filepath.Dir(dir)
+		realDir := filepath.Join(r.root, "elsewhere", "lib")
+		mkdirAll(t, filepath.Join(realDir, filepath.Base(dir)))
+		mkdirAll(t, filepath.Dir(parent))
+		if err := os.Symlink(realDir, parent); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, r)
+	})
+	t.Run("APlainFolderGoesOn", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		mkdirAll(t, dir)
+		wentOn(t, r, dir)
+	})
+	t.Run("AMissingFolderGoesOn", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("the folder is there before the case: %v", err)
+		}
+		wentOn(t, r, dir)
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the holder left something at the folder's path: %v", err)
+		}
+	})
+	t.Run("AMissingFolderBelowPlainFoldersGoesOn", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		// The parent exists as a plain folder; only the folder is missing.
+		mkdirAll(t, filepath.Dir(dir))
+		wentOn(t, r, dir)
+		if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the holder left something at the folder's path: %v", err)
+		}
+	})
+	t.Run("AMissingFolderBelowALinkedParentRefused", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		// A lead definition could bind the link's target, in which the folder
+		// would appear once root makes it.
+		realDir := filepath.Join(r.root, "elsewhere", "lib")
+		mkdirAll(t, realDir)
+		mkdirAll(t, filepath.Dir(filepath.Dir(dir)))
+		if err := os.Symlink(realDir, filepath.Dir(dir)); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, r)
+	})
+	t.Run("AMissingFolderBelowALinkFurtherUpRefused", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		// The parent is missing too; the grandparent is the link.
+		grand := filepath.Dir(filepath.Dir(dir))
+		realDir := filepath.Join(r.root, "elsewhere", "var")
+		mkdirAll(t, realDir)
+		mkdirAll(t, filepath.Dir(grand))
+		if err := os.Symlink(realDir, grand); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, r)
+	})
+	t.Run("AMissingFolderBelowADanglingLinkRefused", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		mkdirAll(t, filepath.Dir(filepath.Dir(dir)))
+		if err := os.Symlink(filepath.Join(r.root, "nowhere"), filepath.Dir(dir)); err != nil {
+			t.Fatal(err)
+		}
+		refused(t, r)
+	})
+	t.Run("AParentThatIsAFileRefused", func(t *testing.T) {
+		r, dir, skip := rig(t)
+		if skip {
+			return
+		}
+		// The look-up fails with ENOTDIR, which is not the folder's absence:
+		// the folder cannot be checked.
+		mkdirAll(t, filepath.Dir(filepath.Dir(dir)))
+		if err := os.WriteFile(filepath.Dir(dir), []byte("not a folder\n"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		var st unix.Stat_t
+		if err := unix.Lstat(dir, &st); !errors.Is(err, unix.ENOTDIR) {
+			t.Fatalf("the look-up gives %v, want ENOTDIR: the case proves nothing", err)
+		}
+		refused(t, r)
 	})
 }
 

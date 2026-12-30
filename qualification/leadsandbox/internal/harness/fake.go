@@ -60,8 +60,8 @@ func (f *FakeLauncher) Launch(req LaunchRequest) (Process, error) {
 		p.mu.Lock()
 		p.exit = e
 		p.finished = true
+		close(p.done) // before Signal can say the group is gone, as the real launcher does
 		p.mu.Unlock()
-		close(p.done)
 	}()
 	return p, nil
 }
@@ -139,7 +139,8 @@ func (p *FakeProcess) Exit() Exit {
 
 // Signal implements Process: it records the signal and passes SIGTERM (unless
 // IgnoreTerm was called) and SIGKILL to the behavior through Signals. The
-// group is gone once the behavior has returned.
+// group is gone once the behavior has returned; it is reported gone only once
+// Done is closed.
 func (p *FakeProcess) Signal(sig syscall.Signal) (bool, error) {
 	p.mu.Lock()
 	defer p.mu.Unlock()

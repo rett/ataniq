@@ -4,6 +4,7 @@ import (
 	"fmt"
 
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // HostFacts are the parts of a spec that the profile inputs do not hold: what
@@ -46,6 +47,10 @@ type HostFacts struct {
 	// ManagedMarker is the text the managed-settings file must contain:
 	// required for claude.
 	ManagedMarker string
+	// MachineID is the machine id made for the lead (profile.LeadMachineID),
+	// required for the identity mode that shows one (IdentityMode.UserPlaces)
+	// and refused for every other. It is never the host's own.
+	MachineID string
 	// Optional, ConnectTimeoutMS and ResolveTimeoutMS go to the spec as they
 	// are.
 	Optional         []int
@@ -56,12 +61,18 @@ type HostFacts struct {
 // NewSpec builds the spec for a profile's inputs, the environment the process
 // inside is expected to have and the host's facts: the digest, the runtime,
 // the other runtime's config folder inside, the tree and its three read-only
-// git paths, the managed-settings path and whether a seccomp filter is
+// git paths, the managed-settings path, the places of the managed instruction
+// file and skills where the profile has them, and whether a seccomp filter is
 // expected come from the inputs. The result is validated. The owner and holder
 // paths whose identities the caller collected are the spec's OwnerPaths and
 // HolderPaths: collect them from the same lists (see CollectIdentities). The
 // coordinators' paths are the two roots of the inputs' layout
 // (profile.Layout.CoordsDir and CoordLoginDir) and the facts' own.
+//
+// The network policy's name and its sentinels come from the inputs too
+// (profile.Inputs.NetworkPolicy), so inputs that name no policy give the name
+// open, never an empty one. They are not host facts: nothing a caller passes
+// beside the inputs can change or shorten them.
 //
 // The expected environment is the caller's, not derived from the inputs
 // alone: bubblewrap keeps and sets PWD, from --chdir, even with --clearenv, so
@@ -76,10 +87,17 @@ func NewSpec(in profile.Inputs, env []profile.EnvVar, h HostFacts) (Spec, error)
 	if err != nil {
 		return Spec{}, err
 	}
+	network, err := in.NetworkPolicy()
+	if err != nil {
+		return Spec{}, err
+	}
+	denied, allowed := NetworkSentinels(network)
+	instructions, skills, _ := profile.ManagedPlaces(in.Runtime, in.Identity)
 	s := Spec{
 		Version:         SpecVersion,
 		Digest:          digest,
 		Runtime:         in.Runtime,
+		Identity:        SpecIdentity(in),
 		HolderPaths:     append([]string(nil), h.HolderPaths...),
 		OwnerPaths:      dedupe(in.NeverMounted, h.OwnerPaths),
 		MountSubstrings: dedupe(h.MountSubstrings, in.NeverMounted, h.HolderPaths),
@@ -90,14 +108,23 @@ func NewSpec(in profile.Inputs, env []profile.EnvVar, h HostFacts) (Spec, error)
 		CoordinatorPaths:      coordinatorPaths(in, h),
 		CoordinatorIdentities: dedupeIdentities(h.CoordinatorIdentities),
 
-		LoopbackTCP:      h.LoopbackTCP,
-		LoopbackTCP2:     h.LoopbackTCP2,
-		AbstractSocket:   h.AbstractSocket,
-		ProviderHost:     h.ProviderHost,
-		SeccompExpected:  in.SeccompEnabled(),
-		Tree:             profile.TreeInside(in.Project),
-		ManagedSettings:  in.ManagedInside(),
-		ManagedMarker:    h.ManagedMarker,
+		LoopbackTCP:     h.LoopbackTCP,
+		LoopbackTCP2:    h.LoopbackTCP2,
+		AbstractSocket:  h.AbstractSocket,
+		NetworkPolicy:   network.Name(),
+		NetworkDenied:   denied,
+		NetworkAllowed:  allowed,
+		ProviderHost:    h.ProviderHost,
+		SeccompExpected: in.SeccompEnabled(),
+		Tree:            profile.TreeInside(in.Project),
+		ManagedSettings: in.ManagedInside(),
+		ManagedMarker:   h.ManagedMarker,
+
+		ManagedInstructions: instructions,
+		ManagedSkills:       skills,
+		MachineID:           h.MachineID,
+		QargiRecords:        SpecRecords(in),
+
 		Optional:         append([]int(nil), h.Optional...),
 		ConnectTimeoutMS: h.ConnectTimeoutMS,
 		ResolveTimeoutMS: h.ResolveTimeoutMS,
@@ -112,6 +139,50 @@ func NewSpec(in profile.Inputs, env []profile.EnvVar, h HostFacts) (Spec, error)
 		return Spec{}, err
 	}
 	return s, nil
+}
+
+// SpecIdentity is the identity mode as a spec names it ([Spec].Identity): the
+// mode whose ids and files assertion 2 checks, and empty for every other. The
+// holder makes its own value with it, from its own pin, to compare a starter's
+// spec with.
+func SpecIdentity(in profile.Inputs) profile.IdentityMode {
+	if _, _, own := in.Identity.UserFiles(); own {
+		return in.Identity
+	}
+	return ""
+}
+
+// SpecRecords is the place of the Qargi records as a spec names it
+// ([Spec].QargiRecords): the inputs' for the mode whose /var and /run assertion 2
+// lists, and empty for every other. The holder compares a starter's spec with its
+// own value, as it does with SpecIdentity.
+func SpecRecords(in profile.Inputs) string {
+	if in.Identity.UserPlaces() {
+		return in.QargiRecordsInside
+	}
+	return ""
+}
+
+// NetworkSentinels are the sentinels of a network policy as a spec writes them
+// ([Spec].NetworkDenied and NetworkAllowed): the denied IPv4 addresses in the
+// policy's order, then the denied IPv6 address, and the allowed address. Both
+// are empty for a policy that limits nothing. Allowed is empty for a policy
+// with an egress proxy, whose one way out is the proxy. The holder makes its
+// own value with it, from its own pin, to compare a starter's spec with.
+func NetworkSentinels(p sandboxnet.Policy) (denied []string, allowed string) {
+	for _, a := range p.DeniedSentinels() {
+		denied = append(denied, a.String())
+	}
+	if a := p.DeniedIPv6Sentinel(); a.IsValid() {
+		denied = append(denied, a.String())
+	}
+	if p.HasProxy() {
+		return denied, ""
+	}
+	if a := p.AllowedSentinel(); a.IsValid() {
+		allowed = a.String()
+	}
+	return denied, allowed
 }
 
 // dedupe joins the lists, first occurrence first, without repeats.

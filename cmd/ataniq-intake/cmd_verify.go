@@ -7,6 +7,7 @@ import (
 	"strings"
 	"time"
 
+	"ataniq/internal/exchange/gitenv"
 	"ataniq/internal/exchange/leadtext"
 	"ataniq/internal/exchange/sandboxplan"
 	"ataniq/internal/intake"
@@ -21,16 +22,18 @@ const (
 )
 
 // parseGate reads one --gate argument, NAME=COMMAND. The command runs as
-// /bin/sh -c COMMAND inside the verification sandbox.
+// /bin/sh -c COMMAND inside the verification sandbox. verify.ShellGate holds
+// the rule for the two parts, as it does for the gates of a policy.
 func parseGate(v string) (verify.Gate, error) {
 	name, command, ok := strings.Cut(v, "=")
-	if !ok || !sandboxplan.ValidName(name) {
+	if !ok {
 		return verify.Gate{}, usagef("--gate: write NAME=COMMAND, where NAME is a lower-case letter or digit followed by letters, digits or dashes")
 	}
-	if command == "" || strings.ContainsAny(command, "\x00\n") {
-		return verify.Gate{}, usagef("--gate %s: the command must not be empty or hold a NUL byte or a newline", name)
+	g, err := verify.ShellGate(name, command)
+	if err != nil {
+		return verify.Gate{}, usagef("--gate: %s", strings.TrimPrefix(err.Error(), "verify: "))
 	}
-	return verify.Gate{Name: name, Argv: []string{"/bin/sh", "-c", command}}, nil
+	return g, nil
 }
 
 // cmdVerify runs the gates on a lead branch in the verification sandbox and
@@ -39,18 +42,23 @@ func (e *env) cmdVerify(args []string) int {
 	fs := flagSet("verify")
 	var c common
 	c.bind(fs)
+	c.bindOwner(fs)
 	var (
-		role, branch, sandbox, records, work string
-		gates                                listFlag
-		timeout                              time.Duration
+		role, branch, sandbox, records, work, policyPath, tip string
+		gates                                                 listFlag
+		timeout                                               time.Duration
+		recordsReaders                                        bool
 	)
 	fs.StringVar(&role, "role", "", "")
 	fs.StringVar(&branch, "branch", "", "")
 	fs.Var(&gates, "gate", "")
 	fs.StringVar(&sandbox, "sandbox", "", "")
 	fs.StringVar(&records, "records", "", "")
+	fs.BoolVar(&recordsReaders, "records-readers", false, "")
 	fs.StringVar(&work, "work", "", "")
 	fs.DurationVar(&timeout, "timeout", 0, "")
+	fs.StringVar(&policyPath, "policy", "", "")
+	fs.StringVar(&tip, "tip", "", "")
 	if code, done := e.parse("verify", fs, args); done {
 		return code
 	}
@@ -66,7 +74,17 @@ func (e *env) cmdVerify(args []string) int {
 	if err != nil {
 		return e.fail("verify", err)
 	}
-	if len(gates) == 0 {
+	if given["tip"] && !gitenv.IsObjectID(tip) {
+		return e.fail("verify", usagef("--tip must be the full commit id of the commit to check"))
+	}
+	underPolicy, err := policyForm(given, policyPath)
+	if err != nil {
+		return e.fail("verify", err)
+	}
+	if underPolicy && given["gate"] {
+		return e.fail("verify", usagef("--gate does not go with --policy: the gates are the policy's"))
+	}
+	if !underPolicy && len(gates) == 0 {
 		return e.fail("verify", usagef("at least one --gate NAME=COMMAND is required"))
 	}
 	var plan []verify.Gate
@@ -92,8 +110,20 @@ func (e *env) cmdVerify(args []string) int {
 	if err := separate("records", records, "work", work); err != nil {
 		return e.fail("verify", err)
 	}
-	planner, err := e.planner(sandbox, c.state)
-	if err != nil {
+	var (
+		planner      sandboxplan.Planner
+		policyDigest string
+	)
+	if underPolicy {
+		pol, err := e.projectPolicy(policyPath, c.project, role)
+		if err != nil {
+			return e.fail("verify", err)
+		}
+		if planner, err = e.policyPlanner(sandbox, c.state, pol); err != nil {
+			return e.fail("verify", err)
+		}
+		plan, policyDigest = pol.Gates(), pol.Digest()
+	} else if planner, err = e.planner(sandbox, c.state); err != nil {
 		return e.fail("verify", err)
 	}
 	tipRef, err := mirror.LeadRef(role, b)
@@ -111,11 +141,35 @@ func (e *env) cmdVerify(args []string) int {
 	if ref.Type != "commit" {
 		return e.fail("verify", refusalf("the lead branch does not point at a commit"))
 	}
-	store, err := intake.OpenStore(records)
+	if given["tip"] && ref.ID != tip {
+		return e.fail("verify", refusalf("refused: tip-moved: the branch is at %s, not at the commit asked for with --tip; nothing was run", ref.ID))
+	}
+	// A folder that a group may read is opened only when the caller says so,
+	// so that nobody shares their records by a slip.
+	openStore := intake.OpenStore
+	if recordsReaders {
+		openStore = intake.OpenStoreForReaders
+	}
+	store, err := openStore(records)
 	if err != nil {
 		return e.fail("verify", err)
 	}
 	defer store.Close()
+	// Under a policy a failed check of these files is final: a run is not
+	// started, as it could not count, and nothing is written.
+	var tree string
+	if underPolicy {
+		var (
+			failed intake.VerificationRecord
+			found  bool
+		)
+		if tree, failed, found, err = e.finalFailure(sourceOf(e, m), c.project, policyDigest, ref.ID, store); err != nil {
+			return e.fail("verify", err)
+		}
+		if found {
+			return e.fail("verify", checkFailed(failed, "nothing was run"))
+		}
+	}
 
 	res, runErr := verify.Run(e.ctx, verify.Request{
 		Project:  c.project,
@@ -127,6 +181,9 @@ func (e *env) cmdVerify(args []string) int {
 		Runner:   e.deps.Runner,
 		WorkRoot: work,
 		Limits:   verify.Limits{Timeout: timeout},
+
+		PolicyDigest: policyDigest,
+		Tree:         tree,
 	})
 	// A run that started has a result, also when its folders could not be
 	// removed afterwards. The result is stored whatever it says: a failure
@@ -151,10 +208,16 @@ func (e *env) cmdVerify(args []string) int {
 	p.f("%s%s/%s", indent, leadtext.Escape(role), leadtext.Escape(b))
 	p.f("Tip: %s", res.Tip)
 	p.f("Gates: %d, plan digest %s", len(plan), res.PlanDigest)
+	if policyDigest != "" {
+		p.f("Policy digest: %s", policyDigest)
+	}
 	if res.Passed {
 		p.f("Outcome: pass")
 	} else {
 		p.f("Outcome: fail")
+	}
+	if putErr == nil && rec.FinalFailure() {
+		p.f("Final: this failure is final for this tree under this policy; it is not repeated")
 	}
 	p.f("Exit status: %d", res.Exit)
 	if res.Stopped != "" {

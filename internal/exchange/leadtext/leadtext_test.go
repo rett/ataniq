@@ -185,6 +185,42 @@ func TestEscapeKeepsPlainText(t *testing.T) {
 	}
 }
 
+// TestEscapeName: every blank is \x20, the rest is Escape's, the result has
+// no blank, and Unescape returns the name.
+func TestEscapeName(t *testing.T) {
+	for _, c := range []struct{ in, want string }{
+		{"", ""},
+		{"plain/name.txt", "plain/name.txt"},
+		{"a b", `a\x20b`},
+		{"trailing ", `trailing\x20`},
+		{" leading", `\x20leading`},
+		{"  ", `\x20\x20`},
+		{"it's a\nb", `it's\x20a\nb`},
+		{`back\slash and \x20`, `back\\slash\x20and\x20\\x20`},
+		{"tab\there", `tab\there`},
+		{"a\u00a0b\u3000c", `a\u{A0}b\u{3000}c`},
+		{"\xff ", `\xff\x20`},
+	} {
+		got := EscapeName(c.in)
+		if got != c.want {
+			t.Errorf("EscapeName(%q) = %q, want %q", c.in, got, c.want)
+		}
+		if strings.Contains(got, " ") {
+			t.Errorf("EscapeName(%q) holds a blank: %q", c.in, got)
+		}
+		back, err := Unescape(got)
+		if err != nil || back != c.in {
+			t.Errorf("Unescape(EscapeName(%q)) = %q, %v", c.in, back, err)
+		}
+	}
+	// Without a blank it is Escape.
+	for _, s := range []string{"x", "a\x1b[2J", `a\b`, "a\u202eb"} {
+		if EscapeName(s) != Escape(s) {
+			t.Errorf("EscapeName(%q) differs from Escape", s)
+		}
+	}
+}
+
 func TestUnescape(t *testing.T) {
 	good := []struct{ in, want string }{
 		{``, ""},

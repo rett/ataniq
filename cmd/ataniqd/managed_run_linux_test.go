@@ -57,13 +57,31 @@ type runRig struct {
 func newRunRig(t *testing.T) *runRig {
 	t.Helper()
 	base := shortDir(t)
+	initControlCLI(t, filepath.Join(base, "s"), leaddaemon.ExitOK, "--managed")
+	return runRigAt(t, base)
+}
+
+// Older installations had only an identity before the first start.
+func unsealedRunRig(t *testing.T) *runRig {
+	t.Helper()
+	base := shortDir(t)
 	state := filepath.Join(base, "s")
 	f, err := instanceid.OpenRoot(state, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	id, err := instanceid.InitAt(f, "")
+	_, err = instanceid.InitAt(f, "")
 	f.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return runRigAt(t, base)
+}
+
+func runRigAt(t *testing.T, base string) *runRig {
+	t.Helper()
+	state := filepath.Join(base, "s")
+	id, err := instanceid.Load(state)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,7 +231,13 @@ func (c *composedRun) fakePorts(t *testing.T, mc *leaddaemon.ManagedConfig, anch
 		c.mu.Unlock()
 		return func() {}, nil
 	}
-	mc.Ready = func(string) { ready() }
+	mc.Ready = func(string) {
+		// Ready is also reported when journal recovery left control off.
+		if mc.DeskOff == "" && c.desks != 1 {
+			t.Errorf("managed fixture ready with %d desks, want one\nlog:\n%s", c.desks, c.text())
+		}
+		ready()
+	}
 }
 
 // runComposed runs the composition over mc with fake ports until it is ready,

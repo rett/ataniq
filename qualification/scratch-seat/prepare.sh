@@ -118,8 +118,12 @@ _d=$(cd -P -- "$_d" && pwd -P)
 REPO=$(cd -P -- "$_d/../.." && pwd -P)
 PREP=$REPO/qualification/scratch-seat/prepare.sh
 
-# The tested version of claude, the one the recorded screens are of.
+# The tested version of claude that both leads declare.
 RUNTIME_VERSION=2.1.325
+# The version the replay screens are recorded from, those the canary run kit
+# copies. Nothing draws them here (see where they are copied), so they need not
+# fit the version, the footer mode or the size of the leads.
+REPLAY_VERSION=2.1.351
 # The binaries of build/canary the proof uses.
 BINARIES='ataniq-holder ataniq-canary ataniq-canary-standin ataniq-console ataniq-probe'
 # The token the owner gives the stand-in.
@@ -436,7 +440,8 @@ EOF
   if [ -n "$_live" ]; then
     cat <<EOF
   c. OWNER ONLY (runs the claude copy, in a new home in the root): H=\$(mktemp -d $ROOT/version-home.XXXXXX) && env -i HOME="\$H" $ROOT/agent-install/claude --version
-     must name $RUNTIME_VERSION.
+     Require exit 0 and exactly one line of combined output, either "$RUNTIME_VERSION" or "$RUNTIME_VERSION (Claude Code)".
+     Stop on any extra text, whitespace or blank line.
 EOF
   fi
   cat <<EOF
@@ -600,6 +605,13 @@ self_check() {
     case $_o in *'swap'* | *'mask --'* | *'unmask'* | *'record-trial'* | *'trial-restart'*) _fail 'the steps still swap, mask or record the trial' ;; esac
     case $_o in *'live-7'*) [ -n "$_m" ] || _fail 'the steps name a lead that is not configured' ;; esac
     case $_o in *'claude --version'*) [ -n "$_m" ] || _fail 'the steps run claude without a live lead' ;; esac
+    if [ -n "$_m" ]; then
+      case $_o in
+        *'c. OWNER ONLY'*'claude --version'*'exit 0 and exactly one line'*"\"$RUNTIME_VERSION\" or \"$RUNTIME_VERSION (Claude Code)\""*) ;;
+        *) _fail 'step c must give the owner both exact version lines and require success' ;;
+      esac
+      _n=$((_n + 1))
+    fi
     case $_o in *'drop rule'*'d on live-7'*) ;; *) [ -z "$_m" ] || _fail 'the live lead does not wait for the drop rule' ;; esac
     case $_o in *'Go on to step 8 only if the rule'"'"'s own check passed and this ended "netcheck: exit status 0"'*'d on live-7'*) ;;
       *) [ -z "$_m" ] || _fail 'step 7 does not stop the live lead unless the rule'"'"'s check passed and netcheck ended with exit status 0' ;;
@@ -763,7 +775,7 @@ case $MODE in
     if [ -n "$BWRAP" ]; then safe_path 'bubblewrap' "$BWRAP"; fi
     ;;
 esac
-SCREENS=$REPO/internal/inject/screen/testdata/claude-$RUNTIME_VERSION
+SCREENS=$REPO/internal/inject/screen/testdata/claude-$REPLAY_VERSION
 
 if [ "$MODE" = dry ]; then
   # From the values alone: nothing of the owner's is read here.
@@ -782,7 +794,9 @@ if [ "$MODE" = dry ]; then
   say "[dry]     never_mounted: $(never_mounted)"
   say "[dry]   $SETTINGS (0600, in a folder of 0700): the owner channel's settings (stand-in door, proof-project, roots $OC, no sandbox template),"
   say "[dry]     which the daemon reads with --owner-settings $SETTINGS_DIR; owner/scratch.json of the state folder is never read, moved or changed"
-  say "[dry]   $ROOT/conf/managed-settings.json (the marker guard-hook), $ROOT/conf/guard-hook (exits 0: the holder's marker check needs it, it guards nothing) and $ROOT/conf/replay-screens (from $SCREENS)"
+  say "[dry]   $ROOT/conf/managed-settings.json (the marker guard-hook), $ROOT/conf/guard-hook (exits 0: the holder's marker check needs it, it guards nothing)"
+  say "[dry]   $ROOT/conf/replay-screens (offline-idle-empty as 1, offline-paste-collapsed as 2, report.txt), recorded from claude $REPLAY_VERSION"
+  say "[dry]     provisioning wants these screens; no lead of the proof draws them"
   say "[dry]   $ROOT/agent-install/ataniq-canary-standin, a copy of $BIN/ataniq-canary-standin"
   if [ -n "$LIVE" ]; then say "[dry]   $ROOT/agent-install/claude (0700), a copy of $CLAUDE_SRC; it is not run"; fi
   say "[dry]   $ROOT/bin/ataniq-probe (0700), a copy of $BIN/ataniq-probe"
@@ -1231,7 +1245,7 @@ if [ ! -f "$BWRAP" ] || [ ! -x "$BWRAP" ]; then die "bubblewrap is not an execut
 [ -f /usr/bin/git ] && [ -x /usr/bin/git ] || die 'no /usr/bin/git, which makes the throwaway repository'
 [ -f "$_d/netcheck.sh.in" ] || die "the netcheck template is missing: $_d/netcheck.sh.in"
 for _x in json txt; do
-  for _s in idle-before-paste collapsed-paste-footer-c; do
+  for _s in offline-idle-empty offline-paste-collapsed; do
     [ -f "$SCREENS/$_s.$_x" ] || die "the recorded screens are missing in the checkout: $SCREENS"
   done
 done
@@ -1308,10 +1322,14 @@ printf '%s\n' '{"permissions":{"defaultMode":"default"},"hooks":{"PreToolUse":[{
 printf '%s\n' '#!/bin/sh' 'exit 0' >"$ROOT/conf/guard-hook"
 chmod 0600 -- "$ROOT/conf/managed-settings.json"
 chmod 0700 -- "$ROOT/conf/guard-hook"
+# The replay screens, the two the canary run kit copies. Provisioning wants the
+# folder, and nothing draws the screens here: the stand-in does only with the
+# switch file replay.on in its home, which "ataniq-canary replay-on" alone
+# writes, and that command refuses a scratch config.
 mkdir -m 0700 -- "$ROOT/conf/replay-screens"
 for _x in json txt; do
-  cp -- "$SCREENS/idle-before-paste.$_x" "$ROOT/conf/replay-screens/1.$_x"
-  cp -- "$SCREENS/collapsed-paste-footer-c.$_x" "$ROOT/conf/replay-screens/2.$_x"
+  cp -- "$SCREENS/offline-idle-empty.$_x" "$ROOT/conf/replay-screens/1.$_x"
+  cp -- "$SCREENS/offline-paste-collapsed.$_x" "$ROOT/conf/replay-screens/2.$_x"
 done
 printf '%s\n' 'state=idle:app=claude-code' >"$ROOT/conf/replay-screens/report.txt"
 chmod 0600 -- "$ROOT/conf/replay-screens/"*

@@ -111,8 +111,11 @@ func (s *Switcher) openTrusted(rel string, create bool) (*os.Root, error) {
 }
 
 // openFileIn opens the regular file name of the folder r for reading, without
-// following a link and without blocking on a fifo, and checks that what was
-// opened is the regular file that was looked at.
+// blocking on a fifo, and checks that what was opened is the regular file that
+// was looked at. An os.Root follows a link at the last name of a path, also
+// with O_NOFOLLOW, as long as it stays below the folder. What refuses the
+// other file of a link put there after the look is the comparison of the two
+// looks, not the flag.
 func openFileIn(r *os.Root, name string) (*os.File, fs.FileInfo, error) {
 	before, err := r.Lstat(name)
 	if err != nil {

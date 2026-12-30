@@ -39,12 +39,26 @@ type VerificationRecord struct {
 	Base string
 	// PlanDigest is [verify.PlanDigest] of Gates.
 	PlanDigest string
+	// PolicyDigest is the digest of the project's policy that the gates and
+	// the template were taken from ([verify.Request.PolicyDigest]). It is
+	// empty for a run made without a policy, and the JSON then leaves it out,
+	// as a record written before it existed has it.
+	PolicyDigest string
+	// Tree is the tree of Tip, a full object id ([verify.Request.Tree]). It
+	// is only in a record made under a policy, and the JSON leaves it out
+	// when it is empty, as an older record has it.
+	Tree string
 	// Gates are the gates that were run, in order.
 	Gates []verify.Gate
 	// Passed, Exit, Stopped, OutputCut, Started and DurationMS are the
 	// result of the run as [verify.Result] gave them.
 	Passed bool
 	Exit   int
+	// NoGateRan is true when the run ended before its first gate
+	// ([verify.Result.NoGateRan]). It is only in a record made under a
+	// policy, and the JSON leaves it out when it is false: false means that
+	// a gate may have run.
+	NoGateRan bool
 	// Stopped is "", "timeout", "output-limit" or "error".
 	Stopped string
 	// OutputSHA256 is the hex SHA-256 of the whole output, and OutputBytes
@@ -83,7 +97,26 @@ type IntakeRecord struct {
 	SignedPaths []string
 	// Verification is the passing record that allowed the integration.
 	Verification VerificationRecord
+	// Form names the form of the intake as the command gave it
+	// ([IntegrateRequest.Form]), and PolicyDigest the digest of the
+	// project's policy it was made under. Both are empty for an intake made
+	// without a policy, and the JSON then leaves them out, as a record
+	// written before they existed has them.
+	Form, PolicyDigest string
+	// VerificationOwner is the user id of the owner of the folder that the
+	// passing record was read from, set only when that is another folder than
+	// the one the intake record is in ([IntegrateRequest.Verifications]). It is
+	// nil when the pass is in the folder of the intake record itself, and the
+	// JSON then leaves it out, as in a record written before it existed.
+	// It is a pointer because 0 is an account too. The number comes from the
+	// folder, which was opened only because it belongs to exactly that account.
+	// It is information: it names the owner of the folder and is no proof of who
+	// ran the checks, and nothing reads it to decide anything.
+	VerificationOwner *uint32
 }
+
+// noAccount is the user id that the system calls take for no account.
+const noAccount = 1<<32 - 1
 
 // rawText is a string that survives JSON: valid UTF-8 is written as a JSON
 // string; bytes that are not valid UTF-8 (a path or a ref name of a lead may
@@ -151,9 +184,12 @@ type verificationJSON struct {
 	Merge        bool       `json:"merge,omitempty"`
 	Base         string     `json:"base,omitempty"`
 	PlanDigest   string     `json:"plan_digest"`
+	PolicyDigest string     `json:"policy_digest,omitempty"`
+	Tree         string     `json:"tree,omitempty"`
 	Gates        []gateJSON `json:"gates"`
 	Passed       bool       `json:"passed"`
 	Exit         int        `json:"exit"`
+	NoGateRan    bool       `json:"no_gate_ran,omitempty"`
 	Stopped      string     `json:"stopped"`
 	OutputSHA256 string     `json:"output_sha256"`
 	OutputBytes  int64      `json:"output_bytes"`
@@ -166,7 +202,8 @@ type verificationJSON struct {
 func (v VerificationRecord) MarshalJSON() ([]byte, error) {
 	j := verificationJSON{
 		Version: v.Version, Project: v.Project, TipRef: rawText(v.TipRef), Tip: v.Tip,
-		Merge: v.Merge, Base: v.Base, PlanDigest: v.PlanDigest, Passed: v.Passed, Exit: v.Exit, Stopped: v.Stopped,
+		Merge: v.Merge, Base: v.Base, PlanDigest: v.PlanDigest, PolicyDigest: v.PolicyDigest, Tree: v.Tree,
+		Passed: v.Passed, Exit: v.Exit, NoGateRan: v.NoGateRan, Stopped: v.Stopped,
 		OutputSHA256: v.OutputSHA256, OutputBytes: v.OutputBytes, OutputCut: v.OutputCut,
 		Started: v.Started, DurationMS: v.DurationMS,
 		Gates: make([]gateJSON, 0, len(v.Gates)),
@@ -186,7 +223,8 @@ func (v *VerificationRecord) UnmarshalJSON(data []byte) error {
 	}
 	rec := VerificationRecord{
 		Version: j.Version, Project: j.Project, TipRef: string(j.TipRef), Tip: j.Tip,
-		Merge: j.Merge, Base: j.Base, PlanDigest: j.PlanDigest, Passed: j.Passed, Exit: j.Exit, Stopped: j.Stopped,
+		Merge: j.Merge, Base: j.Base, PlanDigest: j.PlanDigest, PolicyDigest: j.PolicyDigest, Tree: j.Tree,
+		Passed: j.Passed, Exit: j.Exit, NoGateRan: j.NoGateRan, Stopped: j.Stopped,
 		OutputSHA256: j.OutputSHA256, OutputBytes: j.OutputBytes, OutputCut: j.OutputCut,
 		Started: j.Started, DurationMS: j.DurationMS,
 	}
@@ -228,6 +266,14 @@ func (v VerificationRecord) check() error {
 		return errors.New("verification record of a lead branch has a base")
 	case !isHex64(v.PlanDigest):
 		return errors.New("verification record plan digest is not a SHA-256")
+	case v.PolicyDigest != "" && !isHex64(v.PolicyDigest):
+		return errors.New("verification record policy digest is not a SHA-256")
+	case v.PolicyDigest == "" && (v.Tree != "" || v.NoGateRan):
+		return errors.New("verification record without a policy digest has a tree or says that no gate ran")
+	case v.Tree != "" && (!gitenv.IsObjectID(v.Tree) || len(v.Tree) != len(v.Tip)):
+		return errors.New("verification record tree is not a full object id of the format of the tip")
+	case v.NoGateRan && v.Passed:
+		return errors.New("verification record of a pass says that no gate ran")
 	case len(v.Gates) == 0:
 		return errors.New("verification record has no gates")
 	case !isHex64(v.OutputSHA256):
@@ -249,19 +295,33 @@ func (v VerificationRecord) passing() bool {
 	return v.Passed && v.Exit == 0 && v.Stopped == "" && !v.OutputCut
 }
 
+// FinalFailure reports whether the record is a failed check of a policy, which
+// no later run on the same files under the same policy takes back
+// ([ErrCheckFailed]): the run was made under a policy and ended by itself with
+// a status other than 0 after a gate had begun, also when its output was cut.
+// A run that was stopped, one that ended before its first gate, and one with
+// status 0 that is no clean pass gave no verdict, and may be repeated. A record
+// that does not say NoGateRan counts as one whose gates began.
+func (v VerificationRecord) FinalFailure() bool {
+	return v.PolicyDigest != "" && v.Stopped == "" && v.Exit != 0 && !v.NoGateRan
+}
+
 type intakeJSON struct {
-	Version      int                `json:"version"`
-	Time         time.Time          `json:"time"`
-	Project      string             `json:"project"`
-	TargetRef    rawText            `json:"target_ref"`
-	TipRef       rawText            `json:"tip_ref"`
-	Base         string             `json:"base"`
-	Tip          string             `json:"tip"`
-	ReviewDigest string             `json:"review_digest"`
-	Commits      int                `json:"commits"`
-	Paths        int                `json:"paths"`
-	SignedPaths  []rawText          `json:"signed_paths"`
-	Verification VerificationRecord `json:"verification"`
+	Version           int                `json:"version"`
+	Time              time.Time          `json:"time"`
+	Project           string             `json:"project"`
+	TargetRef         rawText            `json:"target_ref"`
+	TipRef            rawText            `json:"tip_ref"`
+	Base              string             `json:"base"`
+	Tip               string             `json:"tip"`
+	ReviewDigest      string             `json:"review_digest"`
+	Commits           int                `json:"commits"`
+	Paths             int                `json:"paths"`
+	SignedPaths       []rawText          `json:"signed_paths"`
+	Verification      VerificationRecord `json:"verification"`
+	Form              string             `json:"form,omitempty"`
+	PolicyDigest      string             `json:"policy_digest,omitempty"`
+	VerificationOwner *uint32            `json:"verification_owner,omitempty"`
 }
 
 // MarshalJSON writes the record with snake_case names.
@@ -272,6 +332,8 @@ func (r IntakeRecord) MarshalJSON() ([]byte, error) {
 		Base: r.Base, Tip: r.Tip, ReviewDigest: r.ReviewDigest,
 		Commits: r.Commits, Paths: r.Paths, Verification: r.Verification,
 		SignedPaths: make([]rawText, 0, len(r.SignedPaths)),
+		Form:        r.Form, PolicyDigest: r.PolicyDigest,
+		VerificationOwner: r.VerificationOwner,
 	}
 	for _, p := range r.SignedPaths {
 		j.SignedPaths = append(j.SignedPaths, rawText(p))
@@ -290,6 +352,7 @@ func (r *IntakeRecord) UnmarshalJSON(data []byte) error {
 		TargetRef: string(j.TargetRef), TipRef: string(j.TipRef),
 		Base: j.Base, Tip: j.Tip, ReviewDigest: j.ReviewDigest,
 		Commits: j.Commits, Paths: j.Paths, Verification: j.Verification,
+		Form: j.Form, PolicyDigest: j.PolicyDigest, VerificationOwner: j.VerificationOwner,
 	}
 	for _, p := range j.SignedPaths {
 		rec.SignedPaths = append(rec.SignedPaths, string(p))
@@ -315,5 +378,37 @@ func (r IntakeRecord) check() error {
 	case r.Commits < 0 || r.Paths < 0:
 		return errors.New("intake record has a negative count")
 	}
+	if err := checkPolicyFields(r.Form, r.PolicyDigest); err != nil {
+		return fmt.Errorf("intake record: %w", err)
+	}
+	if r.VerificationOwner != nil && *r.VerificationOwner == noAccount {
+		return errors.New("intake record: the verification owner is no account")
+	}
 	return r.Verification.check()
+}
+
+// The forms of an intake made under a policy. See [IntegrateRequest.Form].
+const (
+	// FormOrdinary is an intake that the policy's verdict found ordinary.
+	FormOrdinary = "ordinary"
+	// FormOwner is an intake that came to the owner first.
+	FormOwner = "owner"
+)
+
+// checkPolicyFields reports why the form and the policy digest of an intake
+// are not well formed: both are empty, or the form is [FormOrdinary] or
+// [FormOwner] and the digest a lower-case hex SHA-256.
+func checkPolicyFields(form, policyDigest string) error {
+	switch form {
+	case "", FormOrdinary, FormOwner:
+	default:
+		return errors.New("the form is not \"" + FormOrdinary + "\" or \"" + FormOwner + "\"")
+	}
+	if policyDigest != "" && !isHex64(policyDigest) {
+		return errors.New("the policy digest is not a lower-case hex SHA-256")
+	}
+	if (form == "") != (policyDigest == "") {
+		return errors.New("the form and the policy digest come together")
+	}
+	return nil
 }

@@ -50,7 +50,7 @@ func TestBindingRefusesAlteredRecords(t *testing.T) {
 	raw, err := EncodeBinding(f.b)
 	check(t, err)
 	for _, bad := range [][]byte{
-		append(bytes.Clone(raw), '\n'), bytes.Replace(raw, []byte(`"version":1`), []byte(`"version":2`), 1),
+		append(bytes.Clone(raw), '\n'), bytes.Replace(raw, []byte(`"version":2`), []byte(`"version":3`), 1),
 		append([]byte(`{"other":null,`), raw[1:]...),
 		bytes.Replace(raw, []byte(`"Epoch":1`), []byte(`"Epoch":1,"Epoch":1`), 1),
 		bytes.Replace(raw, []byte(`"RootInode"`), []byte(`"rootinode"`), 1),
@@ -63,9 +63,9 @@ func TestBindingRefusesAlteredRecords(t *testing.T) {
 		name   string
 		change func(*Binding)
 	}{
-		{"root dev", func(b *Binding) { b.Identity.RootDevice++ }},
+		{"root filesystem", func(b *Binding) { b.Identity.RootFilesystem++ }},
 		{"root inode", func(b *Binding) { b.Identity.RootInode++ }},
-		{"ledger dev", func(b *Binding) { b.Identity.LedgerDevice++ }},
+		{"ledger filesystem", func(b *Binding) { b.Identity.LedgerFilesystem++ }},
 		{"ledger inode", func(b *Binding) { b.Identity.LedgerInode++ }},
 		{"root path", func(b *Binding) { b.RootPath = privateRoot(t).Path }},
 		{"ledger id", func(b *Binding) { b.Header.LedgerID = newName() }},
@@ -83,7 +83,7 @@ func TestBindingRefusesAlteredRecords(t *testing.T) {
 			if _, err := os.Lstat(path); !errors.Is(err, os.ErrNotExist) {
 				t.Fatal("refusal left a file", err)
 			}
-			bad, err := json.Marshal(bindingFile{1, b})
+			bad, err := json.Marshal(bindingFile{2, b})
 			check(t, err)
 			put(t, path, bad)
 			if _, err = ReadBinding(path); err == nil {

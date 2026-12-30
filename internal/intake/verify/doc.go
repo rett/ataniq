@@ -23,15 +23,23 @@
 // exec or eval; a request with such a gate is refused when it is validated.
 //
 // Before each gate the script prints a line "ataniq-verify: gate <name>".
-// Gate output can contain the same line, so these lines can be imitated and
-// prove nothing; they only help a human read the output.
+// Gate output can contain the same line, so these lines can be imitated, and
+// one of them does not prove that the gate it names began. Result.NoGateRan is
+// true when a run ended with a status other than 0 and standard output has no
+// such line. An imitated line can only make it false. The line is written
+// before the gate starts, so a gate that only writes cannot remove it. But
+// standard output is a pipe: a gate that opens it for reading (through
+// /proc/self/fd/1, for one) can take the line before the host reads it. Its
+// failure then looks like a run that never reached a gate, and gives no
+// verdict, like a gate that hangs.
 //
 // Exit statuses 90 to 99 are reserved for the script's own failures: 90 means
 // the tip ref no longer resolves to the reviewed tip, 91 that the scratch
 // repository could not be made or the ref could not be fetched, 92 that the
 // checkout failed, and 93 (merge mode only) that the fetched commit is not a
 // merge of two parents whose first is the recorded base. A gate can exit with one of these statuses too, and it is
-// reported as it is. The status alone does not say who produced it.
+// reported as it is. The status alone does not say who produced it;
+// Result.NoGateRan says whether the output shows that a gate began.
 //
 // # Merge mode
 //

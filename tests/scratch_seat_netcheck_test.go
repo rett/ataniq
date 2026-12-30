@@ -431,3 +431,48 @@ func TestScratchSeatNetcheckClassifiesEachProbe(t *testing.T) {
 		t.Error("the host's probe does not clear the environment")
 	}
 }
+
+// A host with no sh on the script's PATH: SH=$(command -v sh) finds nothing
+// and the script falls back to /bin/sh. Every other test links the test shell
+// into its stub folder, so none reaches the fallback. Here the PATH is one
+// new folder that holds a stub and no sh, and the two entries that run a
+// shell of their own (--probe-here with a stub curl, --net-of with a stub ip)
+// must still print their lines. Neither entry starts pasta, bubblewrap, a
+// unit or a request, and the script is never run without an entry.
+func TestScratchSeatNetcheckWithoutShOnPath(t *testing.T) {
+	if _, err := os.Stat("/bin/sh"); err != nil {
+		t.Fatalf("the script's fallback is not on this host: %v", err)
+	}
+	_, script := netcheckScript(t)
+	// noSh is a new folder with one stub in it and no sh, and the whole PATH.
+	noSh := func(name, body string) string {
+		t.Helper()
+		folder := t.TempDir()
+		if err := os.WriteFile(filepath.Join(folder, name), []byte(testShebang+body), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		entries, err := os.ReadDir(folder)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(entries) != 1 || entries[0].Name() != name {
+			t.Fatalf("the folder holds more than the stub %s (it may hold no sh): %v", name, entries)
+		}
+		return folder
+	}
+	t.Run("ProbeHere", func(t *testing.T) {
+		folder := noSh("curl", "printf '%s' 0.000000\nexit 7\n")
+		out, code := netcheckRun(t, script, folder, "--probe-here", "192.0.2.1", "9")
+		if code != 0 || out != "probe rc=7 connect=0.000000\n" {
+			t.Errorf("--probe-here with no sh on PATH: exit %d, %q", code, out)
+		}
+	})
+	t.Run("NetOf", func(t *testing.T) {
+		const gate = "198.51.100.7"
+		folder := noSh("ip", "printf '%s' '"+gate+" via 192.0.2.1 dev eth0 src 192.0.2.15 uid 0 \n    cache \n'\nexit 0\n")
+		out, code := netcheckRun(t, script, folder, "--net-of", gate)
+		if code != 0 || out != "net route=eth0 addr=192.0.2.15\n" {
+			t.Errorf("--net-of with no sh on PATH: exit %d, %q", code, out)
+		}
+	})
+}

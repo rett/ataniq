@@ -599,7 +599,7 @@ func TestEndedBanner(t *testing.T) {
 		}
 		r.play(600 * time.Millisecond)
 		v := r.view()
-		for _, want := range []string{"TERMINAL STREAM ENDED", tc.want, "not necessarily the agent", "daemon keeps running", "r replays the recording", fixtureLabel} {
+		for _, want := range []string{"TERMINAL STREAM ENDED", tc.want, "not necessarily the agent", "background process keeps", "r replays the recording", fixtureLabel} {
 			if !strings.Contains(v, want) {
 				t.Fatalf("%s: missing %q:\n%s", tc.recording, want, v)
 			}

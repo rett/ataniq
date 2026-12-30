@@ -1,9 +1,13 @@
 package screen
 
 import (
+	"regexp"
+	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/charmbracelet/x/ansi"
 
 	"ataniq/internal/inject/versions"
 )
@@ -80,6 +84,9 @@ type Reading struct {
 	// CursorInComposer and not Dialog. Known limit: blanks the owner typed,
 	// with the cursor then moved back to the first input column (Home), read
 	// as empty too, because the screen shows the same as an empty composer.
+	// For claude 2.1.351 the footer then hides the working state as well, and
+	// StateHidden cannot say so: only the working line above the composer and the
+	// runtime's own report tell that it works.
 	ComposerEmpty bool
 	// ComposerText is what the composer holds, rows joined by "\n", without
 	// the prompt glyph and without a faint hint. Empty for an empty
@@ -91,15 +98,44 @@ type Reading struct {
 	// CursorInComposer is true when the cursor is visible and on a row of
 	// the composer.
 	CursorInComposer bool
+	// ComposerRows is how many rows the composer box has, blank rows included
+	// (claude only; zero for codex and without a composer).
+	ComposerRows int
+	// CursorAtEnd is true when the cursor is visible, on the last row of the
+	// composer box and right behind the last character of that row, or, when
+	// that row is blank, at its first input column (claude only). False says
+	// nothing about where the cursor is. It is false too, with the cursor
+	// where typing left it, when
+	//   - the text ends in blanks: the snapshot may drop them, so the last
+	//     character is the last one that is not a blank;
+	//   - the last row is filled to the right edge of the screen: no column is
+	//     left behind it;
+	//   - the row holds characters whose width in cells is not sure (see cells);
+	//   - the composer shows only a hint: the cursor is before it.
+	//
+	// True does not rule out blanks behind the cursor: the screen does not show
+	// them.
+	CursorAtEnd bool
+	// CursorPast is how many columns the cursor stands behind the place that
+	// CursorAtEnd asks for, when it is visible, on the last row of the composer box,
+	// and that row holds more than blanks (claude only). The cursor stands there
+	// behind blanks that the screen does not show: typed or pasted ones, or those at
+	// which a line was wrapped, which stay when Ctrl+U has taken the wrapped row away.
+	// They cannot be told apart. It is 0 at that place, before it, and wherever else
+	// CursorAtEnd is false: 0 alone says nothing.
+	CursorPast int
+	// TextEnd is the column right behind the last character of the composer box that
+	// is not a blank, on whatever row it is (claude only). It is 0 when there is no
+	// such character, and when the width of its row is not sure.
+	TextEnd int
 	// Dialog is true when the bottom rows carry a mark of an open dialog;
 	// DialogMarks names the marks found. An open dialog replaces the
 	// composer, so Composer is false then.
 	Dialog      bool
 	DialogMarks []string
 	// BackgroundTask is true when the screen shows a running background
-	// task (claude only). It is not observed when StateHidden is true: the
-	// shell count of the footer is not shown then, so false does not mean
-	// that no shell runs.
+	// task (claude only). When StateHidden is true the shell count of the
+	// footer is not shown, so false does not mean that no shell runs.
 	BackgroundTask bool
 	// Mode is the permission mode the footer shows, as a short name (claude
 	// only; empty for codex).
@@ -109,22 +145,28 @@ type Reading struct {
 	PastedMarker bool
 	// Notes says why a screen is unknown, or what was noticed.
 	Notes []string
-	// StateHidden is true exactly when the screen hides the working hint
-	// and the footer's shell count: claude's footer "paste again to
-	// expand" (a collapsed paste is in the composer) replaces the whole
-	// footer line, so neither can appear. Then Working and the footer part
-	// of BackgroundTask are not observed, and their false values are not
-	// observations. A consumer must take the working state from the
-	// runtime's own report (OSC 7501) and not from Working then. A Note
-	// says so as well.
+	// StateHidden is true when the reading shows that the screen leaves out
+	// the working hint and the footer's shell count (claude only). That is so
+	// under the footer "paste again to expand" (a collapsed paste is in the
+	// composer), which replaces the whole footer line, and, for claude
+	// 2.1.351, with a composer that holds anything: text, a second row, or
+	// blanks with a visible cursor in the composer but not at its first input
+	// column. That footer is the resting one to the letter, also while the
+	// agent works, and it still shows the mode; the paste footer shows none.
+	// Then the false values of Working and of the footer part of
+	// BackgroundTask are not observations. A consumer must not take a false
+	// Working for rest then, and needs the runtime's own report (OSC 7501). A
+	// Note says so as well. A true Working stands: for claude 2.1.351 the working
+	// line above the composer is read too. False does not promise that the state
+	// is shown: see the known limit of ComposerEmpty.
 	StateHidden bool
 
 	// Working is true when the screen shows the runtime's working line:
-	// claude's footer "esc to interrupt", codex's "Working (... esc to
-	// interrupt)" line. It is a mark, not a verdict on idleness. It is not
-	// observed when StateHidden is true: false then does not mean that the
-	// agent is idle, and the consumer must take the working state from the
-	// OSC 7501 report.
+	// claude's footer "esc to interrupt", for claude 2.1.351 also the line that
+	// starts with a turning sign above the composer, and codex's "Working (...
+	// esc to interrupt)" line. It is a mark, not a verdict on idleness. When
+	// StateHidden is true, false does not mean that the agent is idle, and the
+	// consumer needs the OSC 7501 report.
 	Working bool
 	// Placeholder is true when the composer shows only the runtime's faint
 	// hint text, which ComposerEmpty counts as empty.
@@ -138,9 +180,9 @@ type Recogniser interface {
 }
 
 // For returns the recogniser for a runtime and version. Only the tested pairs
-// of the table in package versions exist (claude 2.1.325, and codex 0.169,
-// whose recorded build 0.169.0 the table lists as an alias). Any other pair,
-// any empty value and any runtime without a recogniser here is not found.
+// of the table in package versions exist (claude 2.1.325 and 2.1.351, and codex
+// 0.169, whose recorded build 0.169.0 the table lists as an alias). Any other
+// pair, any empty value and any runtime without a recogniser here is not found.
 func For(runtime, version string) (Recogniser, bool) {
 	e, ok := versions.Lookup(runtime, version)
 	if !ok {
@@ -148,7 +190,12 @@ func For(runtime, version string) (Recogniser, bool) {
 	}
 	switch e.Runtime {
 	case "claude":
-		return claude{}, true
+		// Each version has its own grammar: one without is not found.
+		v, ok := claudeGrammars[e.Version]
+		if !ok {
+			return nil, false
+		}
+		return claude{v}, true
 	case "codex":
 		return codex{}, true
 	}
@@ -164,6 +211,83 @@ func (r Reading) Holds(header string) bool {
 		return false
 	}
 	return strings.Contains(squash(r.ComposerText), want)
+}
+
+// HoldsOnly reports whether the composer holds text and nothing else, with
+// blanks and line breaks removed from both: the composer wraps long lines, and
+// the snapshot drops the blanks at the end of a row. A text of only blanks is
+// never held.
+func (r Reading) HoldsOnly(text string) bool {
+	want := squash(text)
+	return want != "" && r.Composer && squash(r.ComposerText) == want
+}
+
+// HoldsStartOf reports whether the composer holds a beginning of text and
+// nothing else, with blanks and line breaks removed from both, as in HoldsOnly.
+// The whole text counts as a beginning. Nothing does not: a composer that is
+// empty, or holds only blanks or blank rows, holds no beginning, and a text of
+// only blanks has none. It says what the composer holds and not who put it
+// there: one character that a person typed can be the beginning of a text.
+func (r Reading) HoldsStartOf(text string) bool {
+	have := squash(r.ComposerText)
+	return have != "" && r.Composer && strings.HasPrefix(squash(text), have)
+}
+
+// BlanksBehind returns the blanks and line breaks that text has right behind the
+// beginning of it that the composer holds, up to its next other character or its end.
+// ok is what HoldsStartOf says, and blanks is empty without it. What the composer has
+// there is another matter: ComposerText leaves out the blanks at the end of a row.
+func (r Reading) BlanksBehind(text string) (blanks string, ok bool) {
+	if !r.HoldsStartOf(text) {
+		return "", false
+	}
+	for range squash(r.ComposerText) {
+		text = strings.TrimLeftFunc(text, unicode.IsSpace)
+		_, n := utf8.DecodeRuneInString(text)
+		text = text[n:]
+	}
+	return text[:len(text)-len(strings.TrimLeftFunc(text, unicode.IsSpace))], true
+}
+
+// markerAlone is one marker for pasted text, as claude and codex draw it.
+var markerAlone = regexp.MustCompile(`^\[Pasted (text #[0-9]+( \+[0-9]+ lines?)?|Content [0-9]+ chars)\]$`)
+
+// HoldsOnlyMarker reports whether the composer holds one marker for pasted
+// text and nothing else but blanks.
+func (r Reading) HoldsOnlyMarker() bool {
+	return r.Composer && r.PastedMarker && markerAlone.MatchString(strings.TrimSpace(r.ComposerText))
+}
+
+// claudeMarker is one marker for pasted text as claude draws it, with its
+// number of lines.
+var claudeMarker = regexp.MustCompile(`^\[Pasted text #[0-9]+(?: \+([0-9]+) lines?)?\]$`)
+
+// PastedLines returns the number of lines that claude's marker for pasted text
+// shows, when the composer holds that one marker and nothing else but blanks
+// (HoldsOnlyMarker). A marker without a number of lines gives 0. ok is false, and
+// lines 0, for everything else: codex's marker, which counts characters, and a
+// number too large for an int. The number is the one the marker shows: a paste of
+// six lines was recorded as "+5 lines".
+//
+// The marker's own number (the 1 of "#1") is not returned, because it does not
+// say which paste the marker stands for: after an interrupted send claude 2.1.351
+// puts the same pasted text back under another number.
+func (r Reading) PastedLines() (lines int, ok bool) {
+	if !r.HoldsOnlyMarker() {
+		return 0, false
+	}
+	m := claudeMarker.FindStringSubmatch(strings.TrimSpace(r.ComposerText))
+	if m == nil {
+		return 0, false
+	}
+	if m[1] == "" {
+		return 0, true
+	}
+	n, err := strconv.Atoi(m[1])
+	if err != nil {
+		return 0, false
+	}
+	return n, true
 }
 
 // squash removes every blank and line break.
@@ -297,6 +421,65 @@ func choiceLine(rs []rune, glyph rune) bool {
 func cursorIn(s Snapshot, top, bottom int) bool {
 	return !s.CursorHidden && s.CursorY >= top && s.CursorY <= bottom &&
 		s.CursorX >= 0 && s.CursorX < s.Cols
+}
+
+// cells returns how many cells a row's characters take, and whether that is
+// sure. A terminal measures whole characters as they are drawn (the holder's
+// emulator does) or adds up the code points. Only a row for which both ways give
+// the same number is sure: a wide character and a letter with a combining mark
+// are, an emoji joined from several or widened by a selector is not.
+func cells(rs []rune) (n int, sure bool) {
+	row := string(rs)
+	n = ansi.StringWidth(row)
+	return n, n == ansi.StringWidthWc(row)
+}
+
+// cursorAtEnd reports whether the cursor is visible and at the end of row, the
+// last row of a claude composer: right behind its last character that is not a
+// blank, or, when the row holds only blanks, at the first input column. textFrom
+// is the offset behind the prompt glyph on the prompt row and 0 on any other.
+func cursorAtEnd(s Snapshot, row int, rs []rune, textFrom int) bool {
+	if !cursorIn(s, row, row) {
+		return false
+	}
+	if blank(rs[min(textFrom, len(rs)):]) {
+		return s.CursorX == 2
+	}
+	n, sure := cells(trimRight(rs))
+	return sure && s.CursorX == n
+}
+
+// cursorPast returns how many columns the cursor stands behind the place where
+// cursorAtEnd wants it, or 0 when it does not, or the row holds only blanks. The
+// arguments are those of cursorAtEnd.
+func cursorPast(s Snapshot, row int, rs []rune, textFrom int) int {
+	if !cursorIn(s, row, row) || blank(rs[min(textFrom, len(rs)):]) {
+		return 0
+	}
+	n, sure := cells(trimRight(rs))
+	if !sure {
+		return 0
+	}
+	return max(0, s.CursorX-n)
+}
+
+// textEnd returns the column behind the last character of the rows of a claude
+// composer that is not a blank, and 0 when there is none or its row has no sure width.
+func textEnd(rows [][]rune) int {
+	for i := len(rows) - 1; i >= 0; i-- {
+		glyph := 0
+		if i == 0 {
+			glyph = 1
+		}
+		if blank(rows[i][min(glyph, len(rows[i])):]) {
+			continue
+		}
+		if n, sure := cells(trimRight(rows[i])); sure {
+			return n
+		}
+		return 0
+	}
+	return 0
 }
 
 // emptyCursor reports whether the cursor is where it sits in an empty

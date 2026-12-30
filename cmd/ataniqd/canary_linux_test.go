@@ -66,7 +66,7 @@ func newCanaryFixture(t *testing.T) canaryFixture {
 		},
 		Agent: leadcanary.AgentConfig{
 			Kind:           leadcanary.AgentStandIn,
-			Runtime:        string(leadregistry.DefaultCoordinatorProvider), // a key of the registry's runtime enum
+			Runtime:        string(leadregistry.ProviderClaude), // a key of the registry's runtime enum
 			RuntimeVersion: "1.2.3", FooterMode: "sample mode on", Argv: []string{"/opt/sample/agent"},
 		},
 		Inject: true,

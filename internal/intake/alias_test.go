@@ -114,6 +114,38 @@ func TestAliasSymlinkAddedByLead(t *testing.T) {
 	}
 }
 
+// TestAliasReasonsShowEveryBlank: a link target with blanks, one at its end,
+// is named with each blank as \x20 in the reason of the aliased flag and in
+// that of the history flag, so that no row of it can look like a line of the
+// command. The review digest does not cover the reason.
+func TestAliasReasonsShowEveryBlank(t *testing.T) {
+	s := aliasScene(t)
+	s.symlink(".claude", "my cfg ")
+	s.put("my cfg /s.json", "{}\n")
+	s.commit("link in upstream\n")
+	s.publish(upstreamRef, s.cur)
+	s.put("my cfg /s.json", `{"hooks":1}`+"\n")
+	s.commit("hook\n")
+	s.put("my cfg /s.json", "{}\n")
+	s.put("my cfg /t.json", `{"hooks":1}`+"\n")
+	s.commit("revert one\n")
+	s.finish()
+	r := s.inspect()
+	f := flagFor(t, r.Flagged, FlagAliased, "my cfg /t.json")
+	if want := `points at my\x20cfg\x20, so`; !strings.Contains(f.Reason, want) {
+		t.Errorf("aliased reason %q lacks %q", f.Reason, want)
+	}
+	h := flagFor(t, r.Flagged, FlagHistory, "my cfg /s.json")
+	if want := `which points at my\x20cfg\x20`; !strings.Contains(h.Reason, want) {
+		t.Errorf("history reason %q lacks %q", h.Reason, want)
+	}
+	for _, reason := range []string{f.Reason, h.Reason} {
+		if strings.Contains(reason, "cfg ") {
+			t.Errorf("a blank of the name stands in %q", reason)
+		}
+	}
+}
+
 func TestAliasVariants(t *testing.T) {
 	// A link in a folder, a link by another case, and a link to a nested
 	// folder; each with its own changed file.

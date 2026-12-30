@@ -1,5 +1,5 @@
 # The body of ROOT/netcheck.sh, which canary-prepare.sh --pass B writes after
-# five lines of its own (SELF, PASTA, BWRAP, INSTALL and VERSION, the real values).
+# the settings (SELF, PASTA, BWRAP, INSTALL and VERSION) and canary-version.sh.
 # It is never run by prepare, by the run script or by an agent: the owner runs
 # it by hand, once, before pass B.
 #
@@ -69,7 +69,14 @@ if [ "${1:-}" = --core ]; then
         echo "$h ${ip:-none} ${code:-000}"
       done'
       ;;
-    ver) core /ataniq/agent/claude --version ;;
+    ver)
+      # Judge the bytes and status here, before the unit forwards the result.
+      if ! cc_version_ok "$VERSION" core /ataniq/agent/claude --version; then
+        printf 'version check failed (exit %s): %s\n' "$_vrc" "$_vout" >&2
+        exit 1
+      fi
+      printf '%s\n' "$_vout"
+      ;;
     *) exit 2 ;;
   esac
   exit
@@ -84,7 +91,8 @@ pass() { printf 'PASS     %s\n' "$*"; }
 
 # The unit's limits, as the lead unit has them.
 limited() {
-  systemd-run --user --wait --collect --pipe \
+  # Suppress the unit summary so it cannot become part of the version line.
+  systemd-run --user --wait --collect --pipe --quiet \
     -p MemoryMax=4294967296 -p MemorySwapMax=0 -p TasksMax=512 -- "$SH" "$SELF" --core "$1"
 }
 
@@ -107,23 +115,24 @@ hosts_line() {
 }
 
 version_line() {
-  # version_line LABEL OUTPUT
-  if printf '%s\n' "$2" | grep -qwF -- "$VERSION"; then
-    pass "$1: claude --version names $VERSION"
+  # version_line LABEL COMMAND... also checks the wrapper's status and output.
+  _label=$1
+  shift
+  if cc_version_ok "$VERSION" "$@"; then
+    pass "$_label: claude --version names $VERSION"
   else
-    finding "$1: claude --version does not name $VERSION"
+    finding "$_label: expected an exact claude --version line for $VERSION (exit $_vrc)"
   fi
 }
 
 echo "netcheck: pasta $PASTA, bubblewrap $BWRAP, install folder $INSTALL"
 NET=$("$SH" "$SELF" --core net 2>&1)
 for h in $HOSTS; do hosts_line "$NET" "$h"; done
-VER=$("$SH" "$SELF" --core ver 2>&1)
-version_line 'sandbox shape' "$VER"
+version_line 'sandbox shape' "$SH" "$SELF" --core ver
+VER=$_vout
 if command -v systemd-run >/dev/null 2>&1; then
-  LIM=$(limited ver 2>&1)
-  version_line 'under the unit limits' "$LIM"
-  printf '%s\n' "$LIM" | grep -i 'memory peak' | head -n 1 | sed 's/^/info     /'
+  version_line 'under the unit limits' limited ver
+  LIM=$_vout
 else
   finding 'systemd-run is not on PATH: the limits cannot be tried'
   LIM=

@@ -10,29 +10,109 @@ import (
 	"testing"
 
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/managedprovision"
 )
 
-// agentKitGolden is the managed inputs file the dev agent kit renders for its
-// sample project (qualification/devlaunch/agent-kit.sh). The code that reads
-// root's file on the host judges it here, and the profile digest the kit pins
-// is the one the holder computes.
-const agentKitGolden = "../../../qualification/devlaunch/agent-kit-self-test/golden/lead.json"
-
-func readAgentKitGolden(t *testing.T) (managedprovision.Managed, []byte) {
-	t.Helper()
-	raw, err := os.ReadFile(agentKitGolden)
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, err := managedprovision.Decode(raw)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return m, raw
+// agentKitGoldens are the managed inputs files the dev agent kit renders for its
+// sample project (qualification/devlaunch/agent-kit.sh), one for each agent,
+// with the runtime version of each, the kit's constant that pins its profile
+// digest, and whether it opts in to the render gate where the managed policy
+// takes one: a policy with an egress proxy binds no gate. The code that reads
+// root's file on the host judges them here, and the profile digest the kit pins
+// is the one the holder computes. The next two are the same two with the kit's
+// --tree-exclude, whose row of .git/info has another source, and the last is the
+// second agent with --settings work.
+var agentKitGoldens = []struct {
+	name, file, version, constant string
+	gate                          bool
+}{
+	{"StandIn", "../../../qualification/devlaunch/agent-kit-self-test/golden/lead.json", "2.1.325", "K_PROFILE_DIGEST", true},
+	{"Claude", "../../../qualification/devlaunch/agent-kit-self-test/golden-claude/lead.json", "2.1.351", "K_CLAUDE_PROFILE_DIGEST", false},
+	{"StandInExclude", "../../../qualification/devlaunch/agent-kit-self-test/golden-tree-exclude/lead.json", "2.1.325", "K_PROFILE_DIGEST_EXCLUDE", true},
+	{"ClaudeExclude", "../../../qualification/devlaunch/agent-kit-self-test/golden-update-tree-exclude/lead.json", "2.1.351", "K_CLAUDE_PROFILE_DIGEST_EXCLUDE", false},
+	{"ClaudeWork", "../../../qualification/devlaunch/agent-kit-self-test/golden-claude-work/lead.json", "2.1.351", "K_CLAUDE_WORK_PROFILE_DIGEST", false},
 }
 
 func TestAgentKitGolden(t *testing.T) {
+	for _, g := range agentKitGoldens {
+		t.Run(g.name, func(t *testing.T) { testAgentKitGolden(t, g.file, g.version, g.constant, g.gate) })
+	}
+}
+
+// TestAgentKitWorkExcludeDigest holds the digest that the kit pins for both options
+// together, for which there is no golden: it is that of the golden of --tree-exclude
+// with the SHA-256 of the work settings in the place of the test settings'.
+func TestAgentKitWorkExcludeDigest(t *testing.T) {
+	const kit = "../../../qualification/devlaunch/agent-kit"
+	read := func(file string) (managedprovision.Managed, []byte) {
+		t.Helper()
+		raw, err := os.ReadFile(kit + "-self-test/" + file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := managedprovision.Decode(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return withPolicyHost(t, m, raw)
+	}
+	settings := func(m managedprovision.Managed) string {
+		t.Helper()
+		in, err := parseInputs(m.Inputs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return `"managed_settings_sha256":"` + in.Sources.ManagedSettingsSHA256 + `"`
+	}
+	work, _ := read("golden-claude-work/lead.json")
+	m, _ := read("golden-update-tree-exclude/lead.json")
+	from, to := settings(m), settings(work)
+	if from == to || strings.Count(string(m.Inputs), from) != 1 {
+		t.Fatalf("the golden's inputs do not hold %s once, or it is that of the work settings", from)
+	}
+	m.Inputs = []byte(strings.Replace(string(m.Inputs), from, to, 1))
+	raw, err := managedprovision.Encode(m)
+	if err != nil {
+		t.Fatal(err)
+	}
+	mi, err := JudgeManaged(m, raw, sampleTuple(m.Project))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := ProfileDigest(mi.Inputs, 0, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	script, err := os.ReadFile(kit + ".sh")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(script), "\nK_CLAUDE_WORK_PROFILE_DIGEST_EXCLUDE="+want+"\n"); n != 1 {
+		t.Errorf("the kit does not set K_CLAUDE_WORK_PROFILE_DIGEST_EXCLUDE to %s, which the holder computes", want)
+	}
+}
+
+func testAgentKitGolden(t *testing.T, file, version, constant string, gate bool) {
+	readAgentKitGolden := func(t *testing.T) (managedprovision.Managed, []byte) {
+		t.Helper()
+		raw, err := os.ReadFile(file)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m, err := managedprovision.Decode(raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m, raw
+	}
+	// readJudged is the golden as the judge takes it: its provider host is one
+	// of the managed policy's when that policy lists its hosts.
+	readJudged := func(t *testing.T) (managedprovision.Managed, []byte) {
+		t.Helper()
+		m, raw := readAgentKitGolden(t)
+		return withPolicyHost(t, m, raw)
+	}
 	t.Run("InnerInputsParse", func(t *testing.T) {
 		m, _ := readAgentKitGolden(t)
 		in, err := parseInputs(m.Inputs)
@@ -63,10 +143,13 @@ func TestAgentKitGolden(t *testing.T) {
 		if e.Pasta == e.Bwrap || e.Pasta == e.Probe || e.Bwrap == e.Probe || e.Pasta == "" || e.Bwrap == "" || e.Probe == "" {
 			t.Errorf("the three executables are not three different paths: %+v", e)
 		}
+		if want := gate && !managedPolicyOf(t).HasProxy(); (in.Sources.RenderGateDir != "") != want {
+			t.Errorf("the render gate folder is %q, want one: %v", in.Sources.RenderGateDir, want)
+		}
 	})
 
 	t.Run("JudgedGood", func(t *testing.T) {
-		m, raw := readAgentKitGolden(t)
+		m, raw := readJudged(t)
 		mi, err := JudgeManaged(m, raw, sampleTuple(m.Project))
 		if err != nil {
 			t.Fatal(err)
@@ -77,7 +160,7 @@ func TestAgentKitGolden(t *testing.T) {
 	})
 
 	t.Run("ProfileDigestIsTheGoldens", func(t *testing.T) {
-		m, raw := readAgentKitGolden(t)
+		m, raw := readJudged(t)
 		mi, err := JudgeManaged(m, raw, sampleTuple(m.Project))
 		if err != nil {
 			t.Fatal(err)
@@ -87,12 +170,12 @@ func TestAgentKitGolden(t *testing.T) {
 			t.Fatal(err)
 		}
 		if d != m.ProfileDigest {
-			t.Errorf("the profile digest is %s, the golden pins %s (set K_PROFILE_DIGEST of the kit and render the golden again)", d, m.ProfileDigest)
+			t.Errorf("the profile digest is %s, the golden pins %s (set %s of the kit and render the golden again)", d, m.ProfileDigest, constant)
 		}
 	})
 
 	t.Run("DigestIgnoresHostValues", func(t *testing.T) {
-		m, raw := readAgentKitGolden(t)
+		m, raw := readJudged(t)
 		mi, err := JudgeManaged(m, raw, sampleTuple(m.Project))
 		if err != nil {
 			t.Fatal(err)
@@ -103,7 +186,8 @@ func TestAgentKitGolden(t *testing.T) {
 			if err != nil {
 				t.Fatalf("the changed inputs do not parse: %v", err)
 			}
-			in.AgentArgv, in.AgentEnv = mi.Inputs.AgentArgv, mi.Inputs.AgentEnv
+			// What JudgeManaged fills and the digest covers.
+			in.Network, in.AgentArgv, in.AgentEnv = mi.Inputs.Network, mi.Inputs.AgentArgv, mi.Inputs.AgentEnv
 			d, err := ProfileDigest(in, 0, 0)
 			if err != nil {
 				t.Fatalf("the changed inputs have no digest: %v", err)
@@ -114,6 +198,15 @@ func TestAgentKitGolden(t *testing.T) {
 		base := digestOf(inner)
 		if base != m.ProfileDigest {
 			t.Fatalf("the unchanged inner inputs give %s, not the golden's %s", base, m.ProfileDigest)
+		}
+		// The provider host, and another that the managed policy takes too.
+		host, other := mi.Inputs.ProviderHost, "api.second.example.invalid"
+		if p := managedPolicyOf(t); p.HasProxy() {
+			hosts := p.TunnelHosts()
+			if len(hosts) < 2 {
+				t.Fatalf("the policy %s lists %d hosts: this case needs two", p.Name(), len(hosts))
+			}
+			other = hosts[1]
 		}
 		swap := func(s string, pairs ...string) string {
 			t.Helper()
@@ -128,11 +221,11 @@ func TestAgentKitGolden(t *testing.T) {
 		for name, changed := range map[string]string{
 			"the project and the layout paths of it": swap(inner, "/etc/ataniq-devlaunch/sandbox-inputs/sample/", "/etc/other-inputs/second/", `"project":"sample"`, `"project":"second"`),
 			"the workspace":                          swap(inner, "/srv/ataniq-dev/sample", "/srv/elsewhere/second-workspace"),
-			"the provider host":                      swap(inner, "provider.example.invalid", "api.second.example.invalid"),
+			"the provider host":                      swap(inner, host, other),
 			"the agents folder":                      swap(inner, "/usr/lib/ataniq-devlaunch-agents/", "/opt/other-agents/"),
 			"the sandbox inputs folder":              swap(inner, "/etc/ataniq-devlaunch/sandbox-inputs", "/etc/other-inputs"),
 			"all of them": swap(inner, "/etc/ataniq-devlaunch/sandbox-inputs/sample/", "/etc/other-inputs/second/", `"project":"sample"`, `"project":"second"`,
-				"/srv/ataniq-dev/sample", "/srv/elsewhere/second-workspace", "provider.example.invalid", "api.second.example.invalid",
+				"/srv/ataniq-dev/sample", "/srv/elsewhere/second-workspace", host, other,
 				"/usr/lib/ataniq-devlaunch-agents/", "/opt/other-agents/"),
 		} {
 			if got := digestOf(changed); got != base {
@@ -140,7 +233,7 @@ func TestAgentKitGolden(t *testing.T) {
 			}
 		}
 		for name, changed := range map[string]string{
-			"the runtime version":           swap(inner, `"runtime_version":"2.1.325"`, `"runtime_version":"2.1.326"`),
+			"the runtime version":           swap(inner, `"runtime_version":"`+version+`"`, `"runtime_version":"2.1.326"`),
 			"the managed settings' SHA-256": swapFirstDigit(inner),
 		} {
 			if got := digestOf(changed); got == base {
@@ -153,6 +246,21 @@ func TestAgentKitGolden(t *testing.T) {
 		m, _ := readAgentKitGolden(t)
 		if m.Card == nil || m.Card.Sandbox.Revision != strconv.Itoa(profile.Version) {
 			t.Errorf("the card's sandbox revision is not the profile version %d", profile.Version)
+		}
+	})
+
+	t.Run("CardEgressIsTheNetworkPolicys", func(t *testing.T) {
+		m, raw := readJudged(t)
+		mi, err := JudgeManaged(m, raw, sampleTuple(m.Project))
+		if err != nil {
+			t.Fatal(err)
+		}
+		p, err := sandboxnet.LookupPolicy(mi.Inputs.Network)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if m.Card == nil || m.Card.Sandbox.Egress != p.CardText() || m.Card.Sandbox.EgressRevision != p.CardEgressRevision() {
+			t.Errorf("the card's egress is not the text %q and the revision %q of the network policy (set K_EGRESS and K_EGRESS_REVISION of the kit)", p.CardText(), p.CardEgressRevision())
 		}
 	})
 }

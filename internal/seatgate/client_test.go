@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -512,21 +513,58 @@ func TestClientTakesSilenceForDeath(t *testing.T) {
 	untilTrue(t, "a second connection", func() bool { return conns.Load() >= 2 })
 }
 
+// The link is idle for four idle timeouts of the server (300 ms) and three
+// dead-after times of the client (250 ms), and only the pings, 50 ms apart,
+// keep it up. The test runs in virtual time on an in-memory listener: a real
+// clock would let a pause of about 200 ms of either end, which a busy host
+// causes, break a link that the pings keep up, and the test then could not
+// tell that from a client that does not ping.
 func TestClientStaysConnectedOnAnIdleLinkByPinging(t *testing.T) {
-	leakCheck(t)
-	e := startServer(t, func(c *ServerConfig) { c.IdleTimeout = 300 * time.Millisecond; bigRate(c) }, echo())
-	c := dial(t, e, func(cfg *ClientConfig) {
-		cfg.PingInterval = 50 * time.Millisecond
-		cfg.DeadAfter = 250 * time.Millisecond
+	synctest.Test(t, func(t *testing.T) {
+		ln := newPresListener()
+		srv, seat := newID(t, "gate"), newID(t, "seat")
+		cfg := ServerConfig{
+			TLS:         ServerTLS(srv, []string{seat.Fingerprint()}),
+			Caps:        []string{"owner.read", "seat.pair"},
+			IdleTimeout: 300 * time.Millisecond,
+		}
+		bigRate(&cfg)
+		ctx, cancel := context.WithCancel(context.Background())
+		served := make(chan struct{})
+		go func() {
+			defer close(served)
+			Serve(ctx, ln, cfg, echo())
+		}()
+		c, err := Dial(ctx, "gate.example.invalid:7443", ClientConfig{
+			TLS:          ClientTLS(seat, srv.Fingerprint(), "gate.example.invalid"),
+			Caps:         []string{"owner.read"},
+			PingInterval: 50 * time.Millisecond,
+			DeadAfter:    250 * time.Millisecond,
+			BackoffMin:   10 * time.Millisecond,
+			BackoffMax:   80 * time.Millisecond,
+			Dial:         ln.dial,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Everything that was started ends before the bubble does.
+		defer func() {
+			c.Close()
+			cancel()
+			<-served
+		}()
+		since, ok := c.Connected()
+		if !ok {
+			t.Fatalf("dial: not connected after Dial returned (%v)", c.LastError())
+		}
+		time.Sleep(1200 * time.Millisecond) // four idle timeouts
+		if s2, ok := c.Connected(); !ok || !s2.Equal(since) {
+			t.Fatalf("the connection was lost and remade: %v %v (was %v)", s2, ok, since)
+		}
+		if err := c.Call(context.Background(), "owner.list", nil, nil); err != nil {
+			t.Fatal(err)
+		}
 	})
-	since, _ := c.Connected()
-	time.Sleep(1200 * time.Millisecond) // four idle timeouts
-	if s2, ok := c.Connected(); !ok || !s2.Equal(since) {
-		t.Fatalf("the connection was lost and remade: %v %v (was %v)", s2, ok, since)
-	}
-	if err := c.Call(context.Background(), "owner.list", nil, nil); err != nil {
-		t.Fatal(err)
-	}
 }
 
 func TestClientWithoutPingsIsClosedByTheServer(t *testing.T) {
@@ -856,6 +894,95 @@ func TestClientCallEndsWhenTheServerGoes(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("the call did not end when the server went")
+	}
+}
+
+func clientWithSession(t *testing.T) (*Client, *session) {
+	t.Helper()
+	c, err := NewClient("gate.invalid:1", ClientConfig{TLS: &tls.Config{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, peer := net.Pipe()
+	t.Cleanup(func() { raw.Close(); peer.Close() })
+	s := &session{c: c, raw: raw, caps: []string{"owner.read"}, dead: make(chan struct{})}
+	c.mu.Lock()
+	c.running = true
+	c.install(s)
+	c.mu.Unlock()
+	return c, s
+}
+
+func TestClientCloseBeforeSupervisor(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		// Dial has installed its first session. Force cancellation before
+		// run starts, without relying on Close to fail the session for it.
+		c, s := clientWithSession(t)
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		s.wg.Add(1) // hold one session worker until we check the join
+		c.runDone = make(chan struct{})
+		go func() {
+			defer close(c.runDone)
+			c.run(ctx, s)
+		}()
+		synctest.Wait()
+		select {
+		case <-c.runDone:
+			t.Error("supervisor returned before the session worker finished")
+		default:
+		}
+		s.wg.Done()
+		<-c.runDone
+		if err := s.cause(); err != ErrClosed {
+			t.Errorf("session ended with %v, want ErrClosed", err)
+		}
+		if c.sess != nil {
+			t.Error("supervisor left the first session installed")
+		}
+		c.Close()
+		if _, ok := c.Connected(); ok {
+			t.Error("connected after Close")
+		}
+	})
+}
+
+func TestClientCloseBeforeRunRetiresSession(t *testing.T) {
+	// Run has no runDone for Close to wait on. Hold the supervisor back
+	// so it cannot clear the session before we observe Close's result.
+	c, s := clientWithSession(t)
+	c.Close()
+	c.Close()
+	if since, ok := c.Connected(); ok || !since.IsZero() || c.sess != nil {
+		t.Error("session still installed after Close")
+	}
+	if err := s.cause(); err != ErrClosed {
+		t.Errorf("session ended with %v, want ErrClosed", err)
+	}
+	if caps := c.Caps(); len(caps) != 1 || caps[0] != "owner.read" {
+		t.Errorf("caps after Close: %v", caps)
+	}
+	if err := c.Call(context.Background(), "owner.list", nil, nil); err != ErrClosed {
+		t.Errorf("call after Close: %v", err)
+	}
+}
+
+func TestClientRunAlreadyCancelled(t *testing.T) {
+	c, err := NewClient("gate.invalid:1", ClientConfig{
+		TLS: &tls.Config{},
+		Dial: func(context.Context, string) (net.Conn, error) {
+			t.Error("dialled with an already cancelled context")
+			return nil, context.Canceled
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := c.Run(ctx); err != context.Canceled {
+		t.Fatalf("Run: %v", err)
 	}
 }
 

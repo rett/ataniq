@@ -184,20 +184,21 @@ func (h *holder) waitNoWriter() {
 	})
 }
 
-// waitDetach waits for the event log to record a clean detach.
-func (h *holder) waitDetach() {
+// waitDetaches waits for a new clean detach even after earlier clients left.
+func (h *holder) waitDetaches(want int) {
 	h.t.Helper()
 	poll(h.t, "the detach in the event log", func() (string, bool) {
 		evs, err := eventlog.Read(h.logDir)
 		if err != nil && !errors.Is(err, eventlog.ErrCorrupt) {
 			h.t.Fatal(err)
 		}
+		n := 0
 		for _, ev := range evs {
 			if ev.Event == eventlog.EventDetach && ev.Reason == "detach" {
-				return "", true
+				n++
 			}
 		}
-		return fmt.Sprintf("%d events, none a detach", len(evs)), false
+		return fmt.Sprintf("%d clean detaches, want %d", n, want), n == want
 	})
 }
 
@@ -261,6 +262,11 @@ type driver struct {
 // folder and a new ticket file are added.
 func (h *holder) attachConsole(extra ...string) *driver {
 	h.t.Helper()
+	return h.attachConsoleAt(winCols, winRows, extra...)
+}
+
+func (h *holder) attachConsoleAt(cols, rows int, extra ...string) *driver {
+	h.t.Helper()
 	ticketFile := filepath.Join(h.t.TempDir(), "ticket")
 	args := append([]string{"--attach", h.dir, "--ticket-file", ticketFile}, extra...)
 	var errout strings.Builder
@@ -273,7 +279,7 @@ func (h *holder) attachConsole(extra ...string) *driver {
 		close(d.done)
 		d.m.Close()
 	})
-	d.send(tea.WindowSizeMsg{Width: winCols, Height: winRows})
+	d.send(tea.WindowSizeMsg{Width: cols, Height: rows})
 	return d
 }
 
@@ -443,7 +449,7 @@ func TestAttachWriterShowsTheScreenAndSendsKeysAndPaste(t *testing.T) {
 	d.waitView("CONSOLE FOCUS")
 	d.typ("q")
 	d.waitQuit()
-	h.waitDetach()
+	h.waitDetaches(1)
 	h.waitNoWriter()
 }
 
@@ -540,7 +546,7 @@ func TestAttachASecondAttachWithAFreshTicketAfterClosing(t *testing.T) {
 	first.send(ctrlBackslash)
 	first.typ("q")
 	first.waitQuit()
-	h.waitDetach()
+	h.waitDetaches(1)
 	h.waitNoWriter()
 
 	// The holder kept the session: a console that attaches later shows what the

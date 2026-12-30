@@ -46,7 +46,9 @@ func init() {
 		check("lead holder", specs[0], leadGolden)
 		coordHolder := crec.Unit.Name
 		check("coordinator holder", specs[1], holderGolden(rg.tree, coordHolder, lead.holder, 1, 'c'))
-		check("workload", specs[2], workloadGolden(rg.tree, lead.holder, lead.workload, 1, 'a'))
+		workGolden := workloadGolden(rg.tree, lead.holder, lead.workload, 1, 'a')
+		workGolden.Network = networkGolden()
+		check("workload", specs[2], workGolden)
 		for i, s := range specs {
 			if s.Bound == nil || len(s.Hardening) != 0 {
 				t.Errorf("spec %d: bound %v hardening %v", i, s.Bound, s.Hardening)

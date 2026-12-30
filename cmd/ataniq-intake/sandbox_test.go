@@ -262,3 +262,60 @@ func TestFetchOfAMissingCloneIsRefused(t *testing.T) {
 		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
 	}
 }
+
+// TestFetchRemoteTemplateNeedsTheFlag: a template whose serve section names
+// no {tree} serves a remote source. A fetch without --remote refuses it, even
+// when the state root holds leads/lead/tree as a real repository, before any
+// script of the template runs; the mirror is unchanged. The control: the
+// same state root with a template that names the tree fetches as before.
+func TestFetchRemoteTemplateNeedsTheFlag(t *testing.T) {
+	w := newWorld(t)
+	w.withRealLoader()
+	w.initMirror()
+	base := w.lead(testRole)
+	s := writeScripts(t, w)
+	measureMarker := filepath.Join(w.other, "measure-ran")
+	marking := filepath.Join(w.other, "marking-measure.sh")
+	if err := os.WriteFile(marking, []byte("#!/bin/sh\n: > '"+measureMarker+"'\necho '1000 /work'\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	remote := filepath.Join(w.other, "remote.json")
+	doc, err := json.Marshal(map[string]any{
+		"version": 1,
+		"serve": map[string]any{
+			"upload_pack": []string{s.upload, "--project", "{project}", "--role", "{role}"},
+			"repository":  "/work/{project}",
+			"measure":     []string{marking, "{project}"},
+			"measure_env": []string{"PATH=/usr/bin:/bin"},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(remote, doc, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := w.refs()
+	code, out, errb := w.sub("fetch", "--role", testRole, "--sandbox", remote)
+	if code != exitRefused || out != "" || !strings.Contains(errb, "refused: template") || !strings.Contains(errb, "names the lead's clone nowhere") {
+		t.Fatalf("exit %d\n%s\n%s", code, out, errb)
+	}
+	noControl(t, "refusal", errb)
+	for _, m := range []string{s.marker, measureMarker} {
+		if _, err := os.Stat(m); err == nil {
+			t.Fatalf("a script of the template ran: %s", m)
+		}
+	}
+	if w.refs() != before {
+		t.Fatal("refs changed")
+	}
+
+	// The control: a template that names the tree.
+	out = w.mustOK(w.sub("fetch", "--role", testRole, "--sandbox", writeTemplate(t, w, s, true, false)))
+	if !strings.Contains(out, "created refs/leads/lead/heads/main "+base) {
+		t.Fatalf("output:\n%s", out)
+	}
+	if _, err := os.Stat(s.marker); err != nil {
+		t.Fatalf("the control's upload-pack program did not run: %v", err)
+	}
+}

@@ -1,0 +1,24 @@
+
+ ▐▛███▛█   Claude Code v2.1.351
+▝▜██████▀  Sonnet 5.5 with medium effort · API Usage Billing
+ ▝▝   ▝▝   /work/sample
+
+
+
+
+
+
+
+
+
+
+
+
+
+    + notes.txt
+    + docs/notes-two.txt
+────────────────────────────────────────────────────────────────────────────────
+❯ [ataniq-msg id=sample-1 from=ataniq kind=desk]
+  Please look at @no
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle)

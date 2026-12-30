@@ -1,0 +1,4 @@
+finding: DeskConfDevSocket: desk.conf names a recordings folder that is /var/lib/ataniq-devlaunch-recordings or lies below it, which is a dev launch folder: remove what the dev launch left
+findings: 1; stops: 0
+result: findings remain: fix them by hand, then run --check again (judged: account, files, sshd, keys, session, kernel)
+exit: 1

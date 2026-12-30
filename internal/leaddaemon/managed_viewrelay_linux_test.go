@@ -13,10 +13,12 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"ataniq/internal/clientapi"
 	"ataniq/internal/deskcontrol"
+	"ataniq/internal/leadholder/serve"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/viewwire"
 )
@@ -37,8 +39,13 @@ func TestN4ViewRelay(t *testing.T) {
 	t.Run("RelayInOrder", testViewRelayInOrder)
 	t.Run("HolderBusyRetried", testViewHolderBusyRetried)
 	t.Run("NoLaunchNoDial", testViewNoLaunchNoDial)
+	t.Run("NoTicketNoDial", testViewNoTicketNoDial)
 	t.Run("HolderProtocolEnds", testViewHolderProtocolEnds)
 	t.Run("SlowDeskEnds", testViewSlowDeskEnds)
+	t.Run("SlowStartKeepsTheView", testViewSlowStartKeepsTheView)
+	t.Run("LockDuringSlowStart", testViewLockDuringSlowStart)
+	t.Run("EndLineNotRead", testViewEndLineNotRead)
+	t.Run("DaemonSetsTheViewLimit", testViewDaemonSetsTheLimit)
 	t.Run("RelayCap", testViewRelayCap)
 	t.Run("StreamClosedAfterEnd", testViewStreamClosedAfterEnd)
 	t.Run("OpenLineAgrees", testViewOpenLineAgrees)
@@ -92,7 +99,7 @@ func (r *vrRows) set(p clientapi.Principal, target string) {
 	if r.m[p] == nil {
 		r.m[p] = map[deskcontrol.Target]deskcontrol.LaunchID{}
 	}
-	r.m[p][deskcontrol.Target(target)] = deskcontrol.LaunchID("launch/7/" + vrIntent)
+	r.m[p][deskcontrol.Target(target)] = deskLaunchOf(7, vrIntent)
 }
 
 func (r *vrRows) drop(p clientapi.Principal, target string) {
@@ -344,6 +351,7 @@ type vrClose struct {
 type vrOpts struct {
 	relay func(*ViewRelayConfig)
 	write time.Duration
+	view  time.Duration // the limit of a view's frames; zero is write
 	// handler is the managed handler of the server; nil offers nothing.
 	handler func(*vrRig) clientapi.ManagedHandler
 }
@@ -389,7 +397,8 @@ func newVRRig(t *testing.T, o vrOpts) *vrRig {
 	r.srv = clientapi.NewManagedServer(h, clientapi.ManagedOptions{
 		ResolvePrincipal: func(_ context.Context, c net.Conn) (clientapi.Principal, error) { return c.(vrConn).p, nil },
 		Gate:             desk, OnClose: r.onClose, LivenessInterval: time.Hour, WriteTimeout: o.write,
-		ServeView: r.serveView,
+		ViewWriteTimeout: o.view,
+		ServeView:        r.serveView,
 	})
 	return r
 }
@@ -533,7 +542,8 @@ func (r *vrRig) control(p clientapi.Principal) (clientapi.ConnID, *vrPeer) {
 // token issues a view token for target on the control connection conn.
 func (r *vrRig) token(p clientapi.Principal, conn clientapi.ConnID, target string) string {
 	r.t.Helper()
-	tok, err := r.desk.IssueView(p, conn, deskcontrol.Target(target))
+	launch, _ := r.rows.Launch(p, deskcontrol.Target(target))
+	tok, err := r.desk.IssueView(p, conn, deskcontrol.TargetRef{Target: deskcontrol.Target(target), Launch: launch})
 	if err != nil {
 		r.t.Fatal(err)
 	}
@@ -1006,6 +1016,19 @@ func testViewNoLaunchNoDial(t *testing.T) {
 	}
 }
 
+// A daemon that cannot draw a ticket never reaches the holder. It does not close
+// the view on its own account, so the end is not "closing".
+func testViewNoTicketNoDial(t *testing.T) {
+	r := newVRRig(t, vrOpts{relay: func(c *ViewRelayConfig) { c.Rand = iotest.ErrReader(errors.New("no randomness")) }})
+	target, h := r.holder(vrOwner, "alpha")
+	conn, _ := r.control(vrOwner)
+	r.mustView(vrOwner, r.token(vrOwner, conn, target)).ended(t, viewwire.EndHolderUnreachable)
+	if tickets, dials := h.counts(); len(tickets) != 0 || dials != 0 {
+		t.Fatalf("%d tickets, %d dials", len(tickets), dials)
+	}
+	r.waitReturned()
+}
+
 func testViewHolderProtocolEnds(t *testing.T) {
 	over := wire.MaxHolderPayload + 1
 	for _, c := range []struct {
@@ -1048,6 +1071,124 @@ func testViewSlowDeskEnds(t *testing.T) {
 		t.Fatalf("the holder got %q after the Hello, want one Detach and then the end", types)
 	}
 	r.waitReturned()
+}
+
+// vrSlow has a general write limit that a test can wait out, and a limit for the
+// frames of a view that it cannot.
+var vrSlow = vrOpts{write: 200 * time.Millisecond, view: time.Hour}
+
+// A desk that reads nothing for several general limits, as while its renderer
+// starts, then gets every frame of the holder and its end line.
+func testViewSlowStartKeepsTheView(t *testing.T) {
+	r := newVRRig(t, vrSlow)
+	target, h := r.holder(vrOwner, "alpha")
+	conn, _ := r.control(vrOwner)
+	v, err := r.openView(vrOwner, r.token(vrOwner, conn, target), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hc := h.accept(t)
+	_, welcome := hc.attach(t)
+	time.Sleep(3 * vrSlow.write)
+	_ = v.pe.c.SetReadDeadline(time.Now().Add(vrPatience))
+	if f, err := v.rd.Next(); err != nil || f.Type != wire.TypeWelcome || !bytes.Equal(f.Payload, welcome) {
+		t.Fatalf("the first frame is %q, %v", wire.TypeName(f.Type), err)
+	}
+	out := vrPayload(wire.TypeOutput, 'o', 100)
+	hc.send(t, wire.TypeOutput, out)
+	if f, err := v.rd.Next(); err != nil || f.Type != wire.TypeOutput || !bytes.Equal(f.Payload, out) {
+		t.Fatalf("the second frame is %q, %v", wire.TypeName(f.Type), err)
+	}
+	hc.c.Close()
+	var end *viewwire.EndError
+	if _, err := v.rd.Next(); !errors.As(err, &end) || end.Reason != viewwire.EndHolderEnded {
+		t.Fatalf("after the holder's end the desk read %v", err)
+	}
+	r.waitReturned()
+}
+
+// A lock does not wait for a line that the desk does not read.
+func testViewLockDuringSlowStart(t *testing.T) {
+	r := newVRRig(t, vrSlow)
+	target, h := r.holder(vrOwner, "alpha")
+	conn, ctl := r.control(vrOwner)
+	v, err := r.openView(vrOwner, r.token(vrOwner, conn, target), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hc := h.accept(t)
+	hc.attach(t)
+	// One byte of the Welcome's line: the rest of it waits for the desk.
+	_ = v.pe.c.SetReadDeadline(time.Now().Add(vrPatience))
+	if _, err := io.ReadFull(v.pe.c, make([]byte, 1)); err != nil {
+		t.Fatal(err)
+	}
+	locked := make(chan error, 1)
+	go func() { locked <- r.desk.LockFromSeat(vrOwner) }()
+	select {
+	case err := <-locked:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(vrPatience):
+		t.Fatal("the lock waits for the desk")
+	}
+	if types := hc.rest(t); !bytes.Equal(types, []byte{wire.TypeDetach}) {
+		t.Fatalf("the holder got %q after the Hello, want one Detach", types)
+	}
+	r.waitReturned()
+	select {
+	case <-ctl.ended:
+	case <-time.After(vrPatience):
+		t.Fatal("the locked control stream stayed open")
+	}
+}
+
+// The end line has the general limit, so that a desk that does not read it gives
+// the relay's place back as soon as before.
+func testViewEndLineNotRead(t *testing.T) {
+	o := vrSlow
+	o.relay = func(c *ViewRelayConfig) { c.MaxRelays = 1 }
+	r := newVRRig(t, o)
+	target, h := r.holder(vrOwner, "alpha")
+	conn, _ := r.control(vrOwner)
+	v, err := r.openView(vrOwner, r.token(vrOwner, conn, target), false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	hc := h.accept(t)
+	hc.attach(t)
+	_ = v.pe.c.SetReadDeadline(time.Now().Add(vrPatience))
+	if f, err := v.rd.Next(); err != nil || f.Type != wire.TypeWelcome {
+		t.Fatalf("the first frame is %q, %v", wire.TypeName(f.Type), err)
+	}
+	hc.c.Close()
+	ended := time.Now()
+	r.waitReturned()
+	if took := time.Since(ended); took > vrPatience/2 {
+		t.Fatalf("the relay waited %v for a desk that does not read the end line", took)
+	}
+	r.relaying(vrOwner, conn, target, h) // the one place is free again
+}
+
+// The daemon's limit is longer than a desk's renderer may take to start (15
+// seconds, cmd/ataniq-desk) and shorter than the holder waits for a viewer. The
+// general limit stays at its default.
+func testViewDaemonSetsTheLimit(t *testing.T) {
+	x := newMRRun(t, newMRRig(t))
+	var got []clientapi.ManagedOptions
+	take := x.cfg.TakeDesk
+	x.cfg.TakeDesk = func(h clientapi.ManagedHandler, mo clientapi.ManagedOptions, o clientapi.DeskOptions) (DeskServer, error) {
+		got = append(got, mo)
+		return take(h, mo, o)
+	}
+	x.start()
+	if len(got) != 1 || got[0].ViewWriteTimeout != 20*time.Second || got[0].WriteTimeout != 0 {
+		t.Fatalf("the desk was taken %d times, limits %+v", len(got), got)
+	}
+	if v := got[0].ViewWriteTimeout; v <= 15*time.Second || v >= serve.DefaultStall {
+		t.Fatalf("a view's limit of %v, the holder's is %v", v, serve.DefaultStall)
+	}
 }
 
 func testViewRelayCap(t *testing.T) {

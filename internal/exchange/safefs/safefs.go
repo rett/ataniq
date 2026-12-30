@@ -22,18 +22,23 @@ var ErrLimit = errors.New("safefs: limit passed")
 // ErrCrossDevice is returned when a tree walk meets another filesystem.
 var ErrCrossDevice = errors.New("safefs: crosses to another filesystem")
 
+// ErrNotPlain is returned by [Root.PlainTreeSize] for an entry that is neither
+// a regular file nor a real folder: a symlink, a FIFO, a socket or a device.
+var ErrNotPlain = errors.New("safefs: neither a regular file nor a real folder")
+
 // ErrEscape is returned for a name that is not strictly below the folder:
 // an absolute name, an empty name, a name with a ".." element, or a name
 // that goes through a symlink.
 var ErrEscape = errors.New("safefs: name is not beneath the folder")
 
-// MaxDepth is the deepest nesting of folders that [Root.TreeSize] walks. The
-// walk keeps one descriptor open for each folder level, so this bound is also
-// the most descriptors a walk holds. A deeper tree is [ErrLimit].
+// MaxDepth is the deepest nesting of folders that [Root.TreeSize] and
+// [Root.PlainTreeSize] walk. The walk keeps one descriptor open for each
+// folder level, so this bound is also the most descriptors a walk holds. A
+// deeper tree is [ErrLimit].
 const MaxDepth = 256
 
-// SizeLimits bounds a [Root.TreeSize] walk. Both fields are required and
-// must be greater than zero.
+// SizeLimits bounds a [Root.TreeSize] or [Root.PlainTreeSize] walk. Both
+// fields are required and must be greater than zero.
 type SizeLimits struct {
 	// MaxBytes is the most allocated bytes the walk may count.
 	MaxBytes int64
@@ -42,7 +47,7 @@ type SizeLimits struct {
 	MaxEntries int64
 }
 
-// Size is what a [Root.TreeSize] walk counted.
+// Size is what a [Root.TreeSize] or [Root.PlainTreeSize] walk counted.
 type Size struct {
 	// Bytes is the allocated size: st_blocks * 512 of every regular file
 	// and folder.

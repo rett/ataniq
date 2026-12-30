@@ -62,7 +62,11 @@ in a release build.
   the control socket answers an `inject` request with `disabled`. The holder
   does not call the library of [the lead injection guide](lead-injection.md).
   In canary mode with `--inject` and a deliverer, the holder delivers one
-  message at a time through that library's fence and answers with a result;
+  message at a time through that library's fence and answers with a result.
+  The managed holder of a dev launch build does too, but only for a start
+  whose runtime, version, permission mode, settings file and environment the
+  send table takes (see [In a dev launch build](#in-a-dev-launch-build)). The
+  table has one row, a candidate;
 - idle classification: the holder always reports `unknown`, and does not use
   that library's classifier. This holds in canary mode too: the fence reads the
   screen itself, inside a delivery, and the reported fact stays `unknown`;
@@ -176,9 +180,9 @@ ataniq-scratch-NAME`); with `--direct` the holder's line is on your terminal.
 Once those checks have passed, the holder takes these signals:
 
 - SIGTERM, SIGINT, SIGQUIT, SIGUSR1 and SIGUSR2 stop it. It stops the agent as
-  `stop` does (SIGTERM, then SIGKILL after the grace), writes the final record
-  and exits 0. SIGQUIT and the two user signals do not end it at once. SIGKILL
-  cannot be handled and leaves no final record.
+  `stop` does (SIGTERM, then SIGKILL after the grace) and follows the usual
+  [shutdown and exit rules](#evidence). SIGQUIT and the two user signals do
+  not end it at once. SIGKILL cannot be handled and leaves no final record.
 - SIGHUP and SIGPIPE are ignored, so that the holder outlives the terminal of
   whoever started it.
 
@@ -452,12 +456,81 @@ its event log, the holder checks again that `state/` is still empty
 removed when it is a socket. A failure there is `managed-setup`, and a start
 the sequence refused ends as `start-refused` with its reason, served until its
 refused phase was served, 30 seconds passed, a stop signal came, or the service
-or the terminal ended. A released start ends with exit 0 when its terminal
-ends or a stop signal comes (a service that ended with the terminal is the
-terminal's end), and with `serve-ended`, exit 2, when its attach and control
-service ended by itself; either way the holder then closes the service, then
-the starter's connection, then the link, then the session. Not in this version:
-the release descriptor and the go.
+or the terminal ended. After release, a terminal end or a stop signal leads
+to exit 0 if the [final evidence checks](#evidence) pass. A service that ends
+with the terminal counts as a terminal end. If the attach and control service
+ends by itself, the holder reports `serve-ended` and exits 2. In either case
+the holder closes the service, then the starter's connection, then the link,
+then the session. This version lacks the release descriptor and the go.
+The host's recordings folder of the layout is a holder path that the start
+hides from the workload, named by the holder and by the starter's command
+line, and a folder that is a symbolic link or lies below one, whether it
+exists or not, or that cannot be looked up for any reason but its absence, is
+refused as `start-refused` with the reason `not-qualified` before the workload
+runs.
+
+When the terminal has ended, the holder first waits up to 750 ms, in all, for
+the session to write its final record and then for the service to return by
+itself. Once the record is written, the service sends each viewer the Exit
+frame, as the last one, and closes its connection. A viewer that does not take
+its last frames within 500 ms is cut off, so it cannot use up the whole wait.
+A viewer that the holder removed earlier, because it read too slowly, has 2
+seconds to take the notice that says why. It gets the reason if it reads again
+within 2 s. This time does not make the end longer: the holder does not wait for
+a removed viewer and closes its connection.
+An ordinary stop ends the workload before it signals the holder, so it takes
+this path too, also when the signal comes before the final record is written. A
+stop signal during the wait changes nothing. If the wait runs out, the holder
+goes on with the closes, and a viewer that has no Exit frame yet gets none.
+Before it closes the starter's connection, the holder waits up to 100 ms for the
+starter to report how the lead ended. The report is the line `start-end` in the
+event log. After it has closed the session, the holder waits up to 100 ms again,
+so that a report it has read is in the log.
+Two limits end the holder with SIGKILL after a stop signal: the unit's
+`TimeoutStopSec` when systemd stops it, and the daemon's own wait after its
+SIGTERM (`leadlifecycle.TermWait`). Both are 2 seconds, so more than a second is
+left for the closes. When a stop signal comes before the holder has read the end
+of the terminal, it closes the service at once and the viewers get no Exit
+frame. The holder then waits up to 1 second for the terminal's stream to end,
+and writes the final record after that. This leaves about 1 second for the
+record. If the lead needs longer than 1 second to end, the record says that the
+stream did not end. In this case the event log has the line `start-end` only if
+the holder had already read the starter's report. The last screen in the record
+is then the one at the end of that second. As soon as the record is written, the
+holder closes the terminal. So a lead that is still ending loses its terminal
+before the 2 seconds that its starter gives it are over, and the record does not
+show what it writes in that time.
+
+A build can add optional parts to the managed session, each in a
+build-tagged file of its own (`managed_seam_linux.go` is the seam). The
+release and canary builds add none. A part takes four steps for a launch.
+It prepares before the session starts, where it may add terminal hooks. It
+may fill the service's injection seam before the service is made. It starts
+once the start was released. It ends on every path after the session is
+closed. No part can refuse or delay a start, change the exit status or keep
+the holder past its stop budget. The holder waits at most 100 ms for each of
+the first three steps, for all parts together, and at most 250 ms for their
+ends. A step that fails, panics or is late is one event line, the state
+`part-<name>` with the reason `<step>-failed`, `<step>-panicked` or
+`<step>-late`. The lead runs on. A part whose prepare did not succeed takes
+no other step at all. A part whose serve or start did not succeed takes only
+its end after that. A start step that is late goes on running, so the holder
+tells the part when it judged that start not successful. A stop signal that comes during the start
+steps is taken once they have returned or their 100 ms are over. So the
+longest end of a released start, with a live terminal, is 1.45 s of the 2 s.
+A part writes its own lines in one of two ways. A note is an event line of
+the state `part-<name>` with a code word of the part as its reason. A journal
+line goes to the holder's journal, which outlives the launch folder and its
+event log: `ataniq-holder: part-<name>: <code> <key>=<value> ...`, with the
+counts in key order. The code and each key are code words (lower-case
+letters, digits and hyphens) and each value is decimal, so a journal line
+never carries a path or a value that was read. A line whose code or key is
+not a code word, or that would be longer than 1024 bytes after the holder's
+prefix, is written as `bad-line`, without its counts. The line is one send on
+standard error that does not wait. It is dropped when standard error is not a
+socket, as the journal's stream is, or has no room, so it never delays the
+holder. A line that short is sent whole or not at all, so the journal never
+gets a cut line.
 
 A drain on the authenticated control connection fences the named views and
 waits for their senders to finish. The holder reports command completion
@@ -488,10 +561,297 @@ it was written. A refusal names the check and never a value. The daemon's
 proof alone opens `start.sock` only while the waiver lists `pk4-client`; the
 agreement opens it in every build. The release build has none of this.
 
+A holder of this build can outlive its daemon: a lead can
+[run on over a planned restart](lead-daemon.md#leads-that-run-on-over-a-planned-restart),
+and its holder then serves a daemon of a newer build. The holder is not told and
+changes nothing. It takes the next daemon for its own because that one proves
+that it knows the launch's secret. The holder refuses a request with a member
+that it does not know, so a newer daemon sends a new optional member only to a
+holder whose status says that it takes it. The rules are in the section on
+versions of `internal/leadholder/wire/doc.go`.
+
+The dev launch build adds four optional parts to the managed session, in a
+fixed order: first the capture (`managed_capture_linux.go`), then the inject
+part (`managed_inject_linux.go`), which needs the capture's tracker, then the
+interrupt part (`managed_interrupt_linux.go`), and last the record part
+(`managed_record_linux.go`). The last two need none of the others. The
+capture always attaches the OSC 7501
+status-report hook and its tracker to the session. So the holder answers the
+client's query and knows from its reports whether the client is idle, working
+or showing a dialog, and the session's counters count the queries and reports.
+It records only when root's capture switch for the project is on. The switch
+is a regular file named by the project key in the folder `capture` of the
+layout's recording switch folder. It must be owned by root, not a link and not
+writable by group or others, in folders that follow the same rule. Its content
+is not read. Once the start is released, the holder opens the recordings folder
+and the project's folder below it without following a link. The recordings
+folder must be root's and the project's folder the holder's own, and neither
+may be writable by group or others. If the `capture` folder is absent, the
+holder makes it below the project's folder, mode 0700. In every case that
+folder must be a folder of the holder's own account, not writable by group or
+others. The holder then runs the screen recorder of canary mode into a new
+folder named by the launch intent:
+`<recordings folder>/<project key>/capture/<launch intent>/`. The holder
+keeps the `capture` folder it checked open, and the recorder makes the
+launch's folder in that open folder. So a folder put at the same path after
+the check is never written in. The recorder refuses a folder that exists. A
+wrong folder means no capture, with one line. A start that ran past its wait
+records only if it began to open the recorder before the part's end, which
+then waits for that open and the recorder until its deadline. The start looks
+again right before the recorder makes the launch's folder, so one that had not
+begun by the end records nothing. The tracker's counts are
+copied into the session's counters every second. The session takes its
+counters for the final record and the exit event without a last copy, so the
+counts of up to the last second can be missing there.
+Each event line of the capture has the state `part-capture` and a code word as
+its reason:
+`capture-off`, `capture-on`, `capture-folder` (a wrong folder),
+`capture-recorder` (the launch's folder could not be made), `capture-stopped`
+(the recorder stopped early), `capture-screens-full` (the recorder wrote the
+most screens a recording keeps, and the titles and payloads go on) or
+`capture-late` (it had not finished at the end's deadline). The capture holds
+everything the lead's screen showed, the text of every desk message the lead
+was sent while it ran included, so it is
+meant only for making test fixtures from a disposable project. No captured byte
+and no path below the recordings folder goes into a log line.
+
+The record part records the lead's raw screen stream into segment files
+(`internal/leadholder/recorder`, in the format of `internal/leadrecord`) in
+the project's folder of the recordings folder, `<recordings folder>/<project
+key>/`. It records only while root's switch for the project, the file named
+by the project key in the layout's recording switch folder, grants a length,
+counted from the first segment of the project's recording period. So
+recording is off unless root switches it on. The raw recording holds the text
+of every desk message the lead was sent while it recorded, until its files are
+deleted. The recorder's rules for the
+switch, the folders, the size and space limits and the period are in that
+package's documentation. The part starts the recorder once the start is
+released, as one more client of the holder's own hub (`serve.Server.Record`):
+it takes no ticket and no viewer slot, so the owner can view the lead at the
+same time. Everything the recorder is given comes from what the start
+verified: the two folders of the layout, the record's project key, role,
+epoch and launch intent, the holder's own uid, root's uid and the desk
+group's gid, which the part looks up before the session starts. The lookup
+reads the group database. If it is late, the part is dropped with the event
+line `prepare-late` only, and no journal line of the part follows. A refused
+start records nothing, makes no file and writes no line of the part.
+
+The part writes the recorder's state to the holder's journal, not to the
+event log, because an ordinary close removes the launch folder: state lines
+and one last line after the end, as `ataniq-holder: part-record: ended
+attaches=1 bytes=1784 bytes-per-hour=1784 ... final=1 ...`. A state line is
+written for the newest state code when it differs from the last one written.
+A code that is replaced before the part's writer runs is not written. The
+last line alone carries `final=1`, and no state line follows it. A part
+without a recorder writes no last line: `desk-group` or `config` is then its
+only line, and when the holder judged the start late before the recorder was
+started, the recorder never starts and `not-started` is the only line. When
+the writer of the state lines has not returned by the end's deadline, the
+last line is left out, so that no state line can follow it. The code is the
+recorder's state (`snapshot-wait`, `recording`, `no-snapshot`, `switch-off`,
+`period-over`, `folder`, `start-file`, `low-space`, `disk-full`, `disk-hung`,
+`disk-failed`, `not-attached` or `ended`) or one of the part's own:
+`desk-group` (the desk group cannot be looked up),
+`config` (the recorder refused its configuration) and `not-started` (the
+start was judged late, or the end came, before the recorder was started),
+each without a recorder and without counts, and `no-state` for a recorder
+that has no state yet. The counts are `attaches`, `segments`, `records`,
+`bytes`, `bytes-per-hour` (the bytes written in the last 60 minutes),
+`early` (frames dropped before a
+connection's first snapshot), `refused`, `failures` and `removed`. No line
+holds a path, a recorded byte or a text of the screen. The recorder is
+`snapshot-wait` from its attach until the connection's first snapshot record
+is written, and `recording` from then on. The hub gives the recorder a
+snapshot only at a quiet point of the lead's output, so a connection that has
+written no snapshot record 30 seconds after its attach is ended with `no-snapshot`,
+which is no failure, and the recorder tries again a minute later, unless the
+session ended first. When the recorder fell behind and the hub dropped output,
+the recorder stays `recording` and waits for the hub's fresh snapshot under the
+same 30 seconds; at the bound the connection is ended with `no-snapshot`, the
+segment written so far stays, and the recorder tries again a minute later. A
+session
+that ends before the hub's first snapshot leaves no segment and is no
+failure: its lines are `snapshot-wait` and `ended`. Nothing the recorder meets refuses or
+delays a start or changes the exit status. At the end the part stops the
+recorder within 200 ms, inside the parts' 250 ms, and a hung disk costs the
+segment's tail, never the stop. A recorder that has not stopped in time adds
+`stop-late=1` to the last line. After such a late stop the last line's code
+is the recorder's state at the end, which may never have been written as a
+state line. A panic in the writing of the state lines is recovered and ends
+them; the last line is still attempted once, under its own recover. The
+recorder's own goroutines recover no panic, so a panic there would end the
+holder. That is a known rest.
+
+Exactly one recorder may use a project's folder at a time: the recorder
+requires it, and so does the desk's rule that a newer header of another
+launch means "not recorded". The holder runs one recorder for its launch,
+but nothing stops two launches of one project from recording into the same
+folder at once, and no lock is taken. The capture writes only below
+`capture/` in the project's folder, where the recorder never writes, so the
+two may run for one project.
+
+The inject part gives the holder's `inject` handler a deliverer, so that the
+daemon's send reaches the lead, only when the send table
+(`internal/inject/sendtable`) takes the start's runtime, version, permission
+mode, managed settings SHA-256 and environment SHA-256. Each comes from what
+the start itself verified, never from a field a lead could write: the runtime
+and the version of root's inputs, the settings digest the start checked
+against the file it hashed, the permission mode of the start card, and the
+environment of root's inputs file. The environment is every entry of
+`agent.env`, name and value, and the terminal's `TERM`, `COLORTERM` and `LANG`,
+an empty one included. `TZ` is left out, because it differs by machine and only
+moves the text of a clock, and so are the variables that the profile itself
+sets. The agent gets these and the profile's own variables, nothing else. The
+pinned profile digest covers the names and values of `agent.env` and only the
+names of the terminal's variables; the approved SHA-256 of the inputs file
+covers their values. The mode counts only when
+the agent's arguments are exactly the agent kit's form: after the agent's
+path, `--model=`, `--effort=` and `--permission-mode=` with a value that is
+not empty and the flags `--strict-mcp-config` and `--continue`, in any order
+and each at most once, then a prompt last that is not empty and does not
+start with `-`, with `--permission-mode=` there exactly once and naming the
+card's mode. A launch without a card or a mode, with arguments not in that
+form or naming another mode, or whose capture part was not taken (so the
+session has no status-report hook and the part no tracker) is not sendable.
+Then the handler answers `disabled` as before. Once the start is released,
+the holder writes one journal line for the part: `sendable`, or
+`not-sendable-` and the first check that refused it, in this order: `card`,
+`argv`, `tracker`, `hooks`, `table`. The word `sendable` says that every
+check of the launch passed, not that sending is on: a start that the holder
+judged late writes it too, and only the holder's event log, with the line
+`start-late` of the state `part-inject`, shows that sending did not stay on
+(it never turned on, or it stopped at that judgement). The line says nothing
+else, and a
+refused start writes none, so it appears for a started lead only. The send
+table has one row, a candidate, which counts only in this build: the Claude
+lead as the dev agent kit starts it. A lead that differs from it in one of the
+five parts takes no messages, a lead started before the kit set the visible
+cursor included (see [the send table](lead-injection.md#the-send-table)).
+
+With a match, the part turns sending on once the start was released. The
+status says `takes_messages` exactly while sending is on, the start has not
+been judged unsuccessful, and the session lives. This includes the time while
+the service is closing or finishing, when it refuses a send as `busy`. At any
+other time the deliverer writes nothing and answers `not-now`, `not-ready`,
+written `nothing`. A start that turns sending on just before the holder's wait
+ends, and returns just after, is judged late. Sending stops once the holder
+has judged the start not successful. A delivery that began before that
+judgement may still be written, through the whole fence. The holder counts
+the mode only in the agent kit's own form, so no word of another option can
+count as the mode. The fence's comparison with the mode on the screen still
+checks the mode the lead runs in. Before the fence the holder checks, in this
+order:
+
+1. The message ID was not used before in this launch. A repeated ID writes
+   nothing and is answered `refused`, `text`, written `nothing`, with the
+   detail `the message id was used before`. Otherwise the ID is recorded as
+   used before anything is written. The holder keeps the newest 1024 IDs of
+   the launch in memory. A restarted holder is a new launch with a new session,
+   and the daemon never sends again by itself.
+2. The first line is exactly the daemon's header of a desk send for that ID,
+   `[ataniq-msg id=<id> from=ataniq kind=desk]`.
+3. The rest of the text passes the injection library's body rule, so no other
+   line carries a header's marker.
+4. The rest of the text has no character that draws nothing, the Unicode
+   properties `Other_Default_Ignorable_Code_Point` and `Variation_Selector`.
+   The desk refuses those too.
+
+Each refusal is `refused`, `text`, written `nothing`, with a fixed detail that
+repeats none of the text, and none writes a byte. Only then does the fence run.
+It first takes the holder's own earlier text out of the composer, when that is
+what the composer holds and the version has a removal key; no version has one yet.
+Then it writes the header line first, in one bracketed paste, checks a second time
+and presses one Enter. The fence compares the
+card's permission mode with the mode the lead's screen shows, in the screen's
+own short names, so a mode that the screen recognizer does not know writes
+nothing.
+
+For the removal the managed holder remembers one text: what its fence pasted last
+in this launch, header included. With it go whether the composer showed it as a
+marker, with how many lines, and whether a removal of it stopped half way. Each
+new paste takes its place, whatever the outcome was. A submitted message is
+remembered too, because the client can put it back into the composer after an
+interrupt. A refusal of the four checks above changes nothing of it. When a removal
+has begun and the composer is then empty, the holder forgets the text. It is held
+in memory only and goes with the holder, so a new launch starts with none. It is
+never logged, and no answer, detail or error holds it. The conditions of a removal
+are in
+[the injection guide](lead-injection.md#removing-the-callers-own-text).
+
+A composer that holds text which is not removed is answered `not-now`,
+`composer`, written `nothing`, and no byte was written. The text is not the
+holder's own, or the version has no removal key. Today every text gets this answer,
+the holder's own too. The answer needs a lead that is idle in all else: one that
+works, or whose screen cannot be read, is still answered `not-ready`, and one with
+a dialog `blocked`.
+
+An answer can carry `keys`, the number of removal keys that were written before it.
+Then `nothing` means that nothing of this message was written. When a check refuses
+after the keys, the answer is `not-ready` or `blocked` with their number, and the
+next send goes on from there. A refusal and the answer `composer` never have keys.
+
+The holder of canary mode does none of this. It remembers no text, removes none,
+and answers `not-ready` for a composer that holds text.
+
+### Interrupt in a dev launch build
+
+The interrupt part (`managed_interrupt_linux.go`) gives the holder's
+`interrupt` handler an interrupter, so that a request of the daemon can stop
+what the lead does now while the lead keeps running. One request writes one key
+once, or nothing, and the holder never tries again by itself.
+
+The key is Escape, the one byte 0x1B. Both recognised clients name it on their
+screens as the key that interrupts a running turn, and a dialog names it as the
+key that cancels, so it approves nothing. Ctrl+C is not used: the holder holds
+it back while the terminal would turn it into a signal, and in a client in raw
+mode it is a key whose repetition can end the client.
+
+A client can put the interrupted message back into its composer. A message is
+then not sent, because the fence pastes only into an empty composer, and the
+holder answers `composer` (see [why nothing can be
+sent](lead-injection.md#why-nothing-can-be-sent-until-a-person-acts)). No key of
+the desk clears a composer. The way out is to stop the lead and start it again.
+On a version with a removal key the next send could take the message out, if it
+was the holder's last paste; no version has one yet. One recorded screen shows
+this, of a turn that was interrupted before any answer. How else an installed
+client build reacts to the key, later in a turn, in a dialog and in what its
+composer then holds, is still to be shown at a sitting.
+
+The holder checks only that the injection library has recorded screens of the
+start's runtime (`internal/inject/versions`), at any version. It does not check
+the version, the permission mode, the settings or the send table, so a lead
+that takes no messages can be interrupted too. It reads no screen and does not
+wait for an idle client, since a busy or unrecognised screen is the reason to
+interrupt. Once the start is released, the part writes one journal line,
+`interruptible` or `no-interrupt-runtime`.
+
+The status says `takes_interrupt` while the part is on: from the released
+start until the start is judged unsuccessful or the session ends. The holder
+looks at this again right before it writes. The status also stops saying it
+when the lead's input is broken, which never mends. The key takes the input lock, as a
+send does, so it never lands inside a paste. The holder waits at most one
+second for the lock, and the write must be done within half a second from then.
+The lock then stays held for 150 ms more. A terminal reply and a paste start
+with the same byte as the key, and the gap keeps the client from reading the
+two as one sequence. The key is not input of the owner's, so it does not hold
+back a later send.
+
+The holder answers `ok` when the key was written. That says nothing about what
+the client did with it. The other answers are:
+
+- `disabled`: this holder writes no interrupt key now. The part is off, or the
+  build has none.
+- `busy`: nothing was written. The holder is closing, a delivery or another
+  interrupt is running, the lock was not free in time, or the lead's input is
+  closed or broken.
+- `interrupt-unproven`: it is not known whether the key was written.
+
 ## Input rules
 
-All bytes to the agent pass through one input lock, from three sources: the
-writer, the holder's own terminal replies, and (later) an injection.
+All bytes to the agent pass through one input lock, from four sources: the
+writer, the holder's own terminal replies, and, in the tagged builds that have
+them, an injection and the interrupt key. The interrupt key is written beside
+the filter that holds back signal keys, not through it.
 
 - One writer and one read-only viewer, nothing else. A writer ticket is issued
   only while there is no writer and no other writer ticket is waiting to be used
@@ -557,7 +917,7 @@ keeps. A cap that is hit is counted, not silent.
 | One PTY read | 64 KiB; a longer burst is several chunks | none |
 | Terminal replies waiting for the input lock | 64 KiB | `reply_dropped_chunks`, `reply_dropped_bytes` |
 | Output the reader holds while a fence has the input lock | 4 MiB; the reader waits for room and drops nothing | `held_output_full` |
-| Connections | one writer and one viewer; at most 4 connections waiting for their Hello; at most 4 tickets waiting for their Hello, and in practice 2, because the holder keeps one ticket for each place; 8 control requests at once | `attach_refused_busy` (the place is taken), `attach_refused_handshake_full`, `control_refused_other` (a control request that is refused, a ticket refused with `busy` and the 8-request cap included, and a request that cannot be read; a wrong epoch and a peer that is not the daemon have counters of their own, and a refused `inject` is logged but not counted, except in a build with the `ataniq_canary` tag whose holder has a deliverer: there the `busy` and `bad-request` refusals of `inject` are counted here) |
+| Connections | one writer and one viewer; at most 4 connections waiting for their Hello; at most 4 tickets waiting for their Hello, and in practice 2, because the holder keeps one ticket for each place; 8 control requests at once | `attach_refused_busy` (the place is taken), `attach_refused_handshake_full`, `control_refused_other` (a control request that is refused, a ticket refused with `busy` and the 8-request cap included, and a request that cannot be read; a wrong epoch and a peer that is not the daemon have counters of their own, and a refused `inject` is logged but not counted, except in a build with the `ataniq_canary` or the `ataniq_devlaunch` tag whose holder has a deliverer (canary mode with `--inject`, and a dev launch managed holder whose start the send table takes): there the `busy` and `bad-request` refusals of `inject` are counted here) |
 | Send buffer | 1 MiB of output for each client, plus one queued snapshot outside it | `resyncs`, `too_slow_disconnects`, `stalled_disconnects` |
 | Frame payload | 64 KiB from a client, 1 MiB from the holder, 64 KiB on the control socket | `bad_frames`; the connection is closed |
 | Snapshot frame | 19 MiB | the snapshot is not taken (`snapshot_errors`) |
@@ -633,29 +993,34 @@ that could take them. Its sequence number starts at 1 in each holder process, so
 a restart shows as the number going back to 1. An event is one write and
 survives a crash of the holder, but is not synced to disk each time.
 
-In a build with the `ataniq_canary` tag, whose holder was given a deliverer
-(canary mode with `--inject`), an accepted `inject` request logs up to three
-`inject` events, each with the message ID, the command ID and the SHA-256 of
-the text in hex, never the text: one with the outcome `started`; one with the
-answer, its outcome and reason and the state `written-` and the amount written;
-and a third, only when the deliverer returned after the holder had already
-answered `uncertain`, whose outcome is `late-` and the outcome the deliverer
-reported (`late-invalid` for a result the wire cannot carry). Before the
-deliverer is called the holder checks that the first line of the text starts
-`[ataniq-msg id=<message id> ` for the same ID, and answers `bad-request`,
-with nothing written, when it does not. See
-[the canary slice guide](canary-slice.md#the-result-and-its-evidence).
+In a build with the `ataniq_canary` or the `ataniq_devlaunch` tag, whose holder
+was given a deliverer (canary mode with `--inject` gives one, and so does a dev
+launch managed holder whose start the send table takes; a build without a tag
+has none), an accepted `inject` request logs up to three `inject` events, each
+with the message ID, the command ID and the SHA-256 of the text in hex, never
+the text: one with the outcome `started`; one with the answer, its outcome and
+reason and the state `written-` and how much of the message was written,
+followed by `_keys-` and their number when removal keys were written before it
+(`written-nothing_keys-3`); and a third, only when the deliverer returned after
+the holder had already answered `uncertain`, whose outcome is `late-` and the
+outcome the deliverer reported, with the same state (`late-invalid`, without a
+state, for a result the wire cannot carry). Only a dev launch managed holder can
+write keys. Before the deliverer is called the holder checks that the first line
+of the text starts `[ataniq-msg id=<message id> ` for the same ID, and answers
+`bad-request`, with nothing written, when it does not. See [the canary slice
+guide](canary-slice.md#the-result-and-its-evidence).
 
-**The final record**, `final.json`, is written once, when the agent's direct child
-has exited and the waits are over. It is written through a temporary file and a
-rename. It holds:
+**The final record**, `final.json`, is written once at the end of the session,
+after the waits are over. The holder syncs a temporary file, renames it to
+`final.json` and syncs the state directory.
 
-- the three lifetime facts and the exit status;
-- the status of the exit: how (`exit`, `signal` or `unknown`), the code or 128
-  plus the signal number, the signal's name, and whether it dumped core;
-- the last screen as text, cut at a row boundary at 256 KiB, with its size and
-  the output position it stands for;
-- the counters, as of the end.
+- The record gives the three lifetime facts.
+- When available, the direct child's status includes how it exited
+  (`exit`, `signal` or `unknown`), the code or 128 plus the signal number,
+  the signal's name and whether it dumped core.
+- The last screen is saved as text, cut at a row boundary at 256 KiB, with
+  its size and the output position it stands for.
+- The counters reflect the end of the session.
 
 The last screen is output: it can hold anything the agent showed, including a
 secret. The file is mode 0600 and is not the event log.
@@ -668,11 +1033,28 @@ secret. The file is mode 0600 and is not the event log.
 - the TUI exited: the direct child of the holder;
 - the agent's process tree is gone. `unknown` when the 5-second wait ran out.
 
+The managed holder adopts a terminal. It has no direct child, so it records
+`unknown` for both `tui_exited` and `tree_gone`, omits the child status
+and sets `tree_method` to `none`. When it is stopped while the terminal is
+open, it waits up to 1 second for the stream to end, not 2.
 
-The holder exits 0 when the session ended and the final record was written, 1 on
-a holder failure, 2 on usage or a start-up refusal and 3 when the role is already
-held. In canary mode it exits 4 when the start sequence of the sandbox refused
-or failed.
+**Shutdown and exit status.** A visible `final.json` can still have uncertain
+durability if the holder failed to open, sync or close the directory after
+the rename. The file stays in place. After the session ends, `Session.Final`
+returns the record along with any errors writing it or syncing the event log
+after the exit event.
+
+The managed holder checks `Session.Final` after closing the session, even
+on a setup or start refusal after the session began. Scratch and canary
+holders check it when the attach and control service returns and also check
+a separate final sync of the event log. If any of these checks fail, the
+holder prints `cannot confirm that the final record and event log are durable`
+on standard error. It changes a successful exit from 0 to 1 and keeps any
+earlier failure status, including 2 for managed `serve-ended`.
+
+The holder exits 0 on clean shutdown, 1 on holder failure, 2 on usage or
+start-up refusal and 3 when the role is already held. In canary mode it exits
+4 when the sandbox start sequence refuses or fails.
 
 **The two proofs of "process tree gone"**, named in the final record
 (`tree_method`, and `tree_proof_is_weaker` for the second):
@@ -724,7 +1106,12 @@ The flow:
    between sequences. With synchronized output on, it waits up to 150 ms for the
    frame to end and else takes the last complete one. After 1 second without a
    point the client gets a `snapshot-waiting` notice. A client gets the visible
-   screen only; there is no scrollback.
+   screen only; there is no scrollback. After 5 seconds without a point, as when
+   the lead hangs in the middle of a sequence, a viewer gets a still picture: a
+   Snapshot of what the screen shows now, with its Modes, Size, State and Role
+   and no Check. No output follows it. At the next point the viewer gets a
+   `resync` notice and a fresh Snapshot. A writer and the holder's recorder get
+   no still picture. The holder counts the pictures as `still_pictures`.
 3. Output frames follow, each carrying the position (the count of PTY bytes
    before it), so the client can tell that none is missing. Modes decides what
    the console asks of the outer terminal (mouse, paste, focus); the console's
@@ -764,8 +1151,9 @@ The table and final JSON line give raw counts and wakes per second for each
 holder and the group. A temporary Go build overlay counts the timekeeper's
 timer and kick, the sender's wake channel and the canary counter pump's ticker.
 The timer column covers the hour timer with no client and the poll or check
-deadline with a client. The holder polls lifetime facts at 100 ms while
-attached. A facts poll occurs inside a timekeeper wake and is counted separately
+deadline with a client. The holder polls lifetime facts at 100 ms while a
+console is attached, and only at its recorder's slower wakes while the recorder
+is its only client. A facts poll occurs inside a timekeeper wake and is counted separately
 from the wake total. Rates cover those holder goroutines only.
 
 ## What needs a check before anyone relies on it

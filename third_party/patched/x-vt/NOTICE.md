@@ -393,6 +393,53 @@ Patches, applied in this order to the files of the module as released:
    `atomic.Bool`; `Read`, `Write` and `Close` behave as before (a second
    `Close` still returns nil). The fields of the state inventory are unchanged:
    `closed` stays "not carried".
+17. `vt: give the scrollback a marked line without reading it` (`scrollback.go`,
+   `screen.go`, `blank.go`, `erase_test.go`, `scrollback_rows_test.go`). Patch
+   14 made a scroll of blank lines cost nothing on the screen, but with a
+   scrollback every line that scrolled off was still read. `Push` looks for
+   the end of the text from the last cell back, and in a blank line that is
+   every cell, with two comparisons each: nine tenths of the time. A line with
+   a background was copied whole as well, 56 KB for 500 columns. A full
+   scrollback also moved its whole list by one for every line it took in. So
+   64 KiB of `ESC[200S` took most of a minute on the largest screen.
+
+   Now:
+   - A line that is marked whole (patch 14) goes to the scrollback from its
+     mark (`saveLines`, `pushMarked`). Its cells are not read, and a stale line
+     is not written. The row is what `Push` made of such a line: no cells for a
+     plain blank line, and the cell once for each column for any other. A row of
+     cells is made once and shared by the rows that follow it with the same mark
+     and width, so a caller must not change a line of the scrollback. An erase
+     of the display (`CSI 2 J`) saves its lines the same way.
+   - A full scrollback drops its oldest line by starting its list one line
+     later. The list moves only when its array is used up, a few entries for
+     each line on average.
+   - A line without a mark, or with a mark for a part of it (patch 15), is
+     read as before. Output wrote to that line, so its cost is a small multiple
+     of what writing it cost.
+
+   Nothing else changes: the cells, the marks, the touched lines and the lines
+   the scrollback holds are the same, trailing blanks cut as before. Neither the
+   released module nor this copy records in a kept line that the text wrapped.
+   A scroll still saves at most the lines of the region, and a resize saves
+   none. Measured on the largest screen (500 by 200, full of text, scrollback of
+   2001 lines, a machine with a load of 17 to 25 on 8 cores), 64 KiB of each,
+   scaled up from 4 to 16 KiB:
+
+   | sequence | before | after | without a scrollback |
+   | --- | --- | --- | --- |
+   | `ESC[200S` | 48 s | 0.4 s | 0.05 s |
+   | `ESC[200M`, the cursor at the top | 53 s | 0.4 s | 0.05 s |
+   | `ESC[200S` with a background | 64 s | 0.3 s | 0.05 s |
+   | `x ESC[200S` | 48 s | 0.5 s | 0.05 s |
+   | line feeds at the bottom | 1.7 s | 0.2 s | 0.2 s |
+   | `x`, return, line feed (lines that are read) | 0.7 s | 0.6 s | 0.2 s |
+
+   What is left for `ESC[200S` is one list entry for each of two million lines.
+   The tests compare the rows, the screen, the marks and the touched lines with
+   the old way on random streams, and bound the work and not the time: no cell
+   of a marked line is read or written, rows with a background share one line,
+   and a full scrollback seldom moves its list.
 
 The patches were not part of v0.1.0 (the version copied); later releases were
 not checked when this copy was made.

@@ -36,3 +36,11 @@ func assertNoImport(t *testing.T, path string) {
 		}
 	}
 }
+
+// The one exchange a check makes on a connection, Ask, writes a request and
+// reads a head by hand: the package has no HTTP client and no TLS of its own.
+func TestAssertHasNoHTTPOrTLS(t *testing.T) {
+	for _, path := range []string{"net/http", "crypto/tls"} {
+		assertNoImport(t, path)
+	}
+}

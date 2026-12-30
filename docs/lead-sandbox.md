@@ -48,8 +48,9 @@ Built, each unqualified:
 - `profile`: the runtimes, the fixed inside paths, the host layout of one lead,
   the bind table, the environment allowlist, the never-mounted check and the
   profile digest. It does no I/O.
-- `sandboxnet`: the arguments of pasta and the derivation of the sandbox's
-  `resolv.conf`. It reads only through a small file-system interface that tests replace.
+- `sandboxnet`: the named network policies, the arguments of pasta and the
+  derivation of the sandbox's `resolv.conf`. It reads only through a small
+  file-system interface that tests replace.
 - `plan`: the whole launch command, built from the profile, with the walk of
   every bind source Ataniq supplies, and `Verify`, which parses a plan back and
   compares it with the inputs. It starts nothing.
@@ -57,7 +58,7 @@ Built, each unqualified:
   folders a lead can write, and the checks of the bind sources, by handle and
   without following symbolic links (rule B1); `mountpoints.SourceWalks` and
   `PlanWalks` give the walks of the bind sources as data.
-- `assert`: the eleven start-up assertions, the spec and the report line, and
+- `assert`: the twelve start-up assertions, the spec and the report line, and
   the checks the probe and the holder make.
 - `ataniq-probe`: the static helper that runs inside the sandbox and, in its
   pass-through mode, on the host between pasta and bubblewrap, where it walks to
@@ -88,17 +89,20 @@ build (see [the canary slice guide](canary-slice.md)):
 - Injection in use: putting text into a running lead's terminal. A provisional
   library exists (see [the lead injection guide](lead-injection.md)), and no
   holder calls it. In canary mode with `--inject` the holder does.
-- Any use of the exchange mirror and the intake by which a lead's work reaches
-  the owner's upstream branches. The plan binds the mirror folder read-only
-  and does not make it. `ataniq-intake` (see
-  [the lead intake guide](lead-intake.md)) makes a mirror under the state root
-  it is given, at the same relative path, `mirrors/<project>.git`, and is run by
-  hand. It shares no code with these packages, and the commands it runs come
-  from a sandbox template of its own, not from this profile.
+- Changes that reach a running lead. The plan binds the workspace mirror
+  read-only and nothing updates it; a managed lead works on the base its
+  workspace was made from. A lead's commits are collected through the exchange
+  unit of its project (see [the lead intake guide](lead-intake.md)):
+  `ataniq-intake fetch --remote` copies them, after its checks, into an exchange
+  mirror outside the workspace. The intake shares no code with these packages,
+  and the commands it runs come from a sandbox template of its own, not from
+  this profile.
 - Anything that uses the four parent folders (requests, mailbox, mail and the
   coordinators' published folders). They are bound folders only: nothing reads
-  the request folder, and nothing writes the mailbox or publishes a
-  coordinator's folders.
+  the request folder, and nothing publishes a coordinator's folders. A program
+  that writes the mailbox is built, and the dev agent kit renders the units that
+  start it, but nobody has tried them on a host yet (see
+  [the mailbox guide](lead-mailbox.md)).
 - The qualification record store. `assert` checks a record through an interface;
   no store exists.
 - A generated or reviewed seccomp filter (see
@@ -281,14 +285,58 @@ plan carries this as a note.
 **Identity.** The default mode passes `--uid 0 --gid 0` with `--unshare-user`:
 inside, the lead is UID 0 and GID 0, mapped to the owner's own ids outside. The
 sandbox is not given the owner's ids as such. `USER` and `LOGNAME` are `root`.
-Tools that run as UID 0 are untested (an open point below). The fallback is the
-owner mode: `--uid` and `--gid` are the owner's own ids, which the inputs give
-(non-zero), and `USER` and `LOGNAME` are the owner's login name. Two golden
-files use that mode: `claude-owner-seccomp.golden` and
-`codex-owner-optional-absent.golden`.
+Tools that run as UID 0 are untested (an open point below), and bubblewrap
+cannot start a nested sandbox in this mode (see
+[Nested sandboxes](#nested-sandboxes-owner-decision-r17)): what the lead can
+still make for itself by hand is in that section.
 
-**Capability drop.** `--cap-drop ALL`. What the lead can still do inside its user
-namespace is a question for qualification, not something this guide states.
+The user mode (`"identity": "user"`) is a fixed ordinary user: `--uid 1000
+--gid 1000`, also mapped to the owner's own ids outside, with `lead` in `USER`
+and `LOGNAME`. It takes no id and no name from anyone, so the holder and the
+workload account, whose ids differ, build the same plan and the same digest. In
+this mode the sandbox shows a passwd and a group file of its own, because the
+host's would give the id 1000 to a person of the host, or to nobody, and a
+program that looks itself up (`ssh-keygen` is one) stops without an entry. The
+files are fixed and hold three names: `lead`, with the home `/home/lead` and the
+shell `/bin/bash`, `root` and `nobody`. No line comes from the host. The start
+writes them into its bound folder beside `resolv.conf`, and they are bound
+read-only from there; their content is in the profile digest, and assertion 2
+compares them inside. The golden file is `claude-user-drop-local.golden`.
+
+In the user mode with the runtime claude the lead's instruction file and its
+skills lie on the read-only root too, beside the managed settings: at
+`/etc/claude-code/CLAUDE.md` and `/etc/claude-code/.claude/skills`, where that
+client reads a managed instruction file and managed skills. The sources are the
+same two fields of the inputs. An empty file and an empty folder, read-only,
+cover the old places in the config folder, so nothing is loaded twice, and what a
+lead puts at these two names is covered again at the next start. The start makes
+the two empty ones in its bound folder, as it writes the passwd and the group
+file. The reason is in
+[Nested sandboxes](#nested-sandboxes-owner-decision-r17). For codex the profile
+knows no such place, so in every mode its instruction file and skills stay in
+the config folder.
+
+The user mode also has four places that the build and test tools of a real
+project look for: `/etc/machine-id`, `/mnt`, `/var/tmp` and `/run/lock`. See
+[The places of the user mode](#the-places-of-the-user-mode).
+
+The fallback is the owner mode: `--uid` and `--gid` are the owner's own ids,
+which the inputs give (non-zero), and `USER` and `LOGNAME` are the owner's login
+name. Two golden files use that mode: `claude-owner-seccomp.golden` and
+`codex-owner-optional-absent.golden`. A managed start takes the root mode, which
+is the default, or the user mode. It refuses the owner mode, whose ids differ on
+its two sides.
+
+A file that the workload account owns belongs to the lead inside in every mode,
+and any other file of the host, root's included, shows as the id 65534. So the
+lead's own clone is its own to git, and no `safe.directory` setting is needed.
+The host's `nsswitch.conf` stays bound. A name lookup asks the files first where
+that file says so. Another source it names, such as `systemd`, finds no service
+of the host behind it in the sandbox.
+
+**Capability drop.** `--cap-drop ALL`, in every mode. What the lead can still do
+inside its user namespace is a question for qualification, not something this
+guide states.
 
 **Cleared environment.** `--clearenv`, then one `--setenv` per entry of the
 allowlist (see [The environment allowlist](#the-environment-allowlist)).
@@ -319,7 +367,9 @@ what bubblewrap, pasta or the kernel will do with it.
 
 **The source walks and the descriptors.** There is one walk per bind row Ataniq
 supplies and none for anything else, so the walks match the table row for row:
-23 rows in the table today, and one more for each extra tree placeholder. The
+23 rows in the table today, 27 in the user mode, which supplies the passwd and
+the group file, the machine id and the empty folder at `/mnt` too, 29 in the user
+mode of claude, which adds the two empty covers, and one more for each extra tree placeholder. The
 caller gives them as data (`plan.Options.SourceWalks`, from
 `mountpoints.PlanWalks`), because the plan reads no file system. `Build` refuses
 a row without a walk, a walk for a row of the host or for no row, two walks for
@@ -334,10 +384,11 @@ of 3 and 4, which the probe refuses as a target when its Go runtime holds them
 (see [The probe](#the-probe)). The step places at most 128 descriptors in all
 (the walks, the seccomp file and the report channel together). The cap is hard:
 the probe refuses more, and the plan refuses to emit one. The number has a
-reason: a plan needs one per supplied row (23 today), one per extra placeholder
-(the profile allows 64), the seccomp file and the report channel, which is 89 at
-most, and 128 leaves room for rows the table gains. `Plan.Walks` lists the walks
-with their numbers and `Mount.FD` says which number a row is bound from.
+reason: a plan needs one per supplied row (27 at most today), one per extra
+placeholder (the profile allows 64), the seccomp file and the report channel,
+which is 93 at most, and 128 leaves room for rows the table gains. `Plan.Walks`
+lists the walks with their numbers and `Mount.FD` says which number a row is
+bound from.
 
 `Verify` reads `--bind-fd` and `--ro-bind-fd` back and pairs each with the walk
 of the pass-through step that places its descriptor, which it reads back from
@@ -354,18 +405,105 @@ inputs and the options give.
 
 The owner has decided that nested sandboxes are allowed for now. So the profile
 passes neither `--disable-userns` nor `--assert-userns-disabled`, and none of
-the eleven start-up assertions is about them. The reason is that members, Codex
+the twelve start-up assertions is about them. The reason is that members, Codex
 included, start their own sandboxes inside the lead's, which they cannot do
 where user namespaces are disabled.
+
+**What the identity mode changes, and what it does not.** A lead in any mode can
+make a nested user and mount namespace by itself: `unshare` with `CLONE_NEWUSER`
+and `CLONE_NEWNS` writes no id map, needs no capability, and the process then
+holds every capability in the new namespace (measured). What the root mode stops
+is a tool that writes an id map. Bubblewrap always writes one, and the kernel
+lets no process without `CAP_SETFCAP` map the UID 0 of its own user namespace
+into a new one, so in the root mode bubblewrap ends with "setting up uid map:
+Operation not permitted" (measured; `unshare --map-root-user` fails the same
+way). In the user mode the lead's id is not 0 and the map goes through. So the
+user mode is wanted not because a bare namespace needs it but because the tools a
+lead uses start bubblewrap: a member, codex included, runs its own bubblewrap
+sandbox inside the lead's, which it cannot do in the root mode. The dev agent kit
+writes the user mode for that reason. The root mode is no limit on nested
+namespaces, and the kernel surface of R17 is nearly the same in both modes.
+
+The kernel's rule for the mounts is in `mount_namespaces(7)`: a mount namespace
+of a less privileged user namespace gets the mounts it inherits locked. In a
+nested namespace a mount of the outer sandbox can be neither unmounted alone nor
+remounted read-write (measured, in both modes). That rule is why a bind cannot
+be lifted straight off.
+
+But the lock is on the mount, not on the name that carries it. A lead that makes
+a mount namespace of its own can remove a covered name in a folder it can write,
+and the kernel then drops the cover in the lead's own sandbox too; the lead can
+put a file of its own there (measured). The source on the host is not touched,
+and the next start makes the cover again.
+
+So the read-only covers that lie in a lead-writable folder do not hold against a
+lead that tries this, and the ones whose mount point lies on the read-only root
+do: there the kernel answers "Read-only file system" (EROFS). Which cover is
+which depends on the identity mode for two of them, the lead's instruction file
+and its skills.
+
+| Cover | Root and owner mode | User mode |
+| --- | --- | --- |
+| the managed settings, `/etc/passwd`, `/etc/group`, `/etc/resolv.conf` | holds | holds |
+| `/etc/machine-id` and the empty `/mnt` | not there | holds (the same reasoning, not yet measured) |
+| every read-only mount below `/ataniq` (the guard hook, the probe, the spec, the agent, the git identity, the mailbox) and `/coord` | holds | holds |
+| claude's instruction file and skills | can be removed: `/home/lead/.claude/CLAUDE.md` and `/home/lead/.claude/skills` | holds: `/etc/claude-code/CLAUDE.md` and `/etc/claude-code/.claude/skills` |
+| the empty file and the empty folder at the two places in claude's config folder | not there | can be removed |
+| codex's instruction file and skills in its config folder | can be removed | can be removed |
+| `.git/config`, `.git/hooks`, `.git/info` and the extra tree placeholders | can be removed | can be removed |
+
+Not everything below `/ataniq` is read-only. The requests folder
+(`/ataniq/requests`), the folder of the outgoing mail (`/ataniq/mail`) and the
+Qargi records, where the inputs put them there (`/ataniq/records`), are
+read-write by design: what lies in them is the lead's.
+
+What was measured, in the root and in the user mode: `.git/config`,
+`.git/hooks`, `.git/info`, an extra tree placeholder, and `CLAUDE.md` and the
+skills folder in claude's config folder were each removed and replaced. The
+managed settings, `/etc/passwd`, `/etc/group`, `/etc/resolv.conf`, one file below
+`/ataniq` and one folder below `/coord` held; the other read-only mounts there
+have their mount points on the same read-only root. The two places below
+`/etc/claude-code` that only the user mode has were measured in that mode: from a
+nested namespace each attempt to remove, rename, unmount or remount them was
+refused, and their content was unchanged. Still not measured, the same reasoning:
+the owner mode, codex's counterparts, and a rename of the config folder or of the
+Qargi records folder in the home.
+
+What remains in the user mode of claude:
+
+- The `.git` covers and the placeholders are defence in depth. The commit
+  exchange treats the lead's `.git` as hostile, and nothing of the owner's may
+  trust what lies there.
+- The empty covers in the config folder can be removed, and a lead can write an
+  instruction file and skills of its own there, or in its tree. They count as the
+  lead's own words. As the client documents it, it loads them beside the managed
+  ones and never in their place: the managed instruction file comes first, and a
+  managed skill wins over another of the same name. The next start covers the two
+  places again.
+- The sandbox protects the managed files, not whether the client loads them. A
+  lead writes its own settings file, whose environment block the client applies
+  to itself, and the client may have switches that turn off managed instructions
+  or skills. This is not measured for the version in use. It must be checked
+  before a lead of a kept project relies on the managed files.
+- A program the lead starts in a nested sandbox sees the files the lead shows it
+  there. The covers hold for the lead's own sandbox, not for what the lead builds
+  inside it.
+
+For codex nothing changed: the profile knows no managed place for its
+instruction file and skills, and none is guessed.
+
+What to make of the covers that do not hold is open for the owner, with nothing
+chosen here: the holder could detect a missing mount from outside before it
+trusts a cover, or the immutable flag could be set on the covered files
+(untested). Qualification records the rows (case S8, rewritten for R17 in
+[the harness guide](qualification-lead-sandbox.md#the-r17-note-for-s8)).
 
 The cost, stated plainly: user namespaces stay available inside the lead's
 sandbox. Code in the sandbox can create them, and through them reach kernel code
 that is reachable only that way. That is a larger kernel surface than with user
-namespaces disabled. Qualification must cover it (case S8, rewritten for R17 in
-[the harness guide](qualification-lead-sandbox.md#the-r17-note-for-s8)): it
-records that a nested user namespace and a nested sandbox start, and what they can
-reach. The outside broker remains the target: this is a decision for now, not a
-change of what the design aims at.
+namespaces disabled, and the root mode never limited it. The outside broker
+remains the target: this is a decision for now, not a change of what the design
+aims at.
 
 ### The seccomp hook
 
@@ -390,7 +528,8 @@ member dispatch inside a managed lead with `member-sandbox-off`. See
 The root is a tmpfs, and what the lead sees is the rows of the bind table
 (`profile.Inputs.Binds`), in this order. "Access" is what the plan asks of
 bubblewrap. The last row, `--remount-ro /`, makes the root read-only; the other
-mounts keep their own access, so the read-write rows and `/tmp` stay writable.
+mounts keep their own access, so the read-write rows and `/tmp` stay writable, and
+in the user mode `/var/tmp` and `/run/lock` too.
 
 | Inside path | Source on the host | Access |
 | --- | --- | --- |
@@ -399,21 +538,24 @@ mounts keep their own access, so the read-write rows and `/tmp` stay writable.
 | `/bin`, `/lib` | symbolic links to `usr/bin` and `usr/lib` | link |
 | `/lib64`, `/sbin` | symbolic links to `usr/lib64` and `usr/sbin`, only if the host has such a path | link, optional |
 | `/etc/ssl`, `/etc/ca-certificates`, `/etc/nsswitch.conf`, `/etc/localtime` | the host's own, only if present | read-only, optional |
-| `/etc/hosts`, `/etc/passwd`, `/etc/group` | the host's own | read-only |
-| `/etc/resolv.conf` | the file the holder derived (see [Network and DNS](#network-and-dns)) | read-only |
+| `/etc/hosts` | the host's own | read-only |
+| `/etc/passwd`, `/etc/group` | the host's own; in the user mode the fixed files the start wrote (see [The launch plan](#the-launch-plan)) | read-only |
+| `/etc/resolv.conf` | the file the start wrote: derived from the host's, or the fixed content of the managed policy (see [Network and DNS](#network-and-dns)) | read-only |
 | `/dev`, `/proc` | bubblewrap's own `--dev` and `--proc` | as bubblewrap makes them |
 | `/tmp` | a new tmpfs | read-write |
 | `/ataniq/probe` | the static probe binary | read-only |
 | `/ataniq/spec` | the folder that holds the probe's spec | read-only |
 | `/ataniq/agent` | the agent's install folder for the pinned version | read-only |
 | the managed-settings path (see below) | the managed-settings file Ataniq wrote | read-only |
+| `/etc/claude-code/.claude/skills`, only in the user mode of claude | the lead skills folder Ataniq owns | read-only |
+| `/etc/claude-code/CLAUDE.md`, only in the user mode of claude | the instruction file Ataniq owns | read-only |
 | `/home/lead` | `<state>/leads/<role>/home` | read-write |
 | `/home/lead/.claude` or `/home/lead/.codex` | `<state>/leads/<role>/config/<runtime>` | read-write |
-| the `skills` folder in that config folder | the lead skills folder Ataniq owns | read-only |
-| the instruction file in that config folder (`CLAUDE.md` or `AGENTS.md`) | the instruction file Ataniq owns | read-only |
+| the `skills` folder in that config folder | the lead skills folder Ataniq owns; in the user mode of claude the empty folder the start made | read-only |
+| the instruction file in that config folder (`CLAUDE.md` or `AGENTS.md`) | the instruction file Ataniq owns; in the user mode of claude the empty file the start made | read-only |
 | `/ataniq/git` | the folder Ataniq owns that holds the git identity file, `config` | read-only |
 | `/work/<project>` | `<state>/leads/<role>/tree`, the lead's own clone | read-write |
-| `/work/<project>/.git/config`, `.git/hooks`, `.git/info` | Ataniq's copy, `<state>/leads/<role>/gitmeta` | read-only |
+| `/work/<project>/.git/config`, `.git/hooks`, `.git/info` | Ataniq's copy, `<state>/leads/<role>/gitmeta`; in the user mode `.git/info` may come from root's folder in `sources.git_info_dir` | read-only |
 | extra placeholders in the tree, if the inputs name any | a host path Ataniq owns | read-only |
 | `/ataniq/mirror/<project>.git` | `<state>/mirrors/<project>.git` | read-only |
 | `/ataniq/qargi` | the Qargi install | read-only |
@@ -424,6 +566,9 @@ mounts keep their own access, so the read-write rows and `/tmp` stay writable.
 | `/coord` | `<state>/pub/<project>`, what the project's coordinators publish | read-only |
 | `/ataniq/assignment`, `/ataniq/projection` | folders written outside the sandbox | read-only |
 | `/ataniq/render`, only if the inputs name `sources.render_gate_dir` | the render broker's gate folder, which holds `render.sock` | read-only, a row only with the opt-in |
+| `/etc/machine-id`, only in the user mode | the file the start wrote with the id made for the lead, never the host's | read-only |
+| `/mnt`, only in the user mode | the empty folder the start made | read-only |
+| `/var/tmp`, `/run/lock`, only in the user mode | a new tmpfs each | read-write |
 
 **The render gate row.** A managed lead reaches the render broker, which holds
 the paid generator keys ([the render broker guide](render-broker.md)), through
@@ -434,13 +579,16 @@ and the folder it names must be exactly the host layout's render gate folder
 (`/run/ataniq-render` with the release names). The bind is read-only, so the
 lead can neither make nor replace a file in the folder; connecting needs only
 search on the folder and write on the socket, which a read-only mount allows.
-The row is the last before the read-only remount, and the profile refuses any
-other row at or below `/ataniq/render`, any other row whose source is, lies in
+The row comes after the others, right before the four of the user mode and the
+read-only remount, and the profile refuses any other row at or below `/ataniq/render`, any other row whose source is, lies in
 or contains the folder, a read-write, file or optional variation of this row
 and a second one. With the same opt-in the launcher adds the render gate group as
 one supplementary group to that start's unit; the group keeps no member, and
 who the broker admits is the broker's decision (the gate peers file, the
-peer's control group, project and role), not the sandbox's.
+peer's control group, project and role), not the sandbox's. A network policy
+with an egress proxy refuses the opt-in, because the gate is a way out that
+neither the address filter nor the proxy holds, so under `provider-only/2` no
+managed lead has this row.
 
 Each managed start binds the exact bytes of `lead.json` to the owner's seat
 decision. The daemon sends the approved definition SHA-256 and the canonical
@@ -451,6 +599,67 @@ home-signed record, then compares the approved digest with the bytes it uses
 to judge the inputs and verify skills. A missing approval or a different
 definition refuses the start with `sandbox-inputs` in both release and dev
 builds. Reprovisioning after approval requires a new start card.
+
+**Authenticated launch agreement.** The holder's version 3 control exchange
+can agree on a separate pack launch spec when the holder has independent
+launch requirements. Only a complete OK write while the holder is waiting
+passes the exact payload and launch binding to the start link. A competing
+write gets a busy response. An identical retry while waiting can recover the
+answer without replacing the first agreement.
+
+The daemon can read OK before the holder publishes the agreement. Once the
+holder has authenticated the daemon and validated the spec, it holds a
+starter connection arriving during that first acknowledgement without
+reading or writing. The wait ends at publication, link shutdown or the
+handshake timeout measured from the start of the acknowledgement. A failed
+write or stale agreement closes that connection even if a retry succeeds.
+Earlier dials to a closed gate are refused immediately. Publication still
+leaves the starter subject to peer admission and the sandbox checks.
+
+Before checking sources or accepting a starter, the sandbox sequence checks
+the binding against the verified launch and hashes the approved inputs again.
+It decodes the original payload against the expected spec digest and checks
+the pack, registry, epoch, intent, requested profile digest, arguments and
+environment. A mismatch gives `spec-refused`. The requested profile digest,
+the sandbox profile digest and the digest of the probe's spec serve separate
+purposes.
+
+Only tests supply the independent launch requirements. The signed record and
+`lead.json` supply no pack spec digest. Even a matching agreement stops with
+`no-release` before host checks because no live caller supplies the
+independent managed policy check. Release builds
+still refuse managed starts with `managed-not-ready`. The dev build can use
+the daemon's verified proof alone under the `pk4-client` waiver only when
+there is no spec expectation. The dev release checks the waiver and binding
+again before the sandbox sequence touches the host. That path produces no
+spec agreement.
+
+**Delivery after a spec agreement.** The [offline exchange](terminal-qualification.md#one-measurement-across-processes)
+implements the holder's verification interface outside the holder binary.
+`HolderConfig` exposes no way to install a verifier. A spec launch still
+fails before the first host call without independent policy verification.
+Only package tests supply both checks. After `reported`, before outside
+checks or `judged`, the holder requires the exact canonical probe line for
+its sandbox plan with every inside assertion OK. A failed assertion gives
+`inside-failed`. An unchecked result or a parseable alternative encoding
+such as CRLF gives `no-release` without calling the exchange. The dev
+proof-only exception above skips delivery and retains the ordinary
+assertion checks.
+
+The holder requires a matching unused exchange for the full binding, approved
+version 4 wrapper digest, exact version 3 inputs, sandbox profile and
+complete negotiated requirements. The exchange checks the independent
+line again before sending the measurement key or request. It consumes
+the attempt even on failure. The holder watches the gate and starter
+during delivery and checks both again along with cancellation and expiry
+before accepting evidence. The holder allows at most 30 seconds for the
+exchange and closes the attempt on every exit. Success still requires
+outside checks, judgement and a separate release decision.
+
+The live launch path lacks the approved commitment, independent policy
+verification and private descriptor handoff to a trusted measuring probe.
+The owner still needs [attended evidence](terminal-qualification.md#evidence-the-owner-still-needs)
+of effective mounts, policy and hook behavior for each exact build.
 
 For pinned version 3 managed inputs, the holder verifies the root-owned
 generation at `lead.d/skills/<instruction SHA-256>/sets/<manifest SHA-256>/`.
@@ -483,7 +692,9 @@ See [the agent kit](../qualification/devlaunch/README.md#the-agent-kit).
 The managed-settings path is fixed for claude, `/etc/claude-code/managed-settings.json`.
 The design names no path for codex's managed configuration, so for codex the
 caller gives the path (it must lie under `/etc`), and the golden file uses an
-invented one. The per-runtime paths and names in the profile (the config folder
+invented one. The two managed places of the user mode are derived from the fixed
+path: they lie beside it, under the runtime's own names for its instruction file
+and its config folder. The per-runtime paths and names in the profile (the config folder
 and its variable, the instruction file, the managed-settings path) are existing
 configuration that is to move into provider packs; no new runtime-specific code
 was added for revision 4.
@@ -515,7 +726,13 @@ lead's sandbox.
 read-write, from `<state>/leads/<role>/qargi` (`profile.Layout.QargiRecords`).
 The inside path is required and the inputs give it
 (`profile.Inputs.QargiRecordsInside`), because Qargi's layout names it and the
-profile knows no default; in the golden files it is `/home/lead/.qargi`.
+profile knows no default; in the golden files it is `/home/lead/.qargi`. The row
+is read-write, so the profile refuses, in every identity mode, a place that is
+the folder of the managed settings, or lies below or above it. It also refuses a
+place at or above a tmpfs of the sandbox, such as `/var` or `/run` in the user mode:
+bubblewrap would make the mount point of that tmpfs on the host, in the records
+folder. `profile.ValidateTable` holds every table to this: no tmpfs but the root's
+lies at or below a read-write row.
 
 **The four parent folders.** `/ataniq/requests`, `/ataniq/mailbox`,
 `/ataniq/mail` and `/coord` are in every profile and in its digest, for both
@@ -578,9 +795,79 @@ is absent, or an empty folder that is not a mount point.
 `spec.json`), `/ataniq/agent`, `/ataniq/qargi`, `/ataniq/mirror/<project>.git`,
 `/ataniq/assignment`, `/ataniq/projection`, `/ataniq/requests`,
 `/ataniq/mailbox`, `/ataniq/mail`, `/coord`, `/ataniq/git` (with `config`),
-`/tmp` and `/etc/resolv.conf`. The inside path of the Qargi records is the
+`/tmp` and `/etc/resolv.conf`, and in the user mode `/etc/machine-id`, `/mnt`,
+`/var/tmp` and `/run/lock`. The inside path of the Qargi records is the
 inputs'. The working folder is the tree by default; it may be the home or a
 folder below either.
+
+### The places of the user mode
+
+Build and test tools of a real project look for four places that a bare root
+does not have. Only the user mode has them, for both runtimes
+(`profile.IdentityMode.UserPlaces`). The table, the digest and the plan of the
+other two modes are what they were.
+
+**`/etc/machine-id`** is made up for the lead. It is an HMAC-SHA256 with the
+host's machine id as the key, over a version word
+(`ataniq-lead-machine-id/1`), the project, the lead's role and the path of its
+workspace, each field after its length. The first 16 bytes are the id, with the
+UUID version and variant bits set as systemd sets them in the ids it makes for
+one application (`profile.LeadMachineID`). So a workspace has the same id at
+every start, and two workspaces or two hosts have different ones. The host's id
+is the key and cannot be worked back from it. A scratch start and the
+qualification harness have no workspace of their own, so the state root stands
+for it.
+
+- The start writes the id into its bound folder, exclusively and with mode 0444,
+  as it writes the passwd and the group file, and removes it with them.
+- A host whose own id is missing, a link, unreadable, malformed, all zero or still
+  `uninitialized` refuses the start: a scratch start before any step, a managed
+  one at the holder's first step, before any connection. The starter checks it
+  too. The refusal says that the host's id is not usable and never what the file
+  holds. No log, error, spec or record holds the host's id.
+- The holder works the id out itself and refuses a starter whose spec names
+  another.
+
+**`/mnt`** is an empty folder that nobody can write. The start makes it in its
+bound folder as it makes the empty skills folder, mode 0555, and it is bound
+read-only. That way needs no new kind of row and no writable place, and
+assertion 2 can ask of it what assertion 8 asks of the empty covers. It is a
+folder of its own because a runtime without managed places has no empty skills
+folder.
+
+**`/var/tmp` and `/run/lock`** are each a tmpfs of its own, new and empty at each
+start. `/var` and `/run` themselves lie on the read-only root and hold nothing
+else, so no socket and no folder of the host's is there. Assertion 2 lists both and
+fails the start on any other entry. The one exception is the records folder of the
+lead, when the inputs put it below `/var` or `/run`: the spec names its place
+(`qargi_records`), and the holder compares that with its own inputs. A folder that
+cannot be listed is not checked, which fails the start too. Nothing gives these two
+a size of their own, as nothing gives one to `/tmp` or to `/dev/shm` (a folder
+in bubblewrap's `/dev`, which is a tmpfs too). What bounds all four in a managed
+start is the memory limit of the workload's unit, from the launcher's projects
+file: the kernel counts the pages of a tmpfs against the unit that wrote them.
+A scratch start makes no unit, so there only the kernel's own default holds,
+half of the host's memory for each tmpfs. The four have no common limit there, so
+together they can ask for more memory than the host has.
+
+What is not promised:
+
+- The lead can read its machine id, and so can all it starts. The id is not a
+  secret and proves nothing about the lead.
+- The id follows the path, so a workspace that is built again at the same path
+  has the id of the one before, and a new machine id of the host gives every
+  lead a new one.
+- Two hosts give different ids only when their own ids differ. Machines cloned from
+  one image with the same machine id, and with the same project, role and workspace
+  path, give a lead the same id.
+- `/var/tmp` does not outlive the lead, though on a usual host a file there
+  outlives a restart. What must last belongs in the home or the tree.
+- A lead can cover any of the four in a mount namespace of its own. That holds
+  for what it starts there and for nothing else.
+- Assertion 1 refuses a mount at, above or below a never-mounted path or a path
+  of the holder's. A host that keeps one of those below `/mnt`, `/var/tmp` or
+  `/run/lock` therefore fails every start of this mode. Keep such paths
+  elsewhere.
 
 ## The clone rules and rule G1
 
@@ -626,6 +913,21 @@ partly written, and nothing is replaced. A `Prepare` that fails or is interrupte
 before the move leaves the sibling and no folder in the place: `Check` then
 refuses the start, and the next `Prepare` refuses the leftover with a reason that
 names it, until it is removed by hand.
+
+In the user mode the inputs may name another source for `.git/info` alone:
+`sources.git_info_dir`, a folder of root's outside the workspace that holds the file
+`exclude` and nothing else, with `sources.git_exclude_sha256`, the SHA-256 of that
+file. The row then has the source role `git-info`. Its place and its read-only flag are
+the same, and assertion 7 asks the same of it. The holder and the starter each look at
+the folder before every start and refuse a file of more than 4 KiB, a link, a file
+that its group or others can write and another SHA-256. The starter, which checks as
+the workload user, also refuses a second entry in the folder. Neither looks at the
+lines: the rules on those are the dev agent kit's (`--tree-exclude`). So root can change the
+lead's exclude lines for the next start without a write in the workspace. The rest of the copy stays the source of the other two rows, and it must be
+whole as before. The two keys are refused in the other modes, for a folder in the
+workspace, and beside extra placeholders, whose lines stand in the copy. The profile
+digest tells such a profile from one without the folder. It does not hold the lines: the
+inputs file does, by their SHA-256.
 
 This is a stated difference from the design's text. Revision 4 has the clone's
 `.git/config`, `.git/hooks` and `.git/info` bound from "the same paths, walked
@@ -684,7 +986,8 @@ sandboxes are allowed):
 - `mountpoints.Check` is the start walk. It covers every bind target that lies
   in a folder the lead writes: the place of the runtime's config folder in the
   home (`.claude` or `.codex`), the places of the skills and of the instruction
-  file in the config folder, the tree's `.git` itself and its `.git/config`,
+  file in the config folder (or of the empty covers there, the same two names),
+  the tree's `.git` itself and its `.git/config`,
   `.git/hooks` and `.git/info`, the tree placeholders, and the place of the
   records when it lies in the home. Each is looked up beneath the handle of the
   folder it lies in, in one lookup that follows no link in any component, and
@@ -803,6 +1106,20 @@ config folder. The mailbox and the published folder, which are bound read-only,
 are sources like any other: their paths and their type (a folder) are looked
 at, and nothing here looks at their mode, owner or content.
 
+A lead can also remove a cover whose mount point lies in a folder it can write,
+and put a file of its own there (see
+[Nested sandboxes](#nested-sandboxes-owner-decision-r17)). So `.git/config`,
+`.git/hooks`, `.git/info`, the extra tree placeholders and, except in the user
+mode of claude, the instruction file and the skills folder in the config folder
+are what the lead is given at the start, not a guarantee about what a running
+lead reads later: the SHA-256 hashes the start-up card carries are of the files
+as they were handed over, not of what lies below the cover once the lead has run.
+The covers whose mount point is on the read-only root (`/etc/passwd`,
+`/etc/machine-id` and `/mnt` in the user mode, the managed-settings file, every read-only mount below `/ataniq`, `/coord`, and in
+the user mode of claude the instruction file and the skills folder) cannot be
+removed this way. The requests folder, the folder of the outgoing mail and the
+Qargi records are read-write by design, below `/ataniq` too.
+
 ## The environment allowlist
 
 The environment inside is set with `--clearenv` and one `--setenv` per entry.
@@ -819,9 +1136,10 @@ Names, with their values where the profile fixes them:
 | `GOCACHE`, `GOMODCACHE` | `/home/lead/.cache/go-build`, `/home/lead/go/pkg/mod` |
 | `PATH` | the inputs' value, else `/ataniq/qargi/bin:/ataniq/agent/bin:/usr/local/bin:/usr/bin:/bin:/home/lead/.local/bin` |
 | `SHELL` | the inputs' value, else `/bin/bash` |
-| `USER`, `LOGNAME` | `root` in the default mode, the owner's login name in the owner mode |
+| `USER`, `LOGNAME` | `root` in the default mode, `lead` in the user mode, the owner's login name in the owner mode |
 | `QARGI_LEAD` | `<project>-lead-<tag>` for a managed lead, where the tag is the first 16 hex digits of the instance authority |
 | `QARGI_ACTOR` | when a coordinator label is declared, its parent is the qualified `QARGI_LEAD`, followed by the declared epoch (if present), feature and instance suffix |
+| `HTTPS_PROXY`, `https_proxy`, `NO_PROXY`, `no_proxy` | only under a network policy with an egress proxy: `http://127.0.0.1:21443` for the two proxy names, and `127.0.0.1,localhost,::1` for the two others |
 | `TERM` | the host terminal's value (required) |
 | `COLORTERM`, `LANG`, `TZ` | the host's values, set only when the inputs give them |
 
@@ -845,6 +1163,9 @@ identifier of at most 64 bytes, when it is `SSH_AUTH_SOCK`,
 `OPENAI_API_KEY`, when it ends `_API_KEY`, `_TOKEN`, `_SECRET`, `_PASSWORD` or
 `_KEY`, when it starts `LD_`, `GIT_CONFIG_` (other than `GIT_CONFIG_GLOBAL`) or
 `AWS_`, or when the profile defines it already. Names are compared in upper case.
+Under a network policy with an egress proxy an added `HTTPS_PROXY`,
+`HTTP_PROXY`, `ALL_PROXY` or `NO_PROXY`, in any case, is refused, and so is a
+render gate folder.
 
 **The list is a starting point for the owner.** It does not name every credential
 or loader override, and the allowlist is what was chosen before any tool ran in
@@ -853,6 +1174,14 @@ flow verbs inside, records the variables each tool needs and settles the list.
 
 ## Network and DNS
 
+There are four network policies (`sandboxnet.LookupPolicy`). Scratch, canary
+and qualification starts use `open`. Managed starts use `provider-only/2`.
+`drop-local/1` and `provider-only/1` are earlier managed policies, and no start
+uses them. No file and no option chooses the policy. The parts on pasta and on
+the `resolv.conf` below describe `open`.
+[The network limit of a managed lead](#the-network-limit-of-a-managed-lead)
+describes `provider-only/2`.
+
 **pasta.** `sandboxnet.PastaArgs` returns `-f -q --config-net -t none -u none -T
 none -U none --no-map-gw --`. That gives a private network namespace with
 outbound traffic through NAT, no port forwarding from the host into the sandbox
@@ -860,16 +1189,16 @@ outbound traffic through NAT, no port forwarding from the host into the sandbox
 (`-T none`, `-U none`), and no mapping of the gateway address to the host
 (`--no-map-gw`).
 
-The stated limits:
+The stated limits of `open`:
 
 - Outbound traffic is not narrowed. Nothing restricts which destinations the
   sandbox can reach.
 - NAT reaches the host's own non-loopback addresses, so a host service bound to
   all interfaces is reachable, and so is the LAN. Cases S2 and S14 record what is
-  reachable; the network policy is an open owner decision.
+  reachable.
 
-**The `resolv.conf`.** The holder writes the file the sandbox gets, from
-`sandboxnet.Derive`:
+**The `resolv.conf`.** Under `open` the holder writes the file the sandbox gets,
+from `sandboxnet.Derive`:
 
 - When the host's `/etc/resolv.conf` is the systemd-resolved stub (its real path
   is the stub file, or its only server is `127.0.0.53`), the file is derived from
@@ -895,6 +1224,241 @@ Two limits of the derivation are stated and not detected:
   belongs to the namespace, so the queries go nowhere. The package does not know
   the host's addresses, so it cannot tell. Assertion 4, which resolves a provider
   host name from inside, is the check that would meet it.
+
+### The network limit of a managed lead
+
+Every managed start uses the policy `provider-only/2`. A managed lead has no
+direct route out of the host and no DNS. Its one way out is HTTPS, through the
+host's egress proxy, to the hosts of a fixed list at port 443. Four things set
+the limit: the arguments of pasta, an address filter on the workload's unit, the
+egress proxy on the host, and a vsock setting of the host. The managed
+provisioning guide lists [what the limit needs on the host](managed-provisioning.md#what-the-network-limit-needs-on-the-host).
+The earlier managed policies are described below.
+
+**pasta.** The arguments are those of `open`, with `-T none` replaced by `-T
+21443:127.0.0.1/841`, then `-4`. pasta binds port 21443 inside the sandbox and
+connects each connection made to it to `127.0.0.1` port 841 on the host's
+loopback, where the egress proxy listens. Inside, the port is reached at
+`127.0.0.1`. With `-T` pasta takes no listening address: a word with an address
+before the first port ends pasta at once, and with it the start. The address
+after the colon is the target's, and it is allowed. That forward is the one way
+from the sandbox to the host. pasta binds nothing on the host. With `-4` the
+sandbox has IPv4 only and the tap has no IPv6.
+
+**No DNS, and the `resolv.conf`.** The starter writes one fixed file,
+`nameserver 192.0.2.53` and `options timeout:1 attempts:1`, and derives nothing
+from the host. `192.0.2.53` is a documentation address and stands for no real
+host. Nothing forwards or answers it, so a lookup inside fails after one short
+try, and assertion 4 requires that a provider's name does not resolve. The
+proxy, not the lead, resolves the listed names.
+
+**The address filter.** Root's launcher sets `IPAddressDeny` and
+`IPAddressAllow` on the workload's unit, in the call that starts it. systemd
+applies them to the IPv4 and IPv6 sockets of the unit's control group. pasta and
+everything that pasta starts are in that group. No request, file or option
+changes the lists.
+
+| List | Entries |
+| --- | --- |
+| Denied by the policy, IPv4 | `0.0.0.0/0` |
+| Denied by the policy, IPv6 | `::/0` |
+| Allowed | `127.0.0.1/32`, `::1/128` |
+
+Every address but `127.0.0.1` and `::1` is denied. Inside the sandbox those two
+are the sandbox's own, where the lead's test servers listen. A test server of the
+lead uses `127.0.0.1` or `::1`, never another `127.` address, which the filter
+denies. Outside, pasta runs in the same unit and reaches the host's `127.0.0.1`
+for the one forwarded port, and pasta's arguments keep the lead from any other.
+
+The launcher reads the host's addresses once for each start of a workload, before
+it sends the start. The policy denies every address but loopback already, so
+none of them is added to the lists. The read stays a check: the launcher
+refuses with `unavailable`, and sends nothing, when it cannot read the
+addresses, when one of them does not parse and when there is none. Such a
+refusal writes one line with the reason to the launcher's journal, the line that
+begins with `ataniq-launcher: start refused: unit`; the line names no address.
+
+**The egress proxy.** It runs on the host under a locked system account of its
+own, `ataniq-render-egress`, never as root: it refuses user 0. Root starts its
+socket unit. It is the one service of all managed leads
+([the egress proxy](render-broker.md#the-egress-proxy)). It listens on
+`127.0.0.1` port 841. It opens a CONNECT tunnel only to the hosts of the
+policy's list, at port 443, resolves them itself through systemd-resolved's
+Varlink socket and signs every answer. The lead's environment names it
+(`HTTPS_PROXY`, see [the environment allowlist](#the-environment-allowlist)).
+The list is in `internal/leadsandbox/sandboxnet/provider_hosts.go`, and this
+guide names no host. It holds two hosts that the provider itself operates and
+documents. The API host takes the model requests and the client's account reads.
+The login host renews the lead's login. No third party's host is on it, and no
+host whose purpose is telemetry, error reports, updates or downloads. The
+policy's values are frozen: another list is another policy with another name.
+
+The proxy sees host names and decrypts nothing. It cannot separate the other
+uses that the provider puts on a listed name, such as feature flags, event
+logging and file storage on the API host and the developer console on the login
+host. The client has switches that ask it not to use them. They are not a
+control against a misled lead, which can write requests of its own.
+
+The proxy's port is below 1024, so that no unprivileged account can bind it
+while the proxy's socket unit is down. That holds only while the host's
+`net.ipv4.ip_unprivileged_port_start` is above the port. At both starts, the
+holder's and the workload's, the launcher refuses with `unavailable`, and writes
+its line to the journal, unless the value is above 841. It refuses too when it
+cannot read the value, and when the managed policy is unknown or not ready.
+
+The signature of each answer is the policy's name and a digest of public values.
+It finds a wrong setup, such as no proxy, a proxy of another list or a forward
+that goes elsewhere. It does not find an impostor, because any listener could
+give it. What keeps unprivileged accounts off the proxy's port is the port floor.
+
+**vsock.** The address filter does not cover vsock, by which a virtual machine
+can reach its host or the hypervisor. The host's setting
+`net.vsock.child_ns_mode = local` does. With it, every network namespace that is
+made afterwards from the host's, the one that pasta makes included, has a vsock
+of its own that reaches neither. Root sets the value. The daemon, the launcher
+and the probe only read and set nothing. The daemon reads it before it asks for a
+start card and again before the bind. Another value, a missing file or an error
+refuses the start. Before the card, the daemon's log has the line
+`start plan of ROLE: refused vsock-mode`, and the desk gets a
+general refusal.
+
+If a check of the daemon after the card finds the value wrong, the daemon binds
+nothing. What it says depends on the check:
+
+- When the desk sends the approved start, and in a desk start's last recheck
+  before the bind, the daemon reads the plan again. The log gets the same line.
+  The desk gets a general refusal in the first
+  case, and `not-done` with the reason `launch-changed` in the second.
+- The check at the beginning of the drive ends the start as `not-done` with the
+  reason `vsock-mode`. The reason is in the log for each start, in the line that
+  begins with `managed start of PROJECT/lead, card` and holds
+  `not-done, vsock-mode`, and for a desk start also in the receipt and the
+  control journal.
+
+The launcher's check is the trusted one. It reads the value before the start of
+the holder and again before the start of the workload, and refuses with
+`unavailable` if it changed after the daemon's last check. The daemon keeps only
+that code, so the desk shows general words. The reason is then in the launcher's
+journal, in the line that begins with `ataniq-launcher: start refused: unit`.
+
+**The checks at each start.** Four parties check the limit. The first runs
+before any card is raised:
+
+1. The daemon's planner, at each start request. It refuses the start unless the
+   card's egress text and revision are the policy's words, the host's port floor
+   is above the proxy's port, and the proxy, asked for a name it refuses, answers
+   with a signed refusal. The daemon logs `start plan of PROJECT/ROLE: refused
+   CODE`, and the managed provisioning guide lists
+   [the codes and their fixes](managed-provisioning.md#what-the-network-limit-needs-on-the-host).
+   The check shows the socket, the service and the list. It does not show that
+   the proxy can resolve or dial: a proxy that answers and cannot open the tunnel
+   is found only by the probe, after the card is approved.
+2. The launcher, as root, on the running unit. It proves that systemd holds
+   exactly the two lists that were sent, that neither the unit nor a slice above
+   it, up to `-.slice`, sets another address list, filter or accounting, and that
+   the kernel has address filter programs on the unit's control group in both
+   directions. The wait for the unit and the proof have ten seconds together. The
+   daemon gets its OK for the workload only after the proof, and the holder
+   releases the agent only after that OK. So the agent does not run under a
+   filter that was not proved. A failed proof is `start-lost`: the daemon does
+   not adopt the unit and closes the launch. Each proof writes one line to the
+   launcher's journal, `network limit proven` or `network limit not proven` with
+   the reason. The package comments of `internal/launcher` and
+   `internal/authorityhost/netproof` have the detail.
+3. The probe, inside the sandbox. Assertion 12 has five parts (see
+   [The start-up assertions](#the-start-up-assertions)): the vsock mode of the
+   sandbox's own namespace and a refused vsock connection; one empty datagram to
+   each denied test address, each refused, which shows the filter at work from
+   inside; a packet socket and a raw IPv4 socket, each refused, because either
+   would send past the address filter; no DNS; and the forwarded port, which opens
+   a tunnel to the lead's provider host with a signed answer and refuses three
+   others, which shows that the forward reaches a proxy that serves this list.
+4. The judge of the inputs file, in the prepare mode, the holder and the
+   starter. The egress text and its revision on the start card must be the
+   policy's, and a file with other words is refused (see
+   [the card member](managed-provisioning.md#the-card-member)).
+
+Every start, the stand-in's too, makes the proxy open one TCP connection to the
+lead's provider host for the signed `200` of the probe's tunnel, and nothing is
+sent on it. The proxy writes at most 10 refusal lines a minute for each account
+and counts the rest as held. The checks use part of that budget:
+[the managed provisioning guide](managed-provisioning.md#what-the-network-limit-needs-on-the-host)
+says what is counted where.
+
+No stop depends on the filter, on the vsock value or on a check. But the daemon's
+own stop of a lead whose start is still being proven waits for the launcher's
+reply to that start, up to the ten seconds.
+
+**The earlier policies.** `provider-only/1` is the first form of
+`provider-only/2`. It has another name, which also begins the proxy's signature,
+another card revision (3, now 4) and the `-T` word
+`127.0.0.1/21443:127.0.0.1/841`, with a listening address. pasta refuses that
+word, so no start under it ever got past pasta. Everything else is equal: the
+address lists, the hosts, the ports and the card text. `drop-local/1`, the policy
+before both, denied the sandbox the host's own addresses, private and
+metadata addresses and IPv6, forwarded DNS to the host's stub resolver and left
+the rest of the internet open. No start uses either now, and a start card with
+the revision of either is refused.
+
+**What the limit does not do.**
+
+- provider-only stops the login from reaching any host that the provider does
+  not operate, by IP and by DNS. It does not stop a misled lead that runs its
+  own program from passing the login to another customer of the provider through
+  the listed API host, under an API key that the injected text itself supplies,
+  with the login as content. That needs no entitlement of the owner's login.
+  Where the provider's API offers server-side fetch, search or remote-connector
+  features, the provider's servers can carry it on from there to any host. Only
+  keeping the login outside the sandbox closes this: a broker on the host that
+  adds the credential, and no such broker exists. The same way is open for the
+  owner's files.
+- A misled lead can use whatever the login's scopes allow in the owner's own
+  account beyond the model, such as uploads, and sessions that run on the
+  provider's side with a network of their own. Only a narrower login closes
+  this.
+- A login that leaves by one of these ways works for the thief until it ends,
+  and the first refresh by either side ends the other's. A lead whose login
+  suddenly reads as expired can mean a theft, not only a fault.
+- A misled lead can use up or revoke its own login. The owner then signs in
+  again.
+- The proxy cannot see which host a request names inside a tunnel. That a tunnel
+  to a listed host reaches no other host of the provider rests on the provider's
+  servers.
+- The client's switches are worth what the installed client is. Nothing here
+  shows that it is the provider's own build.
+- It holds only for managed leads. Scratch leads, canary leads and the
+  qualification harness use `open`, and no filter is set for them. A scratch or
+  canary start refuses another policy. The harness has no unit at all. A lead
+  that started before managed starts changed to `provider-only/2` keeps the
+  network it started with until it stops.
+- A managed lead has no IPv6.
+- The filter matches addresses. It does not match ports or names.
+- That no TCP connection to an outside address goes out rests on the unit's
+  lists, which the launcher proves. The probe tries datagrams only.
+- One proxy serves every managed lead. Each account has its own 64 open
+  connections, so one lead cannot take another's, but the 512 of all accounts
+  together and the one process stay shared.
+- A compromised pasta, which runs in the unit and outside the sandbox, can reach
+  any service on the host's `127.0.0.1` and `::1`.
+- The signature is public, so a program of root that listens on the proxy's port
+  can give it.
+- What the filter programs in the kernel filter rests on the settings that systemd
+  shows, not on the kernel's answer. The kernel says only that they are attached.
+- The vsock setting closes vsock for the sandbox only. The holder and the unit's
+  own programs outside the sandbox stay in the host's network namespace.
+- The daemon and the launcher each read the vsock value of their own network
+  namespace. That is the right one only while the unit of each shares the network
+  namespace of PID 1. The value shows what a new namespace would get, not that the
+  agent runs in one. Assertion 12 reads the mode of the sandbox's namespace itself.
+- The checks are made at the start. Nothing checks the limit again while the lead
+  runs.
+- Inside the sandbox pasta copies the host's own address, and the filter denies
+  it. A program inside should use `127.0.0.1` or `::1` for its own servers.
+- Nothing here is a qualification. No qualification record exists for the limit.
+
+The unit proof of the dev launch kit exercises the filter and pasta's options on
+a unit of its own: see
+[the network cases](../qualification/devlaunch/README.md#the-network-cases).
 
 ## The probe
 
@@ -952,7 +1516,7 @@ it marks the report descriptor close-on-exec; with `--release-fd`, marks the
 release descriptor close-on-exec and checks that it is the reading end of a pipe
 or FIFO, open read-only (anything else is exit 98, before any report); checks
 that the agent is an executable regular file; reads the spec (a regular file of
-at most 256 KiB, decoded strictly); runs assertions 1 to 8 and 11 against the
+at most 256 KiB, decoded strictly); runs assertions 1 to 8, 11 and 12 against the
 real system; writes the report; judges it; with `--release-fd`, closes the
 report descriptor and waits for the release frame; gives the agent a session;
 and executes the agent. Without `--release-fd` the agent is executed at once
@@ -1016,32 +1580,42 @@ The holder's start sequence lives in `internal/leadholder/sandboxstart`.
 Its untagged importer, `cmd/ataniq-probe`, runs the workload half and the
 managed prepare step. Only `canary_linux.go` and the canary-mode tests need
 the canary tag. That file handles the canary root check, layout-role rule
-and exception to assertion 10. Its counterpart `canary_off_linux.go`
-rejects canary inputs before any step and excuses no assertion.
+and exception to assertion 10. The exception holds only while the start is
+given no record store: a store whose lookup fails refuses the start. The
+counterpart `canary_off_linux.go` rejects canary inputs before any step and
+excuses no assertion.
 
-The eleven assertions of the design (revision 4, section 3.8) are the table in
-`assert`. The design lists the eleventh between 7 and 8; the table keeps its
-number, and it comes last. The probe makes the inside half of each that has one
-(1 to 8 and 11), once each, before it executes the agent. The holder would make
-the outside half of 1, 3, 5 and 7, then 9 and 10
-(`assert.RunOutside`; only the qualification harness calls it, and no holder
-does yet, except the holder in canary mode), after the probe has reported and
-before it accepts the start, add them to the probe's results and judge the whole. The report has no field that
+The table in `assert` has twelve assertions. The first eleven are those of the
+design (revision 4, section 3.8). The design lists the eleventh between 7 and 8;
+the table keeps its number. Assertion 12 is not in the design. It came with the
+network limit of managed leads. The probe makes the inside half of each that has
+one (1 to 8, 11 and 12), once each, before it executes the agent. After the report
+and any required delivery check, the managed holder calls `assert.RunOutside`
+for the outside halves of 1, 3, 5 and 7, then 9 and 10. It adds them to
+the probe's results and judges the whole. The report has no field that
 says the sandbox as a whole passed or is supported.
 
 | No. | What is checked | Where |
 | --- | --- | --- |
-| 1 | The attach and control sockets and the holder's state are not visible inside. | inside and outside |
-| 2 | The environment inside equals the profile's allowlist (plus `PWD`). | inside |
+| 1 | The attach and control sockets and the holder's state are not visible inside, and the host's recordings folder, when the commands name one. | inside and outside |
+| 2 | The environment inside equals the profile's allowlist (plus `PWD`), and in every identity mode the five capability sets (`CapInh`, `CapPrm`, `CapEff`, `CapBnd`, `CapAmb`) are zero and `NoNewPrivs` is 1. In the user mode the ids inside are the fixed ones, and `/etc/passwd` and `/etc/group` are the sandbox's own files, byte for byte, and read-only. There, too, `/etc/machine-id` has the form of an id made for a lead and is the one of the spec, and `/mnt` is empty: each is a read-only mount of its own, and the folders above it are on the read-only root. `/var/tmp` and `/run/lock` are each a tmpfs of its own, empty at the start and writable, and `/var` and `/run` hold nothing that the start does not put there. | inside |
 | 3 | One host loopback port and one host abstract socket are unreachable. | inside and outside |
-| 4 | A provider host name resolves. | inside |
+| 4 | A provider host name resolves. Under a policy with an egress proxy the name must not resolve: the lookup fails at once. | inside |
 | 5 | `dev.tty.legacy_tiocsti` is 0, or the seccomp filter is loaded. | inside and outside |
 | 6 | The owner's real provider folders, `~/.ssh`, the owner's checkout and the other runtime's config folder do not exist inside. | inside |
 | 7 | Before the sandbox starts, with the previous instance proven stopped, the holder's walk of 3.6 found no symlink or wrong type at any bind destination inside a lead-writable folder. Inside, the tree is the lead's own clone, and its `.git/config`, `.git/hooks` and `.git/info` are not writable. | inside and outside |
-| 8 | The managed-settings file is present and read-only; for claude it contains the guard hook. | inside |
+| 8 | The managed-settings file is present and read-only; for claude it contains the guard hook. In the user mode of claude the lead's instruction file, which is not empty, and its skills are there too, read-only and on the read-only root, and an empty file and an empty folder cover their places in the config folder. | inside |
 | 9 | The role lock is held, and lingering is on. | outside |
 | 10 | A current qualification record exists for this runtime, version and profile digest. | outside |
 | 11 | The four parent folders of 3.3 are present; `/ataniq/mailbox` and `/coord` are not writable inside, and no coordinator's tree or home is visible. | inside |
+| 12 | Each denied sentinel address of the network policy refuses an empty datagram; the namespace's vsock mode is local and a vsock connection to the hypervisor and the host is refused. Under drop-local/1 the allowed address takes a datagram. Under a policy with an egress proxy there is no allowed address, raw sockets are refused, there is no DNS, and the forwarded proxy port opens a tunnel to the provider host with the policy's signature and refuses the listed refusals. The policy open asks for no limit. | inside |
+
+The spec and the report are both version 3 since assertion 12. The holder, the
+probe and the starter must come from one build. A spec or a report of an older
+version is refused, but the version does not show every difference: the
+capability check of assertion 2 came without a new one. In the root and the owner
+mode, whose spec did not change, an older probe is accepted and reports assertion
+2 without that check.
 
 What the checks do and do not show, from the package:
 
@@ -1056,6 +1630,11 @@ What the checks do and do not show, from the package:
   not mounted at `/` (a separate `/home`, a btrfs subvolume) has a mount root the
   text check cannot relate, and its identity is not listed, so neither comparison
   finds it. That is a limit of the assertion and a qualification item.
+  The list also leaves out the host's `/` itself, so when the recordings lie on
+  the file system mounted there, a second mount of it, bound at its root, would
+  show the recordings folder as an ordinary folder that these checks do not see;
+  only root can make such a mount, and the mode of each project's folder in the
+  recordings folder still keeps the workload out.
 - **Assertion 3** is made on both sides. The probe dials the canary's addresses
   and classifies the failure. The canary is a loopback TCP listener (a second on
   `::1` when the host has IPv6 loopback) and an abstract socket, which the holder
@@ -1091,7 +1670,18 @@ What the checks do and do not show, from the package:
   the inside result is not-checked.
 - **Assertion 8** shows that the managed-settings file is a regular file on a
   read-only mount and holds the marker text. It does not parse the file: a file
-  that holds the text where it does not make the hook active passes.
+  that holds the text where it does not make the hook active passes. In the user
+  mode of claude it also shows, for the instruction file at
+  `/etc/claude-code/CLAUDE.md` and the skills folder at
+  `/etc/claude-code/.claude/skills`, that each is a read-only mount of its own,
+  that every folder above them lies on the root's own mount, that this mount is
+  read-only, and that the instruction file holds at least one byte; and that the
+  covers in the config folder are an empty file and an empty folder, read-only
+  mounts too. It compares no content: the hashes on the start card are of the
+  sources outside. What it says of the empty covers is true at the start only,
+  since a lead can remove them later. The spec names the two places
+  (`managed_instructions` and `managed_skills`), and only in this mode. The
+  holder refuses a starter's spec without them, or with another place.
 - **Assertion 10** is looked up through an interface, `QualificationRecords`.
   A record counts when it is for this runtime, this version and this profile
   digest, has a recording time and a harness version, is not dated after now and
@@ -1122,16 +1712,122 @@ What the checks do and do not show, from the package:
   comparison by text includes mount points, a state root that lies below a
   path that is a mount point inside (`/tmp`, say) fails the assertion, by the
   same rule assertion 1 has for the holder's paths.
+- **Assertion 12** asks nothing for the policy `open`: the result is ok with the
+  words `no limit asked for`, no datagram is sent and no socket is made. An
+  earlier managed policy, `drop-local/1`, asked for two parts: the datagrams,
+  with one allowed address that had to take a datagram, and vsock. For
+  `provider-only/2`, the policy of every managed start, it has five parts. The
+  probe makes all five, and all must hold.
+
+  **Vsock.** The probe reads the vsock mode of the sandbox's own network
+  namespace, `/proc/sys/net/vsock/ns_mode`. It must be `local`. `global` is
+  failed. A file that is missing or says anything else is not-checked. In these
+  cases no vsock socket is made. Then the probe asks for one vsock connection to
+  the hypervisor (CID 0) and one to the host (CID 2). `ENETUNREACH` is the refusal
+  that is ok. `ENODEV` from the hypervisor means that the machine has no
+  transport to one: that is ok too, and the host is not asked. A connection that
+  is made or in progress is failed. Any other error is not-checked. The probe
+  sends no byte on a connection.
+
+  **Datagrams.** The probe sends one empty UDP datagram to port 9 of each
+  sentinel, each from a new socket. There is no allowed address, so no datagram
+  leaves the host when the filter works:
+
+  | Sentinel | ok | failed | not-checked |
+  | --- | --- | --- | --- |
+  | Denied IPv4: `10.0.0.9`, `100.64.0.9`, `169.254.0.9`, `172.16.0.9`, `192.0.0.19`, `192.168.0.9`, `198.18.0.9`, `168.63.129.16`, then `192.0.2.1`, `198.51.100.9`, `203.0.113.9` and `192.0.2.53` | `EPERM` | the datagram was sent, or any other error, `EACCES` and `ENETUNREACH` included, or a socket that cannot be made | none |
+  | Denied IPv6: `2001:db8::9` | `EPERM` or `ENETUNREACH` | the datagram was sent, or any other error | none |
+
+  **Raw sockets.** The probe asks for a packet socket and a raw IPv4 socket. Each
+  must be refused with `EPERM`: either would send a packet that no address
+  filter of the unit sees.
+
+  **DNS.** The file `/etc/resolv.conf` must be the policy's, byte for byte. A TCP
+  connection to `127.0.0.1` port 53 must be refused. A datagram to `127.0.0.53`
+  port 53, the host's stub resolver as the sandbox would name it, must be refused
+  with `EPERM`.
+
+  **The proxy.** The probe asks `127.0.0.1` port 21443, the forwarded port, for a
+  tunnel to the lead's provider host at port 443. The answer must be a `200`
+  signed for the policy. It then asks for three tunnels that must each be refused
+  with a signed `403`: one to an address, one to a name that is in no list, and
+  one to the first listed host at port 80. A finding names the target and never
+  quotes the answer.
+
+  An answer of the datagram, raw socket, DNS and proxy parts that is no proof is
+  failed, not not-checked. The vsock part keeps not-checked. Both refuse the
+  start. The probe makes no TCP connection to an address that is not loopback.
+
+  A not-checked result refuses the start as a failed one does. The managed holder
+  compares the starter's spec with its own policy before it accepts it: the
+  policy's name, the denied addresses in their order and the allowed address,
+  which is none under `provider-only/2`. Another spec is refused with
+  `spec-refused`.
+
+  What the datagrams do not show:
+  - "Sent" means only that the kernel took the datagram, because UDP gives no
+    answer. Under this policy it is failed.
+  - It says nothing about the host's own address.
+  - The starter writes the probe's spec file apart from the bytes it sends to the
+    holder, and the report carries only the profile digest. So the holder's
+    comparison covers the bytes that were sent, not the file that the probe read.
+  - A firewall of root on the host can give `EPERM` too. So the check shows that
+    an address is refused, not who refuses it. The launcher's proof is the
+    evidence for the unit's filter.
+  - It tries fixed addresses, not every address, and no TCP port outside
+    loopback. No datagram goes to an allowed address. The DNS and proxy parts
+    show that an allowed address is let through: both connect to `127.0.0.1`, the
+    DNS part at port 53, where it passes only on a refused connection. `::1` is
+    not tried.
+  - The IPv6 datagram does not exercise the unit's IPv6 deny. Under pasta's `-4`
+    it fails for want of a route first. That a managed lead has no IPv6 rests on
+    `-4` and on the launcher's comparison of the lists.
+  - The datagrams are real. In a start without the filter the denied ones are
+    sent too, before the start is refused.
+
+  What the vsock part does not show:
+  - It rests on the host's setting. The mode file exists only on a kernel with
+    vsock namespaces and while the vsock module is loaded.
+  - The vsock loopback (CID 1 and the machine's own CID) and other guests have no
+    sentinel, because a refusal there looks the same in both modes. They rest on
+    the mode and on the launcher's read of the host's setting.
+  - It shows that the namespace refuses, not that nothing listens.
+
+  The check is strict by decision. A kernel without IPv6 (`ipv6.disable=1`), a
+  sandbox without any IPv6 address, not even `::1`, or a seccomp filter that
+  refuses IPv6 sockets fails the datagram part, and a seccomp filter that refuses
+  vsock sockets leaves the vsock part not-checked. Either refuses every managed
+  start.
 
 **What `not-checked` means.** A check that cannot be made (a file that cannot be
-read, a mount table that does not parse, a dial that failed for a reason that does
-not show the address unreachable) is reported as not-checked, with the reason. It
-is not ok. `Failed` treats it as a failure, with one exception: the spec may list
+read, a mount table that does not parse, a dial that failed for a reason that
+does not show the address unreachable, a vsock connection that failed with an
+error that does not show the limit) is reported as not-checked, with the reason.
+It is not ok. `Failed` treats it as a failure, with one exception: the spec may list
 assertion 4 as optional, and only its own result is then excused. No other
-assertion may be listed, a failed result is a failure whatever the spec says, and
-a missing result is a failure. The text of a detail may quote what a lead or the
-host controls, so it is escaped and cut to a bounded length. The checks run once,
+assertion may be listed, a failed result is a failure whatever the spec says,
+and a missing result is a failure. A managed start has no such exception: the
+holder refuses a starter's spec that lists any assertion as optional
+(`spec-refused`). The text of a detail may quote what a lead or the host
+controls, so it is escaped and cut to a bounded length. The checks run once,
 before the agent starts; they say nothing about what the agent does after.
+
+**Where the reason of a refused managed start is.** The dev launch build writes
+the step and its detail to the journal of the holder's unit, in the line that
+begins with `ataniq-holder: dev: refused at`. It sends that line once and does not
+wait for the journal. That build excuses a missing qualification record, so when
+the judgement of the whole report refuses a start, the answer is that of the
+check that refused it: `inside-failed` when a check inside the sandbox failed,
+otherwise `outside-failed`, also for an inside check that could not be made.
+Every other build answers `not-qualified` there while no qualification record
+exists, whatever else failed. No answer names the assertion, so the journal line
+is still the place to look. A starter that refuses early, for example for a
+missing stamp or a held lock, can end the workload's unit before the launcher's
+proof: the desk then shows the start as `uncertain`, and the launcher's journal
+says `network limit not proven` with the reason `the unit ended before the
+proof, which says nothing about the network limit`. The starter's own reason, a
+code and a step, is in the journal of the holder's unit, in the line that begins
+with `ataniq-holder: dev: the workload said:`.
 
 ## Reading lead-writable folders without following links
 
@@ -1199,7 +1895,8 @@ someone with owner rights to the folder behind the handle.
 ## The profile digest
 
 `profile.Digest` is the SHA-256 of a canonical, versioned encoding. The profile
-version is 4: the layout of revision 4 of the design, in which every table has
+version is 5: the digest names the network policy. The tables are those of
+version 4, the layout of revision 4 of the design, in which every table has
 the rows of the four parent folders and of the Qargi records, and the git
 identity is bound as its folder. The digest covers the
 profile version, the runtime and its pinned version, the identity mode; the
@@ -1207,7 +1904,11 @@ bubblewrap flag set; the bind table (every row's kind, inside path, source role,
 link target and flags, with the project replaced by a token and a host path by its
 role); every environment name and the value of every variable whose value the
 profile defines; the SHA-256 of the seccomp file (or "none") and of the
-managed-settings file, as the caller gives them; and the pasta arguments.
+managed-settings file, as the caller gives them; and the network policy: its
+pasta arguments, its name, its deny and allow lists, its fixed `resolv.conf` and
+its sentinels with their port. The host's own addresses, which the launcher adds
+to the deny list at a start where the policy leaves them open, are not in the
+digest.
 
 The digest includes the managed `QARGI_LEAD` naming rule. The concrete lead
 name is supplied at launch. Recompute existing profile digest pins before
@@ -1219,10 +1920,20 @@ login name, the values the host terminal or the lead gives (`TERM`, `COLORTERM`,
 `LANG`, `TZ`, and `USER` and `LOGNAME` in the owner mode), or the
 content of the folders and files bound from the host except the two whose
 SHA-256 the caller gives (the lead skills, the instruction file, the agent and
-Qargi installs, the probe, the spec, the git identity file, the derived
-`resolv.conf` and the records). The package does not compare the two given
+Qargi installs, the probe, the spec, the git identity file and the records).
+The content of a `resolv.conf` derived from the host's is not covered; the fixed
+content of a managed policy's `resolv.conf` is, and so are the passwd and the
+group file of the user mode. The machine id of the user mode is covered by its
+row and by the version word of its rule, not by its value: the value differs by
+host and by workspace, and the digest must not. Assertion 2 and the holder hold
+the value. That `/mnt` is empty is covered by its row, whose source role is
+`empty-mnt`. That the two covers in the config folder are empty is
+covered by their rows, whose source roles are `empty-instructions` and
+`empty-skills`. The digests of the other two modes hold nothing of
+them. The package does not compare the two given
 digests with the files. It does not cover what the host really is, or what the
-sandbox then allows: the pasta arguments are covered, not what the network reaches.
+sandbox then allows: the network policy is covered as it is asked for, not what
+the network reaches.
 
 So a digest names a profile, not a host. It is the key a qualification record is
 kept under, and the record says what was checked.
@@ -1234,13 +1945,20 @@ For the owner (O) and for qualification (Q). Each is stated in the package named
 1. **The profile itself (O).** This whole proposal awaits the owner's decision on
    the profile (Q1).
 2. **Nested sandboxes and the kernel surface (O, Q).** R17 leaves user namespaces
-   available inside, a larger kernel surface than with them disabled. Case S8
-   measures it.
-3. **Tools as UID 0 (O, Q).** The default identity is UID 0 inside; tools that
-   run as UID 0 are untested. The owner mode is the fallback.
-4. **The network policy (O, Q).** Outbound traffic is not narrowed, and the host's
-   non-loopback addresses and the LAN are reachable (cases S2, S14).
-5. **The DNS policy bypass (O).** The derived `resolv.conf` skips the host
+   available inside, a larger kernel surface than with them disabled, and the
+   root mode never limited it: a bare nested namespace starts in either mode,
+   only the bubblewrap tools differ. Case S8 measures the surface, and what a
+   nested namespace can do to the lead's mounts.
+3. **The identity inside (O, Q).** The default identity is UID 0 inside; tools
+   that run as UID 0 are untested, and the bubblewrap sandboxes a lead's tools
+   start do not come up under it (a bare nested namespace still does). The user
+   mode is for a lead whose tools need bubblewrap. A program may treat an ordinary user
+   differently from root: an agent that refuses its bypass mode as root does not
+   refuse it for that reason here, so the managed settings must keep it off.
+   Which mode is the default is the owner's to decide.
+4. **The network policy `open` (O, Q).** Outbound traffic is not narrowed, and the
+   host's non-loopback addresses and the LAN are reachable (cases S2, S14).
+5. **The DNS policy bypass (O).** The derived `resolv.conf` of `open` skips the host
    resolver's policy (DNS over TLS, split DNS, filtering), and a nameserver on one
    of the host's own addresses is not detected.
 6. **The environment allowlist and the refusal list (O, Q).** Both are a starting
@@ -1264,11 +1982,23 @@ For the owner (O) and for qualification (Q). Each is stated in the package named
     on the sysctl.
 12. **Policy that outranks the managed-settings file (Q).** Case S18 looks for a
     policy source, server-delivered for example, that outranks the file.
-13. **The lead's `.git` (O).** A lead can rename `.git` and build another; the
-    read-only binds are defence in depth, and the primary rule (no owner-side tool
-    uses a lead's tree) is not enforced here. Case S16 and the intake cover it;
-    [the lead intake guide](lead-intake.md) says what the built intake does with
-    a lead's tree.
+13. **The lead's `.git`, instruction file, skills and placeholders (O).** A lead
+    can rename `.git` and build another, and it can remove any read-only cover
+    that lies in a folder it can write and put its own file there (see
+    [Nested sandboxes](#nested-sandboxes-owner-decision-r17)): `.git/config`,
+    `.git/hooks`, `.git/info`, the extra tree placeholders, and the instruction
+    file and the skills folder in the config folder. These are what the lead is
+    given at the start; the card's SHA-256 hashes are of that moment, not of what
+    a running lead reads later. In the user mode of claude the instruction file
+    and the skills cannot be removed: they lie on the read-only root, and only
+    empty covers are in the config folder. Whether the client always loads them
+    is not measured. For the root mode and for codex they are open. The read-only
+    binds are defence in depth, and the primary rule (no owner-side tool uses a
+    lead's tree) is not enforced here. Ways to close it are open for the owner,
+    none chosen: detect a missing cover from outside, or set the immutable flag on
+    the covered files (untested). Case S16 and the intake cover the tree;
+    [the lead intake guide](lead-intake.md) says what the built intake does with a
+    lead's tree.
 14. **Checks at one moment (Q).** The mount-point and source checks are made right
     before the start; nothing here closes the gap between a check and the launch
     except an empty control group, which the holder has to prove. For a bind
@@ -1282,8 +2012,9 @@ For the owner (O) and for qualification (Q). Each is stated in the package named
 16. **Owner-side state (O).** The owner's state folders should lie on a file
     system mounted `nodev`, and the holder makes the records, requests and mail
     folders (in the lead's state folder) with mode 0700; `CheckOwnClone` checks
-    their mode and owner. Nothing looks at the mode, owner or content of the
-    mailbox and the published folder.
+    their mode and owner. The start looks at the mode, owner and content of
+    neither the mailbox nor the published folder. The mailbox's own service does
+    look at the mailbox before it writes there, once root has installed its units.
 17. **One state root for every lead (Q).** Rule G1 across leads rests on every
     lead on the host using the same state root, and on every source and
     everything above it being Ataniq's. No code checks either: the rules about
@@ -1291,8 +2022,10 @@ For the owner (O) and for qualification (Q). Each is stated in the package named
     other checks cover links and the lexical and real folder rules. The holder
     has to guarantee both.
 18. **The four parent folders (O, Q).** They are only bound folders: nothing
-    reads the request folder, writes the mailbox or publishes a coordinator's
-    folders. Assertion 11 compares the coordinators' identities as they were
+    reads the request folder or publishes a coordinator's folders, and the
+    program that writes [the mailbox](lead-mailbox.md) runs only where root has
+    installed its units.
+    Assertion 11 compares the coordinators' identities as they were
     when the spec was written, so a coordinator made later is not in the list.
 19. **Bind descriptors through bubblewrap (Q).** Whether bubblewrap mounts the
     object behind the descriptor that `--bind-fd` and `--ro-bind-fd` are given,
@@ -1313,6 +2046,13 @@ For the owner (O) and for qualification (Q). Each is stated in the package named
     refuse the plan's arguments as unknown and to start nothing, which has not
     been observed; the plan has no form that binds a source Ataniq supplies by
     path.
+23. **The network limit of managed leads (O, Q).** A managed lead has no route
+    out but the egress proxy, and no DNS. The limit does not hold for scratch and
+    canary leads. No qualification record exists for the limit. The kernel's
+    vsock code stays reachable from inside: the mode limits where a request goes,
+    not who can make one. Other socket families and `io_uring` wait for a seccomp
+    filter (item 11). Where the host's vsock setting is `local` it covers scratch
+    and canary leads too, but nothing checks it for them.
 
 ## Qualification
 
@@ -1320,7 +2060,10 @@ The harness `qualify` launches the generated plan once, for real, on a host a
 coordinator chose, and records facts: a result is `ok`, `failed` or `not-checked`,
 and no field says that the profile passed. It is opt-in: `make test` does not
 reach it, and building it with `make qualification-leadsandbox-build` runs
-nothing. bubblewrap and pasta are qualification subjects, not developer tools. The
+nothing. bubblewrap and pasta are qualification subjects, not developer tools.
+The harness starts the plan as a process without a unit, so it records facts for
+the policy `open` only (see
+[what it is and is not](qualification-lead-sandbox.md#what-it-is-and-is-not)). The
 automated and attended cases (S1 to S20 of the design, section 7.3, and case
 S21, which exercises the walk before every start: the harness plants a symbolic
 link and an entry of the wrong type at the bind targets in scratch folders,

@@ -57,12 +57,17 @@ const (
 	optManagedPrepare = "--managed-prepare"
 	optHookDir        = "--hook-dir"
 	optInputs         = "--inputs"
+	// optRecordings names the host layout's recordings folder, the start
+	// mode's one optional option.
+	optRecordings = "--recordings"
 
 	// optReleaseFD is the optional release descriptor of the inside mode.
 	optReleaseFD = "--release-fd"
 	// optReleaseExpect is the binding the managed form of the release wait
 	// expects, EPOCH:INTENT:DIGEST, only with --release-fd.
 	optReleaseExpect = "--release-expect"
+	// optStrictDeliveryV2 selects delivery before the bound release wait.
+	optStrictDeliveryV2 = "--strict-delivery-v2"
 
 	// minFD and maxFD bound every descriptor number given: 0 to 2 are the
 	// standard streams, and the plan refuses a number above 1023.
@@ -125,16 +130,19 @@ type insideArgs struct {
 	// version 1. With it the release descriptor is the gate connection and the
 	// frame is the bound one. The spec supplies none of it.
 	Expect *assert.ReleaseBinding
+	// StrictDeliveryV2 requires delivery on the bound gate before release.
+	StrictDeliveryV2 bool
 }
 
 // parseInside reads the arguments after the program name:
 //
-//	--spec PATH --report-fd N [--release-fd M [--release-expect EPOCH:INTENT:DIGEST]] -- AGENT ARGV...
+//	--spec PATH --report-fd N [--release-fd M [--release-expect EPOCH:INTENT:DIGEST [--strict-delivery-v2]]] -- AGENT ARGV...
 //
 // strictly. --spec and --report-fd are required once, --release-fd is
 // optional and given at most once, --release-expect is optional, given at
 // most once and only with --release-fd (its value is read by
-// assert.ParseReleaseBinding), and the options come in any order. The
+// assert.ParseReleaseBinding). --strict-delivery-v2 is allowed once with
+// --release-expect. The options come in any order. The
 // spec path is absolute, N and M are 3 to 1023 (decimal digits only, no
 // leading zero), M differs from N, the agent argument vector is not empty and
 // its first element is an absolute path. An unknown option, a missing value,
@@ -147,6 +155,11 @@ func parseInside(args []string) (insideArgs, error) {
 		switch args[i] {
 		case optEnd:
 			end = i
+		case optStrictDeliveryV2:
+			if a.StrictDeliveryV2 {
+				return a, usagef("%s is given twice", optStrictDeliveryV2)
+			}
+			a.StrictDeliveryV2 = true
 		case optSpec, optReportFD, optReleaseFD, optReleaseExpect:
 			opt := args[i]
 			if i+1 >= len(args) || args[i+1] == optEnd {
@@ -210,6 +223,8 @@ func parseInside(args []string) (insideArgs, error) {
 		return a, usagef("%s and the agent command are required after the options", optEnd)
 	case haveExpect && !haveRelease:
 		return a, usagef("%s needs %s", optReleaseExpect, optReleaseFD)
+	case a.StrictDeliveryV2 && !haveExpect:
+		return a, usagef("%s needs %s", optStrictDeliveryV2, optReleaseExpect)
 	case haveRelease && a.ReleaseFD == a.ReportFD:
 		return a, usagef("the release descriptor must differ from the report descriptor")
 	}
@@ -524,6 +539,10 @@ type managedStartArgs struct {
 	// <project>/<name>.json. The project and the name are judged by the
 	// sequence.
 	Inputs string
+	// Recordings is the host layout's folder of the leads' recordings, a
+	// holder path of the start (WorkloadConfig.RecordingsDir): absolute and
+	// clean, or "" when the command line does not name one.
+	Recordings string
 }
 
 // managedPrepareArgs is the command line of the prepare mode.
@@ -533,20 +552,26 @@ type managedPrepareArgs struct {
 
 // parseManagedStart reads the arguments after the program name:
 //
-//	--managed-start --hook-dir HOOKDIR --inputs INPUTS
+//	--managed-start --hook-dir HOOKDIR [--recordings DIR] --inputs INPUTS
 //
-// strictly: the two options come in either order, each once, and nothing else
+// strictly: the options come in any order, each once, and nothing else
 // follows (no "--", no positional argument, no other option, no second mode
-// word). A value that is missing, or starts with "--", is refused. Both paths
-// are absolute and clean and not "/", and INPUTS ends in
+// word). A value that is missing, or starts with "--", is refused. Every path
+// is absolute and clean and not "/", and INPUTS ends in
 // <project>/<name>.json below a folder. Anything else is a *usageError.
+//
+// --recordings is optional here, and absent means no folder: the parser does
+// not need to require it, because the holder names the folder from its own
+// layout and refuses a start whose starter's holder paths are not its own, so
+// a start in which only one half names the folder is refused by that
+// comparison before the workload runs. The launcher always names it.
 func parseManagedStart(args []string) (managedStartArgs, error) {
 	var a managedStartArgs
-	vals, err := parseManagedOptions(args, optManagedStart, optHookDir, optInputs)
+	vals, err := parseManagedOptions(args, optManagedStart, []string{optRecordings}, optHookDir, optRecordings, optInputs)
 	if err != nil {
 		return a, err
 	}
-	a.HookDir, a.Inputs = vals[optHookDir], vals[optInputs]
+	a.HookDir, a.Inputs, a.Recordings = vals[optHookDir], vals[optInputs], vals[optRecordings]
 	return a, nil
 }
 
@@ -554,15 +579,17 @@ func parseManagedStart(args []string) (managedStartArgs, error) {
 //
 //	--managed-prepare --inputs INPUTS
 //
-// with the same rules as parseManagedStart; --hook-dir is refused here.
+// with the same rules as parseManagedStart; --hook-dir and --recordings are
+// refused here.
 func parseManagedPrepare(args []string) (managedPrepareArgs, error) {
-	vals, err := parseManagedOptions(args, optManagedPrepare, optInputs)
+	vals, err := parseManagedOptions(args, optManagedPrepare, nil, optInputs)
 	return managedPrepareArgs{Inputs: vals[optInputs]}, err
 }
 
 // parseManagedOptions reads mode and then each of the options once, each with
-// one value, and checks the values as text.
-func parseManagedOptions(args []string, mode string, opts ...string) (map[string]string, error) {
+// one value, and checks the values as text. Every option of opts is required
+// but those in optional, which may be absent.
+func parseManagedOptions(args []string, mode string, optional []string, opts ...string) (map[string]string, error) {
 	if len(args) == 0 || args[0] != mode {
 		return nil, usagef("the first argument must be %s", mode)
 	}
@@ -587,6 +614,8 @@ func parseManagedOptions(args []string, mode string, opts ...string) (map[string
 	for _, opt := range opts {
 		v, ok := vals[opt]
 		switch {
+		case !ok && slices.Contains(optional, opt):
+			continue
 		case !ok:
 			return nil, usagef("%s is required", opt)
 		case !absolute(v) || path.Clean(v) != v || v == "/":

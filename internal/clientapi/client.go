@@ -270,8 +270,11 @@ func (c *Client) call(ctx context.Context, target, op string, params json.RawMes
 		// The banner is checked on the whole result before it is decoded:
 		// encoding/json clears a pointer on null without asking the member's
 		// own decoder, and keeps the last of two equal keys.
-		if (op == OpHello || op == OpStatus) && c.wireProtocol() == Protocol && !devLaunchMemberOK(resp.Result) {
+		if (op == OpHello || op == OpStatus) && c.wireProtocol() == Protocol && !optionalObjectOK(resp.Result, "dev_launch") {
 			return fail(fmt.Errorf("%w: %v", ErrBadResponse, errDevLaunchMember))
+		}
+		if op == OpStatus && c.wireProtocol() == Protocol && !optionalObjectOK(resp.Result, "managed_controls") {
+			return fail(fmt.Errorf("%w: invalid managed_controls member", ErrBadResponse))
 		}
 		if err := json.Unmarshal(resp.Result, result); err != nil {
 			return fail(fmt.Errorf("%w: result does not fit the operation", ErrBadResponse))

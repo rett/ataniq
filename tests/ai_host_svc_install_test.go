@@ -6,7 +6,8 @@ package tests
 // --self-test, --dry, or a --run that is refused before it reads the host. No
 // test opens a socket, runs systemd, sudo or root, or reads the host's
 // accounts. The tests read internal/hostlayout and the Go constants with
-// go/parser and never import them.
+// go/parser and never import them, but for one: the egress proxy's port,
+// sandboxnet.EgressHostPort, which is no string constant.
 
 import (
 	"bytes"
@@ -30,6 +31,8 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 const (
@@ -110,6 +113,9 @@ var svcInstallKeys = []svcInstallKey{
 	{"RENDER_ANCHOR_RELAY_UNIT", "RenderAnchorRelayUnit", "service"},
 	{"AUTHORITY_IP", "", "ip"},
 	{"ANCHOR_LISTEN_PORT", "", "port"},
+	{"RENDER_EGRESS_USER", "RenderEgressUser", "account"},
+	{"RENDER_EGRESS_UNIT", "RenderEgressUnit", "service"},
+	{"RENDER_EGRESS_SOCKET_UNIT", "RenderEgressSocketUnit", "socket"},
 }
 
 // svcInstallEntry is one entry of a names file as the test reads it.
@@ -274,6 +280,7 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("NamesFromHostLayout", svcInstallNamesFromHostLayout)
 	t.Run("DevNamesDisjointFromRelease", svcInstallDevNamesDisjoint)
 	t.Run("SocketNamesAgreeWithCode", svcInstallSocketNames)
+	t.Run("EgressPortIsThePolicys", svcInstallEgressPort)
 	t.Run("HostRulesFromHostLayout", svcInstallHostRules)
 	t.Run("NamesFileRefusals", svcInstallNamesFileRefusals)
 	t.Run("RenderNamesBad", svcInstallRenderNamesBad)
@@ -288,7 +295,9 @@ func TestAiHostSvcInstall(t *testing.T) {
 	t.Run("ChainCasesPass", svcInstallChainCases)
 	t.Run("WritingPhasesCheckChains", svcInstallWritingPhasesCheckChains)
 	t.Run("UnitGoldens", svcInstallUnitGoldens)
+	t.Run("EgressUnitsSplitTheLists", svcInstallEgressLists)
 	t.Run("DevGoldensAreReleaseWithDevNames", svcInstallDevGoldens)
+	t.Run("VsockFilesAreForTheNextBoot", svcInstallVsockFiles)
 	t.Run("TmpfilesGolden", svcInstallTmpfilesGolden)
 	t.Run("GateFolderSetgidInTmpfiles", svcInstallGateSetgid)
 	t.Run("TmpfilesAgreesWithSvcUsers", svcInstallTmpfilesAgree)
@@ -388,7 +397,7 @@ func svcInstallNamesFromHostLayout(t *testing.T) {
 
 // svcInstallDerived returns the names the kit derives from a names file: the
 // top slice, the instance slice of the sample instance, and the names of the
-// two tmpfiles files and the sysctl file.
+// two tmpfiles files, the sysctl file and the two vsock files.
 func svcInstallDerived(v map[string]string) []string {
 	prefix := v["SLICE_PREFIX"]
 	stem := strings.TrimSuffix(prefix, "-")
@@ -398,6 +407,8 @@ func svcInstallDerived(v map[string]string) []string {
 		stem + ".conf",
 		prefix + svcUsersInst + ".conf",
 		"60-" + stem + "-yama.conf",
+		"modules-load.d/60-" + stem + "-vsock.conf",
+		"sysctl.d/60-" + stem + "-vsock.conf",
 	}
 }
 
@@ -635,6 +646,7 @@ func svcInstallSocketNames(t *testing.T) {
 		{"FD_RENDER_OPERATOR", "internal/renderbroker/ipc/socket_linux.go", "OperatorFDName"},
 		{"RENDER_SOCK", "cmd/ataniq-render/main_linux.go", "gateSocketName"},
 		{"RENDER_OPERATOR_SOCK", "cmd/ataniq-render/main_linux.go", "operatorSocketName"},
+		{"FD_EGRESS", "cmd/ataniq-render/egress_linux.go", "egressFDName"},
 	} {
 		want := c.variable + "=" + svcInstallGoConst(t, c.file, c.constant)
 		if !slices.Contains(code, want) {
@@ -653,6 +665,33 @@ func svcInstallSocketNames(t *testing.T) {
 	}
 	if unit != "ataniqd-desk.socket" {
 		t.Errorf("the release desk socket unit is %s", unit)
+	}
+}
+
+// svcInstallAssigned returns the values the script's code lines assign to a
+// variable at the start of a line.
+func svcInstallAssigned(t *testing.T, variable string) []string {
+	t.Helper()
+	var out []string
+	for _, l := range svcInstallCodeLines(t) {
+		if v, ok := strings.CutPrefix(l, variable+"="); ok {
+			out = append(out, v)
+		}
+	}
+	return out
+}
+
+// svcInstallEgressListen is the address and port the egress proxy's socket
+// unit listens on.
+func svcInstallEgressListen() string {
+	return "127.0.0.1:" + strconv.FormatUint(uint64(sandboxnet.EgressHostPort), 10)
+}
+
+// The script's port of the egress proxy is the network policy's constant.
+func svcInstallEgressPort(t *testing.T) {
+	want := []string{strconv.FormatUint(uint64(sandboxnet.EgressHostPort), 10)}
+	if have := svcInstallAssigned(t, "EGRESS_HOST_PORT"); !slices.Equal(have, want) {
+		t.Errorf("the script sets EGRESS_HOST_PORT to %q, sandboxnet.EgressHostPort is %q", have, want)
 	}
 }
 
@@ -947,8 +986,10 @@ var svcInstallGoldenFiles = map[string][]string{
 		"etc/systemd/system/ataniq-render.socket", "etc/systemd/system/ataniq-render-operator.socket", "etc/systemd/system/ataniq-render.service",
 		"etc/systemd/system/ataniq-render-witness.socket", "etc/systemd/system/ataniq-render-witness.service",
 		"etc/systemd/system/ataniq-render-anchor-relay.service",
+		"etc/systemd/system/ataniq-render-egress.socket", "etc/systemd/system/ataniq-render-egress.service",
 		"etc/tmpfiles.d/ataniq.conf", "etc/tmpfiles.d/ataniq-0123456789abcdef.conf",
 		"etc/sysctl.d/60-ataniq-yama.conf",
+		"etc/modules-load.d/60-ataniq-vsock.conf", "etc/sysctl.d/60-ataniq-vsock.conf",
 	},
 	"dev": {
 		"etc/systemd/system/ataniq-dev.slice", "etc/systemd/system/ataniq-dev-0123456789abcdef.slice",
@@ -958,8 +999,10 @@ var svcInstallGoldenFiles = map[string][]string{
 		"etc/systemd/system/ataniq-dev-render.socket", "etc/systemd/system/ataniq-dev-render-operator.socket", "etc/systemd/system/ataniq-dev-render.service",
 		"etc/systemd/system/ataniq-dev-render-witness.socket", "etc/systemd/system/ataniq-dev-render-witness.service",
 		"etc/systemd/system/ataniq-dev-render-anchor-relay.service",
+		"etc/systemd/system/ataniq-dev-render-egress.socket", "etc/systemd/system/ataniq-dev-render-egress.service",
 		"etc/tmpfiles.d/ataniq-dev.conf", "etc/tmpfiles.d/ataniq-dev-0123456789abcdef.conf",
 		"etc/sysctl.d/60-ataniq-dev-yama.conf",
+		"etc/modules-load.d/60-ataniq-dev-vsock.conf", "etc/sysctl.d/60-ataniq-dev-vsock.conf",
 	},
 }
 
@@ -1824,6 +1867,16 @@ func svcInstallUnitGoldens(t *testing.T) {
 				"RuntimeDirectory=" + filepath.Base(v["RENDER_ANCHOR_RELAY_RUN"]), "RuntimeDirectoryMode=2750",
 				"StateDirectory=" + filepath.Base(v["RENDER_ANCHOR_RELAY_RUN"]), "StateDirectoryMode=0700",
 				"SocketBindAllow=ipv4:tcp:" + v["ANCHOR_LISTEN_PORT"], "SocketBindAllow=ipv6:tcp:" + v["ANCHOR_LISTEN_PORT"], "SocketBindDeny=any"},
+			v["RENDER_EGRESS_SOCKET_UNIT"]: {"Description=Ataniq egress proxy socket", "ListenStream=" + svcInstallEgressListen(),
+				"FileDescriptorName=ataniq-render-egress", "Accept=no", "Service=" + v["RENDER_EGRESS_UNIT"],
+				"IPAddressDeny=any", "IPAddressAllow=127.0.0.1", "[Install]", "WantedBy=sockets.target"},
+			v["RENDER_EGRESS_UNIT"]: {"Description=Ataniq egress proxy", "Requires=" + v["RENDER_EGRESS_SOCKET_UNIT"], "After=" + v["RENDER_EGRESS_SOCKET_UNIT"],
+				"Type=exec", "User=" + v["RENDER_EGRESS_USER"], "Group=" + v["RENDER_EGRESS_USER"], "Sockets=" + v["RENDER_EGRESS_SOCKET_UNIT"],
+				"ExecStart=" + v["LIB_DIR"] + "/" + v["RENDER_EXE"] + " egress",
+				"NoNewPrivileges=yes", "Restart=no", "ProtectSystem=strict", "ProtectHome=yes", "PrivateTmp=yes", "PrivateDevices=yes",
+				"CapabilityBoundingSet=", "AmbientCapabilities=",
+				"RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK",
+				"IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7", "SocketBindDeny=any"},
 			v["RENDER_WITNESS_UNIT"]: {"Type=exec", "User=" + v["RENDER_WITNESS_USER"], "Group=" + v["RENDER_WITNESS_USER"],
 				"ExecStart=" + v["LIB_DIR"] + "/" + v["RENDER_WITNESS_EXE"] + " serve",
 				"Requires=" + v["RENDER_WITNESS_SOCKET_UNIT"], "After=" + v["RENDER_WITNESS_SOCKET_UNIT"],
@@ -1876,13 +1929,22 @@ func svcInstallUnitGoldens(t *testing.T) {
 				if counts["Restart"] != 1 || !slices.Contains(lines, "Restart=no") {
 					t.Errorf("%s/%s does not have Restart=no once", m.golden, p)
 				}
-				if (base == v["LAUNCHER_UNIT"] || base == v["RENDER_UNIT"] || base == v["RENDER_WITNESS_UNIT"] || base == v["RENDER_ANCHOR_RELAY_UNIT"]) && slices.Contains(lines, "[Install]") {
+				if (base == v["LAUNCHER_UNIT"] || base == v["RENDER_UNIT"] || base == v["RENDER_WITNESS_UNIT"] || base == v["RENDER_ANCHOR_RELAY_UNIT"] || base == v["RENDER_EGRESS_UNIT"]) && slices.Contains(lines, "[Install]") {
 					t.Errorf("%s/%s has an [Install] section: the socket starts it", m.golden, p)
 				}
 			case strings.HasSuffix(base, ".socket"):
-				for _, k := range []string{"ListenStream", "SocketUser", "SocketGroup", "SocketMode", "FileDescriptorName", "Service"} {
-					if counts[k] != 1 {
-						t.Errorf("%s/%s has %d lines %s, want 1", m.golden, p, counts[k], k)
+				// The egress proxy's is a TCP socket: an owner, a group and a
+				// mode are for socket files.
+				file := 1
+				if base == v["RENDER_EGRESS_SOCKET_UNIT"] {
+					file = 0
+				}
+				for _, c := range []struct {
+					key  string
+					want int
+				}{{"ListenStream", 1}, {"SocketUser", file}, {"SocketGroup", file}, {"SocketMode", file}, {"FileDescriptorName", 1}, {"Service", 1}} {
+					if counts[c.key] != c.want {
+						t.Errorf("%s/%s has %d lines %s, want %d", m.golden, p, counts[c.key], c.key, c.want)
 					}
 				}
 				// The base or instance tmpfiles.d file makes every socket's
@@ -1891,6 +1953,56 @@ func svcInstallUnitGoldens(t *testing.T) {
 					t.Errorf("%s/%s sets DirectoryMode: its folder is a tmpfiles line", m.golden, p)
 				}
 			}
+		}
+	}
+}
+
+// The egress proxy's IP lists are split between its two units: a socket
+// passed in by socket activation has the socket unit's list, never the
+// service's, and the service's own dials have the service's. So the socket
+// admits 127.0.0.1 alone, and the service denies the local and private
+// addresses, allows none back and binds nothing. The next steps of phase base
+// leave both units disabled and stopped.
+func svcInstallEgressLists(t *testing.T) {
+	deny := svcInstallAssigned(t, "RENDER_DENY")
+	if len(deny) != 1 || len(strings.Trim(deny[0], "'")) == 0 {
+		t.Fatalf("the script sets RENDER_DENY to %q", deny)
+	}
+	for _, m := range svcInstallModes {
+		v := svcInstallValues(t, m.names)
+		golden := svcInstallGolden(t, m.golden)
+		socket, service := v["RENDER_EGRESS_SOCKET_UNIT"], v["RENDER_EGRESS_UNIT"]
+		for _, c := range []struct {
+			unit, key string
+			want      []string
+		}{
+			{socket, "IPAddressDeny", []string{"any"}},
+			{socket, "IPAddressAllow", []string{"127.0.0.1"}},
+			{service, "IPAddressDeny", []string{strings.Trim(deny[0], "'")}},
+			{service, "IPAddressAllow", nil},
+			{service, "SocketBindDeny", []string{"any"}},
+			{service, "SocketBindAllow", nil},
+		} {
+			var have []string
+			for _, l := range svcInstallUnitLines(golden["etc/systemd/system/"+c.unit]) {
+				if k, val, ok := strings.Cut(l, "="); ok && k == c.key {
+					have = append(have, val)
+				}
+			}
+			if !slices.Equal(have, c.want) {
+				t.Errorf("%s/%s has %s %q, want %q", m.golden, c.unit, c.key, have, c.want)
+			}
+		}
+		left := 0
+		for _, l := range svcInstallParse(t, svcInstallDry(t, svcInstallNames(t, m.names), "--phase", "base")).after {
+			if strings.Contains(l, "Leave the egress proxy's units disabled and stopped ("+socket+", "+service+")") {
+				left++
+			} else if strings.Contains(l, socket) || strings.Contains(l, service) {
+				t.Errorf("%s: another next step names an egress unit: %q", m.names, l)
+			}
+		}
+		if left != 1 {
+			t.Errorf("%s: %d next steps leave the egress proxy's units disabled and stopped, want 1", m.names, left)
 		}
 	}
 }
@@ -2174,7 +2286,8 @@ func svcInstallRenderPacksFolder(t *testing.T) {
 	}
 }
 
-// The render broker's unit allows exactly the address families its transport
+// The render broker's unit and the egress proxy's, which dials through the same
+// transport, allow exactly the address families that transport
 // opens (AddressFamilies in internal/renderbroker/transport, read with
 // go/parser): the resolver's socket, the provider connections and the
 // netlink read of the host's own addresses, without which the dial-time
@@ -2201,9 +2314,10 @@ func svcInstallRenderFamilies(t *testing.T) {
 	for _, m := range svcInstallModes {
 		v := svcInstallValues(t, m.names)
 		golden := svcInstallGolden(t, m.golden)
-		unit := v["RENDER_UNIT"]
-		if have := families(golden["etc/systemd/system/"+unit]); len(have) != 1 || !slices.Equal(have[0], want) {
-			t.Errorf("%s/%s restricts address families to %q, the transport opens %q", m.golden, unit, have, want)
+		for _, unit := range []string{v["RENDER_UNIT"], v["RENDER_EGRESS_UNIT"]} {
+			if have := families(golden["etc/systemd/system/"+unit]); len(have) != 1 || !slices.Equal(have[0], want) {
+				t.Errorf("%s/%s restricts address families to %q, the transport opens %q", m.golden, unit, have, want)
+			}
 		}
 		witness := v["RENDER_WITNESS_UNIT"]
 		if have := families(golden["etc/systemd/system/"+witness]); len(have) != 1 || !slices.Equal(have[0], []string{"AF_UNIX"}) {
@@ -2519,6 +2633,8 @@ func svcInstallWantSteps(v map[string]string, phase string) [][3]string {
 	stem := strings.TrimSuffix(v["SLICE_PREFIX"], "-")
 	tmp := "/etc/tmpfiles.d/" + stem + ".conf"
 	sys := "/etc/sysctl.d/60-" + stem + "-yama.conf"
+	vsockModule := "/etc/modules-load.d/60-" + stem + "-vsock.conf"
+	vsockSysctl := "/etc/sysctl.d/60-" + stem + "-vsock.conf"
 	unit := func(n string) string { return "/etc/systemd/system/" + n }
 	dir := func(p, o, g, m string) string { return "install -d -o " + o + " -g " + g + " -m " + m + " " + p }
 	hu, du := v["HOME_USER"], v["DAEMON_USER"]
@@ -2536,6 +2652,7 @@ func svcInstallWantSteps(v map[string]string, phase string) [][3]string {
 			{"base.account.render", render, useradd + render},
 			{"base.account.render-witness", witness, useradd + witness},
 			{"base.account.render-anchor-relay", v["RENDER_ANCHOR_RELAY_USER"], useradd + v["RENDER_ANCHOR_RELAY_USER"]},
+			{"base.account.render-egress", v["RENDER_EGRESS_USER"], useradd + v["RENDER_EGRESS_USER"]},
 			{"base.folder.lib", v["LIB_DIR"], dir(v["LIB_DIR"], "root", "root", "0755")},
 			{"base.folder.config", v["CONFIG_DIR"], dir(v["CONFIG_DIR"], "root", "root", "0755")},
 			{"base.folder.launcher-config", filepath.Dir(v["LAUNCHER_DIGESTS"]), dir(filepath.Dir(v["LAUNCHER_DIGESTS"]), "root", "root", "0755")},
@@ -2553,6 +2670,8 @@ func svcInstallWantSteps(v map[string]string, phase string) [][3]string {
 			{"base.tmpfiles", tmp, "systemd-tmpfiles --create " + tmp},
 			{"base.file.sysctl", sys, ""},
 			{"base.sysctl", sys, "sysctl -p " + sys},
+			{"base.file.vsock-module", vsockModule, ""},
+			{"base.file.vsock-sysctl", vsockSysctl, ""},
 			{"base.unit.top-slice", unit(stem + ".slice"), ""},
 			{"base.unit.home", unit(v["HOME_UNIT"]), ""},
 			{"base.unit.launcher-socket", unit(v["LAUNCHER_SOCKET"]), ""},
@@ -2563,6 +2682,8 @@ func svcInstallWantSteps(v map[string]string, phase string) [][3]string {
 			{"base.unit.render-witness-socket", unit(v["RENDER_WITNESS_SOCKET_UNIT"]), ""},
 			{"base.unit.render-witness", unit(v["RENDER_WITNESS_UNIT"]), ""},
 			{"base.unit.render-anchor-relay", unit(v["RENDER_ANCHOR_RELAY_UNIT"]), ""},
+			{"base.unit.render-egress-socket", unit(v["RENDER_EGRESS_SOCKET_UNIT"]), ""},
+			{"base.unit.render-egress", unit(v["RENDER_EGRESS_UNIT"]), ""},
 		}
 	case "project":
 		return [][3]string{
@@ -2720,6 +2841,91 @@ func svcInstallAllDry(t *testing.T) (outs, libs []string) {
 		}
 	}
 	return outs, libs
+}
+
+// Phase base writes two files that take effect at the next boot, the module
+// list and the sysctl file of the vsock mode, and applies neither: each golden
+// holds its one line and no other, the two file steps follow base.sysctl in that
+// order, no run line of any phase loads a module or names a vsock file, the one
+// run line with sysctl is the Yama file's, and the owner's steps name the reboot
+// and the path to read afterwards. The two modes write files of different names.
+func svcInstallVsockFiles(t *testing.T) {
+	const modeProc = "/proc/sys/net/vsock/child_ns_mode"
+	var written []string
+	for _, m := range svcInstallModes {
+		v := svcInstallValues(t, m.names)
+		stem := strings.TrimSuffix(v["SLICE_PREFIX"], "-")
+		golden := svcInstallGolden(t, m.golden)
+		moduleFile := "/etc/modules-load.d/60-" + stem + "-vsock.conf"
+		sysctlFile := "/etc/sysctl.d/60-" + stem + "-vsock.conf"
+		for file, want := range map[string]string{moduleFile: "vsock", sysctlFile: "net.vsock.child_ns_mode = local"} {
+			var lines []string
+			for _, l := range strings.Split(golden[strings.TrimPrefix(file, "/")], "\n") {
+				if l != "" && !strings.HasPrefix(l, "#") {
+					lines = append(lines, l)
+				}
+			}
+			if !slices.Equal(lines, []string{want}) {
+				t.Errorf("%s: golden %s has the lines %q that are no comment, want %q", m.names, file, lines, []string{want})
+			}
+			if !strings.HasPrefix(golden[strings.TrimPrefix(file, "/")], "#") {
+				t.Errorf("%s: golden %s does not start with a comment", m.names, file)
+			}
+		}
+		written = append(written, moduleFile, sysctlFile)
+
+		inst, projects, release := svcInstallInputs(t, v)
+		names := svcInstallNames(t, m.names)
+		var sysctlRuns []string
+		for _, phase := range []string{"base", "project", "instance", "files", "trust"} {
+			if phase == "trust" && m.golden == "dev" {
+				continue
+			}
+			p := svcInstallParse(t, svcInstallDry(t, names, svcInstallPhaseArgs(phase, inst, projects, release)...))
+			for _, r := range p.runs() {
+				for _, w := range []string{"vsock", "modprobe", "modules-load"} {
+					if strings.Contains(r, w) {
+						t.Errorf("%s %s: a run line names %s: %s", m.names, phase, w, r)
+					}
+				}
+				if strings.Contains(r, "sysctl") {
+					sysctlRuns = append(sysctlRuns, r)
+				}
+			}
+			if phase != "base" {
+				continue
+			}
+			ids := p.ids()
+			i := slices.Index(ids, "base.sysctl")
+			if i < 0 || i+2 >= len(ids) || ids[i+1] != "base.file.vsock-module" || ids[i+2] != "base.file.vsock-sysctl" {
+				t.Errorf("%s: the base steps %q do not hold base.file.vsock-module and base.file.vsock-sysctl, in that order, right after base.sysctl", m.names, ids)
+			} else {
+				for j, f := range []string{moduleFile, sysctlFile} {
+					if p.steps[i+1+j].target != f {
+						t.Errorf("%s: step %s targets %s, want %s", m.names, ids[i+1+j], p.steps[i+1+j].target, f)
+					}
+				}
+			}
+			reboot := 0
+			for _, l := range p.after {
+				if strings.Contains(l, "Reboot before the first managed lead") && strings.Contains(l, modeProc+" must read local") &&
+					strings.Contains(l, moduleFile) && strings.Contains(l, sysctlFile) {
+					reboot++
+				}
+			}
+			if reboot != 1 {
+				t.Errorf("%s: the owner's steps hold the reboot line %d times, want 1:\n%s", m.names, reboot, strings.Join(p.after, "\n"))
+			}
+		}
+		if want := "sysctl -p /etc/sysctl.d/60-" + stem + "-yama.conf"; !slices.Equal(sysctlRuns, []string{want}) {
+			t.Errorf("%s: the run lines with sysctl are %q, want only %q", m.names, sysctlRuns, want)
+		}
+	}
+	for i, f := range written {
+		if slices.Contains(written[i+1:], f) {
+			t.Errorf("both names files write %s", f)
+		}
+	}
 }
 
 // No --dry plans a command that starts, manages or edits what the kit must
@@ -3448,19 +3654,39 @@ func svcInstallAgentRule(t *testing.T) {
 	})
 	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only")
 	requirePhrases(t, row,
-		"Dry prints the phase plan and changes nothing",
-		"Self-test compares the rendered files with the goldens in place and writes nothing",
+		"Dry prints the phase plan, self-test compares goldens. Neither writes.",
 		"Only the release names permit installation of the trust root's executables and digest file from a release manifest",
 		"Go tests run `--run` only where refused",
 		"never starts, stops, enables or reloads a unit",
 		"It runs no `systemctl`, `busctl`, `systemd-run`, `loginctl`, `sudo`, `su`, `runuser` or `ssh` and no executable of the managed path in any mode",
-		"The kit checks that root owns the script and every input, prints the plan and its digest, and applies only with `--confirm` of that digest",
+		"It applies only a printed plan, with `--confirm` of its digest.",
 		"It refuses production markers with dev names and dev hosts with release names",
 		"With the release names file, only the owner runs `--run` by hand as root at sitting S5 on an AI host",
 		"With the dev names file, the lead runs `--run` as root on the scratch machine only, never on the authority host or the AI host and never with the release names file, each run logged",
 		"Every other `--run` is the owner's", "`./tests/ -run AiHostSvcInstall`", "(deploy/ai-host/svc-users/INSTALL.md)")
 	forbidPhrases(t, row, "it is run only by the owner's hand", "an agent runs it only with", "never by an agent",
 		"prepare.sh", "deploy.sh", "witness", "ap14-level1", "svc-users.sh", "desk-kit.sh")
+	// What the row leaves to the guide that it links.
+	for section, phrases := range map[string][]string{
+		"Before you start": {
+			"`--run` refuses a script or a names file that is not a regular file of root's with one link and no group or other write",
+			"Every other input of `--run` (the instance file, the projects file, the release folder and its files) must be root's own in the same way.",
+			"prints the plan with the state of each step (`do` or `already`) and its digest, `plan sha256 HEX`, changes nothing",
+			"the kit builds the plan again, and applies it only when its digest is the one you confirmed",
+		},
+		"For agents": {
+			"It runs only `--dry`, which reads the names file and the files named on its command line and changes nothing",
+			"compares every file the kit renders, for both names files and the sample instance, with the goldens in `install-self-test/golden/`",
+			"reads only the kit's own files in place and writes nothing.",
+		},
+	} {
+		text := svcInstallFlatSection(t, svcInstallGuide, section)
+		for _, want := range phrases {
+			if !strings.Contains(text, want) {
+				t.Errorf("%s, %s, does not say: %s", svcInstallGuide, section, want)
+			}
+		}
+	}
 }
 
 // svcInstallFlatSection returns the lines of the "## TITLE" section of a
@@ -3579,7 +3805,9 @@ func svcInstallGuides(t *testing.T) {
 	for _, w := range []string{"--phase base", "--phase trust", "--phase instance", "--phase project", "--phase files",
 		"--confirm", "--dry", "--self-test", "--run", "release.names", "dev.names", "init --managed --state-dir", "identity export",
 		"systemctl daemon-reload", "svc-users.sh --check", "desk-kit.sh --check", "deploy/ai-host/desk/README.md",
-		"../../../docs/home.md#managed-serving"} {
+		"../../../docs/home.md#managed-serving",
+		// After a boot: why the home can fail to bind, and that it stays failed.
+		"network-online.target", "cannot assign requested address", "Restart=no"} {
 		if !strings.Contains(text, w) {
 			t.Errorf("INSTALL.md does not say %s", w)
 		}

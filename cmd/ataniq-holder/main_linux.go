@@ -79,7 +79,7 @@ import (
 
 // Exit statuses.
 const (
-	exitOK     = 0 // the session ended and the final record was written
+	exitOK     = 0 // the session ended and its final evidence was saved
 	exitFail   = 1 // a holder failure after start
 	exitRefuse = 2 // wrong usage or a start-up refusal
 	exitLocked = 3 // the role is held by another holder
@@ -118,8 +118,9 @@ earlier epoch left there is renamed to final.json.previous.
 SIGTERM, SIGINT, SIGQUIT, SIGUSR1 and SIGUSR2 stop the agent and end the holder
 with its final record; SIGHUP and SIGPIPE change nothing.
 
-Exit status: 0 the session ended and its final record was written, 1 a holder
-failure after start, 2 wrong usage or a start-up refusal, 3 the role is held.
+Exit status: 0 the session ended and its final record and event log were synced,
+1 a holder failure after start, 2 wrong usage or a start-up refusal,
+3 the role is held.
 `
 
 // helpText is the help of this build: the usage, the paragraph of the managed
@@ -553,17 +554,30 @@ wait:
 	// stops an agent that still runs, waits for the final record and releases
 	// the role lock.
 	sess.Close()
-	code = exitOK
+	_, finalErr := sess.Final()
+	return servedOutcome(out, serveErr, finalErr, log.Sync())
+}
+
+// servedOutcome includes the scratch and canary holder's last log sync,
+// which can fail independently of the session's own sync.
+func servedOutcome(out holderOut, serveErr, finalErr, syncErr error) int {
+	code := exitOK
 	if serveErr != nil {
-		out.line("the attach and control service ended with an error: %v", serveErr)
+		out.line("the attach and control service ended with an error")
 		code = exitFail
 	}
-	if _, err := sess.Final(); err != nil {
-		out.line("the final record was not written: %v", err)
-		code = exitFail
+	return evidenceOutcome(out, code, finalErr, syncErr)
+}
+
+// A sync can fail after final.json is visible. Neither the error (which
+// may name private paths) nor file visibility tells us what survived.
+func evidenceOutcome(out holderOut, code int, finalErr, syncErr error) int {
+	if finalErr == nil && syncErr == nil {
+		return code
 	}
-	if err := log.Sync(); err != nil {
-		out.line("cannot sync the event log: %v", err)
+	out.line("cannot confirm that the final record and event log are durable")
+	if code == exitOK {
+		return exitFail
 	}
 	return code
 }

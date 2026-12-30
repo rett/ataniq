@@ -144,6 +144,8 @@ type usesBuilds struct {
 // usesStart records a start-holder that reached the consumed record's door.
 type usesStart struct {
 	usesBase
+	// Older launchers wrote no bound. BootID scopes this reading to one boot.
+	BootLimitNS  frame.Counter `json:"boot_limit_ns,omitempty"`
 	Launch       launchRef     `json:"launch"`
 	Project      string        `json:"project"`
 	Role         string        `json:"role"`
@@ -556,6 +558,7 @@ type usesStore struct {
 	// waiting is rebuilt on restart, including every waiver with
 	// an expired line, since that line is a snapshot, never a stop proof.
 	waiting map[string]time.Time
+	limits  map[string]uint64 // waiver digest to CLOCK_BOOTTIME nanoseconds
 	// A failed append closes the store to writes until replay. Keep its
 	// deadline in waiting, but leave stop retries to pending in the meantime.
 	expiryWriteFailed map[string]bool
@@ -587,6 +590,7 @@ func openUses(cfg *Config, consumed *consumedStore) (u *usesStore, err error) {
 		cfg:      cfg, now: time.Now, sleep: leadunit.SystemClock{}.Sleep, sync: (*os.File).Sync,
 		pending: make(map[*launchInfo]*usesStart), max: maxUsesFile,
 		expiryWriteFailed: make(map[string]bool),
+		limits:            make(map[string]uint64),
 		termSent:          make(map[*obs]bool),
 	}
 	if clock, ok := cfg.Clock.(leadunit.Clock); ok {
@@ -623,6 +627,18 @@ func openUses(cfg *Config, consumed *consumedStore) (u *usesStore, err error) {
 	}
 	if !u.degraded {
 		u.waiting = maps.Clone(u.st.seen)
+		for _, start := range u.st.starts {
+			if start.BootID == u.bootID && start.BootLimitNS != 0 {
+				u.capLimit(start.WaiverSHA256, uint64(start.BootLimitNS))
+			}
+		}
+		// A legacy start has no saved reading. Bound it at the first
+		// opportunity and keep its signed record usable for stops.
+		for digest, end := range u.waiting {
+			if _, ok := u.limits[digest]; !ok {
+				u.limits[digest] = u.bootLimit(end)
+			}
+		}
 	}
 	return u, nil
 }
@@ -819,6 +835,9 @@ func (u *usesStore) append(r usesRecord) error {
 	u.size += int64(len(line))
 	if seen, ok := r.(*usesSeen); ok {
 		u.waiting[seen.WaiverSHA256] = u.st.seen[seen.WaiverSHA256]
+		if _, ok := u.limits[seen.WaiverSHA256]; !ok {
+			u.limits[seen.WaiverSHA256] = u.bootLimit(u.st.seen[seen.WaiverSHA256])
+		}
 	}
 	if err := u.writeAnchor(); err != nil {
 		u.failed = fmt.Errorf("launcher: the waiver-uses run anchor cannot be written: %v", err)
@@ -881,9 +900,61 @@ func (u *usesStore) check(rc *reqCtx, act *activation.Verified) *Refusal {
 	return nil
 }
 
+func (u *usesStore) bootLimit(end time.Time) uint64 {
+	before := u.now().UTC()
+	ns, err := u.cfg.Clock.Boottime()
+	at := u.now().UTC()
+	left := end.Sub(at)
+	if err != nil || ns == 0 || at.Before(before) || left <= 0 || ns+uint64(left) <= ns {
+		return 0
+	}
+	return ns + uint64(left)
+}
+
+func (u *usesStore) capLimit(digest string, limit uint64) {
+	if old, ok := u.limits[digest]; !ok || limit < old {
+		u.limits[digest] = limit
+	}
+}
+
+// remaining is negative during the stop grace. Use the earlier end for
+// both TERM and KILL. An unreadable boot clock leaves no safe grace.
+func (u *usesStore) remaining(digest string, end time.Time) time.Duration {
+	left := end.Sub(u.now().UTC())
+	limit := u.limits[digest]
+	ns, err := u.cfg.Clock.Boottime()
+	if limit == 0 {
+		return -expiryTermWait
+	}
+	if err != nil || ns == 0 {
+		u.limits[digest] = 0
+		return -expiryTermWait
+	}
+	// Keep a forward step even if the wall clock moves back before the
+	// checkpoint. Count any grace already spent against the boot clock.
+	if left <= 0 && ns < limit {
+		spent := uint64(-max(left, -expiryTermWait))
+		limit = ns - min(ns, spent)
+		u.limits[digest] = limit
+	}
+	if ns >= limit {
+		return min(left, -time.Duration(min(ns-limit, uint64(expiryTermWait))))
+	}
+	return min(left, time.Duration(limit-ns))
+}
+
 func (u *usesStore) deadlinePassed(act *activation.Verified) bool {
 	end, err := parseUsesTime(act.Record.Waiver.NotAfter)
-	return err != nil || u.checkpoint(act.Digest) != 0 || !u.now().Before(end) || u.st.expired[act.Digest] || u.st.inventory[act.Digest] != nil
+	if err != nil || u.checkpoint(act.Digest) != 0 || u.st.expired[act.Digest] || u.st.inventory[act.Digest] != nil {
+		return true
+	}
+	// Sample independently at the first start gate, before policy or
+	// dispatch. The daemon sampled earlier. Its ceiling in beforeStart
+	// means a step back between readings cannot extend either watch.
+	if _, ok := u.limits[act.Digest]; !ok {
+		u.limits[act.Digest] = u.bootLimit(end)
+	}
+	return u.remaining(act.Digest, end) <= 0
 }
 
 // beforeStart is the record-before-start of start-holder: after step 6, so
@@ -894,7 +965,7 @@ func (u *usesStore) deadlinePassed(act *activation.Verified) bool {
 // folder, go-file or unit made: no dev unit is ever sent without its start line
 // on disk. The line may name a launch whose later step failed; the refused line
 // or the consumed record says so.
-func (u *usesStore) beforeStart(rc *reqCtx, v launchrec.Verified, act *activation.Verified) *Refusal {
+func (u *usesStore) beforeStart(rc *reqCtx, v launchrec.Verified, act *activation.Verified, ceiling uint64) *Refusal {
 	fail := func(err error) *Refusal {
 		if errors.Is(err, errUsesFull) {
 			return refuse(brokerwire.CodeUnavailable, "the waiver-uses record is full")
@@ -902,6 +973,9 @@ func (u *usesStore) beforeStart(rc *reqCtx, v launchrec.Verified, act *activatio
 		return refuse(brokerwire.CodeUnavailable, "the waiver-uses record cannot be written")
 	}
 	w := act.Record.Waiver
+	if ceiling != 0 {
+		u.capLimit(act.Digest, ceiling)
+	}
 	if u.st.seen[act.Digest].IsZero() {
 		err := u.append(&usesSeen{WaiverSHA256: act.Digest, Epoch: frame.Counter(act.Record.ActivationEpoch),
 			NotAfter: w.NotAfter, AbsentChecks: append([]string{}, w.AbsentChecks...)})
@@ -910,7 +984,8 @@ func (u *usesStore) beforeStart(rc *reqCtx, v launchrec.Verified, act *activatio
 		}
 	}
 	start := &usesStart{
-		Launch: launchRef{Intent: v.LaunchIntent, RoleEpoch: frame.Counter(v.RoleEpoch)}, Project: v.Key.Project, Role: v.Role,
+		BootLimitNS: frame.Counter(u.limits[act.Digest]),
+		Launch:      launchRef{Intent: v.LaunchIntent, RoleEpoch: frame.Counter(v.RoleEpoch)}, Project: v.Key.Project, Role: v.Role,
 		Units: []string{v.HolderUnit, v.WorkloadUnit}, WaiverSHA256: act.Digest,
 		Builds:  usesBuilds{Ataniqd: act.Record.Builds.Ataniqd, Holder: act.Record.Builds.Holder},
 		Release: usesReleaseGo,
@@ -933,7 +1008,7 @@ func (u *usesStore) beforeStart(rc *reqCtx, v launchrec.Verified, act *activatio
 // answer does not depend on the append. It appends, in this order:
 //
 //   - an expired line, at every request whatever its kind, for each seen
-//     waiver that has reached not_after and has no expiry line;
+//     waiver that has reached either deadline and has no expiry line;
 //   - a refused line for a start-holder or start-workload that was refused,
 //     only when its line verifies by verifyStop (a home-signed record of this
 //     instance and boot: anything else appends nothing) and only when no
@@ -979,12 +1054,15 @@ func (u *usesStore) expiryTerms(kind byte, signal, digest string) map[*obs]bool 
 	if kind != brokerwire.DevExpirySignal || signal != brokerwire.SIGTERM || u.degraded {
 		return nil
 	}
-	end := u.st.seen[digest]
-	now := u.now()
-	if now.Before(end) || !now.Before(end.Add(expiryTermWait)) {
+	if !u.inGrace(digest) {
 		return nil
 	}
 	return u.termSent
+}
+
+func (u *usesStore) inGrace(digest string) bool {
+	left := u.remaining(digest, u.st.seen[digest])
+	return left <= 0 && left > -expiryTermWait
 }
 
 func operationKind(kind byte) byte {
@@ -1016,7 +1094,7 @@ func (s *Server) watchDevExpiry(ctx context.Context) func() {
 				end()
 				for digest, deadline := range u.waiting {
 					if !u.expiryWriteFailed[digest] {
-						wait = min(wait, deadline.Sub(u.now()))
+						wait = min(wait, u.remaining(digest, deadline))
 					}
 				}
 			}
@@ -1054,7 +1132,7 @@ func (u *usesStore) checkpointDue() {
 	}
 	for digest, deadline := range u.waiting {
 		if u.st.expired[digest] || u.checkpoint(digest) != 0 ||
-			(u.now().Before(deadline) && u.st.inventory[digest] == nil) {
+			(u.remaining(digest, deadline) > 0 && u.st.inventory[digest] == nil) {
 			continue
 		}
 		for _, l := range c.st.launches {
@@ -1086,7 +1164,7 @@ func (u *usesStore) expire(ctx context.Context, s *Server) {
 	u.checkpointDue()
 	for digest, seen := range u.waiting {
 		checkpoint := u.checkpoint(digest)
-		if u.expiryWriteFailed[digest] || (checkpoint == 0 && !u.st.expired[digest] && u.st.inventory[digest] == nil && u.now().Before(seen)) {
+		if u.expiryWriteFailed[digest] || (checkpoint == 0 && !u.st.expired[digest] && u.st.inventory[digest] == nil && u.remaining(digest, seen) > 0) {
 			continue
 		}
 		ex := &usesExpired{WaiverSHA256: digest, NotAfter: seen.Format(usesTimeLayout)}
@@ -1197,8 +1275,7 @@ func (u *usesStore) stopExpired(ctx context.Context, s *Server, l *launchInfo, s
 	// Allow the recorded group the same two seconds as the lifecycle after
 	// expiry. An overdue launcher need not grant another grace on restart.
 	sig := brokerwire.SIGTERM
-	now, deadline := u.now(), u.st.seen[start.WaiverSHA256]
-	if now.Before(deadline) || !now.Before(deadline.Add(expiryTermWait)) {
+	if !u.inGrace(start.WaiverSHA256) {
 		sig = brokerwire.SIGKILL
 	}
 	outcome := expiryGone
@@ -1270,11 +1347,18 @@ func (u *usesStore) stopExpiredName(rc *reqCtx, line string, n *nameInfo, sig st
 }
 
 // refused appends the refused line of a refusal, once per (op, launch, code).
+// It has three silent returns. When the trust root no longer names an instance
+// of the caller, the line is lost, and the launcher's journal gets one line
+// with the operation and the refusal's code, both fixed words, and nothing
+// else: no detail, path, error text, unit or launch. A line that does not
+// verify is not a request of this instance, and a repeated refusal is already
+// recorded, so those two stay silent. The answer to the daemon never changes.
 func (u *usesStore) refused(rc *reqCtx, id *connIdent, op, line string, ref *Refusal) {
 	// The holder wait and waiver expiry can both outlast the request's
 	// trust snapshot. Verify the audit line against the current instance.
 	rc.tr, rc.inst, _ = rc.s.requestTrust(id)
 	if rc.inst == nil {
+		fmt.Fprintf(rc.s.journal, "ataniq-launcher: waiver-uses: refused line not written: %s %s\n", op, ref.Code)
 		return
 	}
 	v, bad := rc.verifyStop(line)
@@ -1297,7 +1381,7 @@ func (u *usesStore) stopped(rc *reqCtx, req *brokerwire.SignalRequest, kind byte
 	}
 	launch := launchRef{Intent: v.LaunchIntent, RoleEpoch: frame.Counter(v.RoleEpoch)}
 	caller := usesAskedByDaemon
-	if seen := u.st.seen[v.ActivationDigest]; kind == brokerwire.DevExpirySignal && !seen.IsZero() && (u.st.expired[v.ActivationDigest] || !u.now().Before(seen)) {
+	if seen := u.st.seen[v.ActivationDigest]; kind == brokerwire.DevExpirySignal && !seen.IsZero() && (u.st.expired[v.ActivationDigest] || u.remaining(v.ActivationDigest, seen) <= 0) {
 		caller = usesAskedByExpiry
 	}
 	u.recordStop(launch, req, caller)

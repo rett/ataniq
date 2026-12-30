@@ -367,7 +367,7 @@ func (m *Model) drawPane(p *painter, area uv.Rectangle) {
 	}
 	p.centred(area, "TERMINAL STREAM ENDED", []line{
 		{"The recorded terminal stream ended. Exit status: " + code + ".", lnText},
-		{"That is the stream, not necessarily the agent: a Codex terminal can exit while its daemon keeps running.", lnDim},
+		{"That is the stream, not necessarily the agent: an agent's terminal can exit while its own background process keeps running.", lnDim},
 		{last, lnWarn},
 	})
 }

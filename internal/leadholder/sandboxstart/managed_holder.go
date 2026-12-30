@@ -18,6 +18,7 @@ import (
 	"ataniq/internal/leadsandbox/mountpoints"
 	"ataniq/internal/leadsandbox/plan"
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/leadsandbox/startwire"
 	"ataniq/internal/managedprovision"
 	"ataniq/internal/unitid"
@@ -45,6 +46,10 @@ type HolderStatus interface {
 // ready), the qualification records, the release seam and the clock (nil is
 // time.After).
 type HolderConfig struct {
+	Binding                  wire.LaunchBinding // from the verified launch record
+	InputsSHA256             string             // checked against the approved definition
+	Intent                   LaunchIntent
+	Evidence                 LaunchEvidence
 	Tuple                    unitid.Tuple
 	InputsRaw                []byte
 	Workspace                string
@@ -56,6 +61,9 @@ type HolderConfig struct {
 	Records                  assert.QualificationRecords
 	Release                  Releaser
 	After                    func(time.Duration) <-chan time.Time
+	// ApprovedWrapperSHA256 is the independent approval for the complete
+	// v4 definition. InputsSHA256 still covers InputsRaw, its v3 projection.
+	ApprovedWrapperSHA256 string
 	// RenderGateDir is the host layout's folder of the render broker's gate
 	// socket (hostlayout RenderSocketDir), which the holder's command gives:
 	// this package cannot import the layout, because the probe imports it. A
@@ -63,6 +71,23 @@ type HolderConfig struct {
 	// exactly this folder; with it empty, every file that names one is
 	// refused. A file that names none binds no render gate, whatever this is.
 	RenderGateDir string
+	// RecordingsDir is the host layout's folder of the leads' recordings
+	// (hostlayout RecordingsDir), the root above every project's folder, which
+	// the holder's command gives: this package cannot import the layout,
+	// because the probe imports it. Set, it must be an absolute, clean path
+	// other than "/", or the start is refused, and it is a holder path that no
+	// bind of the plan may reach, and the identities of it and its ancestors
+	// are ones the spec must forbid (identityFolders); a folder that does not
+	// exist yet gives none. The starter's command gives it to the starter
+	// (WorkloadConfig.RecordingsDir), and the holder refuses a spec whose
+	// holder paths are not its own, so the two halves must name the same
+	// folder or both none. Empty, the holder paths and the identities are the
+	// ones without it. The path is compared as written, never resolved: the
+	// caller must give a folder whose real path is itself. The managed holder
+	// (cmd/ataniq-holder, checkRecordingsFolder) refuses the start before it
+	// calls RunHolder when the folder, or its deepest existing ancestor, is a
+	// symbolic link, resolves elsewhere or cannot be looked up.
+	RecordingsDir string
 
 	build managedPlanFunc // nil is buildManagedPlan
 	seams holderSeams     // every member nil outside the package's tests
@@ -72,6 +97,14 @@ type HolderConfig struct {
 // at an instant no outside step shows. Every member is nil in every build, no
 // non-test file sets one.
 type holderSeams struct {
+	// policyAndDelivery lets the fake starter exercise the steps after
+	// revalidation. There is no production implementation.
+	policyAndDelivery func(wire.LaunchSpec) bool
+	delivery          DeliveryVerifier
+	strictDelivery    DeliveryBinder // mutually exclusive with delivery
+	// supervision is what a strict delivery is released under. Without it
+	// a strict delivery is measured and never released.
+	supervision releaseSupervision
 	// starterWatched is called once, on the sequence's goroutine, right
 	// after the starter's reader started, with its done channel.
 	starterWatched func(done <-chan struct{})
@@ -213,14 +246,20 @@ type holder struct {
 	pl          *plan.Plan
 	opt         plan.Options
 	holderPaths []string
-	ids         []assert.FileIdentity
-	ready       startwire.Ready
-	spec        assert.Spec
-	line        []byte
-	results     []assert.Result
+	// machineID is the lead's machine id as the holder works it out itself, ""
+	// for an identity that shows none.
+	machineID string
+	ids       []assert.FileIdentity
+	ready     startwire.Ready
+	spec      assert.Spec
+	line      []byte
+	results   []assert.Result
 	// waiver is the text of the waiver the judgement applied (managedJudge,
 	// in devlaunch_linux.go and devlaunch_off_linux.go), "" when none.
 	waiver string
+	// supervision is the claimed authority of a strict delivery, nil
+	// without one.
+	supervision *supervised
 }
 
 // refusal is a step's refusal: the reason, and the cause in the holder's own
@@ -263,7 +302,8 @@ func (h *holder) starterCheck() error {
 // see, builds and verifies the plan with the gate, and makes the canary. It
 // then takes the starter's connection, sends start, checks ready and sends
 // launch; takes the gate connection, writes the admission byte and closes
-// start.sock; reads the report line, makes the outside checks and judges; and
+// start.sock; reads the report line, verifies delivery for a spec launch,
+// makes the outside checks and judges; and
 // only after the daemon was served the judged phase, start.sock is gone and
 // the release seam said so, writes one release frame bound to this attempt and
 // shuts its sending side, and calls the start released only once a gate read
@@ -273,10 +313,21 @@ func (h *holder) starterCheck() error {
 // none in time, is gate-unclosed. From launch to the release write the
 // starter's connection is watched: the starter gone is workload-silent, an
 // end or another frame from it starter-refused.
+// A strict delivery, which only tests can install, is released only while a
+// separate supervision holds (releaseSupervision).
 // Every refusal sets the phase refused with its reason, closes both
 // connections and start.sock, and returns a *ManagedError. It starts no
 // process and asks no tool for its version.
 func RunHolder(ctx context.Context, cfg HolderConfig) (HolderStarted, error) {
+	if attempt := cfg.seams.delivery; attempt != nil {
+		defer attempt.Close()
+	}
+	if pending := cfg.seams.strictDelivery; pending != nil {
+		defer pending.Close()
+	}
+	if guard := cfg.seams.supervision; guard != nil {
+		defer guard.Close()
+	}
 	if cfg.After == nil {
 		cfg.After = time.After
 	}
@@ -286,6 +337,11 @@ func RunHolder(ctx context.Context, cfg HolderConfig) (HolderStarted, error) {
 	h := &holder{ctx: ctx, cfg: cfg, stopAcc: func() {}}
 	starterTimer := cfg.After(starterLimit)
 	defer func() { h.stopAcc() }()
+	defer func() {
+		if h.supervision != nil {
+			h.supervision.end()
+		}
+	}()
 	steps := []struct {
 		name string
 		fn   func() error
@@ -337,10 +393,14 @@ func (h *holder) fail(step string, err error) (HolderStarted, error) {
 }
 
 // validate is step 1 before the plan: root's file, its key and workspace, the
-// judgement, the sources the holder can see, the profile inputs.
+// judgement, the sources the holder can see, the profile inputs and the lead's
+// machine id.
 func (h *holder) validate() error {
 	inputsErr := func(err error) error {
 		return &refusal{wire.StartNotQualified, errors.Join(ErrSandboxInputs, err)}
+	}
+	if err := checkRecordingsDir(h.cfg.RecordingsDir); err != nil {
+		return &refusal{wire.StartNotQualified, err}
 	}
 	raw := h.cfg.InputsRaw
 	m, err := managedprovision.Decode(raw)
@@ -354,6 +414,9 @@ func (h *holder) validate() error {
 	}
 	if h.mi, err = JudgeManaged(m, raw, h.cfg.Tuple); err != nil {
 		return inputsErr(err)
+	}
+	if err := h.checkLaunch(); err != nil {
+		return err
 	}
 	// The render gate is root's to name and the layout's to place: the
 	// starter reads the same bytes (start.inputs_sha256), so a folder the
@@ -370,8 +433,27 @@ func (h *holder) validate() error {
 	if h.pin, err = managedPin(h.mi.Inputs); err != nil {
 		return inputsErr(err)
 	}
-	h.holderPaths = managedHolderPaths(h.cfg.LaunchFolder, h.cfg.HookFolder, h.pin)
+	if h.machineID, err = h.mi.Inputs.leadMachineID(h.cfg.Workspace, h.cfg.Host.Assert()); err != nil {
+		return &refusal{wire.StartNotQualified, err}
+	}
+	h.holderPaths = managedHolderPaths(h.cfg.LaunchFolder, h.cfg.HookFolder, h.cfg.RecordingsDir, h.pin)
 	return nil
+}
+
+// identityFolders are the folders whose identities, and their ancestors', the
+// holder collects, sends to the starter and requires of the spec's forbidden
+// identities (checkReady): the launch and hook folders, then the recordings
+// folder when the command gave one. A folder or an ancestor that does not
+// exist gives no identity and no refusal (assert.CollectIdentities skips it),
+// as in the starter's own collection, which reads the same holder paths by the
+// same function (specBytes, assert.IdentityPaths). With no recordings folder
+// the list is the two folders alone.
+func (h *holder) identityFolders() []string {
+	out := []string{h.cfg.LaunchFolder, h.cfg.HookFolder}
+	if h.cfg.RecordingsDir != "" {
+		out = append(out, h.cfg.RecordingsDir)
+	}
+	return out
 }
 
 // buildPlan is the rest of step 1: the host rows, the canary, the plan with
@@ -394,13 +476,13 @@ func (h *holder) buildPlan() error {
 	if err == nil {
 		err = verifyManaged(h.pl, h.opt, h.mi.Inputs, h.pin)
 	}
-	if err == nil && assert.CheckHolderBinds(binds, h.holderPaths).Status != assert.StatusOK {
-		err = errors.New("the plan binds a holder path")
+	if err == nil {
+		err = checkHolderPaths(binds, h.pl, h.holderPaths)
 	}
 	if err != nil {
 		return &refusal{wire.StartPlanMismatch, err}
 	}
-	if h.ids, err = assert.CollectIdentities([]string{h.cfg.LaunchFolder, h.cfg.HookFolder}, h.cfg.Host.Assert().Identity); err != nil {
+	if h.ids, err = assert.CollectIdentities(h.identityFolders(), h.cfg.Host.Assert().Identity); err != nil {
 		return &refusal{wire.StartNotQualified, err}
 	}
 	if h.canary, err = h.cfg.Host.NewCanary(); err != nil {
@@ -614,10 +696,14 @@ func (h *holder) converse(starterTimer <-chan time.Time) error {
 
 // checkReady checks the starter's ready before launch: its plan is the
 // holder's; its spec carries the plan's digest, exactly the holder paths, the
-// identities and the canary the holder sent, and the runtime and the seccomp
-// expectation of the holder's own pin (the outside checks of assertions 5 and
-// 10 read them from the spec); both version lines pass the
-// bubblewrap rule; it holds the lock; its walk was made and found nothing.
+// identities and the canary the holder sent, and the runtime, the identity mode
+// that assertion 2 checks and the seccomp expectation of the holder's own pin (the outside checks of assertions 5 and
+// 10 read them from the spec), and the lead's machine id as the holder worked it
+// out itself, and the place of the Qargi records that the pin has; its spec names
+// the pin's network policy, which must be the one of managed starts, with exactly
+// that policy's sentinels in their order, and marks no assertion optional (assertion 12 is only as good as
+// the addresses the probe was given); both version lines pass the bubblewrap
+// rule; it holds the lock; its walk was made and found nothing.
 func (h *holder) checkReady() error {
 	r := h.ready
 	if r.Plan != planRef(h.pl) {
@@ -627,13 +713,20 @@ func (h *holder) checkReady() error {
 	c := h.canary
 	if err != nil || spec.Digest != h.pl.Digest || !slices.Equal(spec.HolderPaths, h.holderPaths) ||
 		spec.LoopbackTCP != c.TCP || spec.LoopbackTCP2 != c.TCP2 || spec.AbstractSocket != c.Abstract ||
-		spec.Runtime != h.pin.Runtime || spec.SeccompExpected != h.pin.SeccompEnabled() {
+		spec.Runtime != h.pin.Runtime || spec.Identity != assert.SpecIdentity(h.pin) || spec.MachineID != h.machineID ||
+		spec.QargiRecords != assert.SpecRecords(h.pin) || spec.SeccompExpected != h.pin.SeccompEnabled() {
 		return refused(wire.StartSpecRefused, "the starter's spec is not the one the holder's facts give")
 	}
 	for _, id := range h.ids {
 		if !slices.Contains(spec.ForbiddenIdentities, id) {
 			return refused(wire.StartSpecRefused, "the starter's spec lacks an identity the holder sent")
 		}
+	}
+	if err := h.checkNetwork(spec); err != nil {
+		return err
+	}
+	if len(spec.Optional) != 0 {
+		return refused(wire.StartSpecRefused, "the starter's spec marks an assertion optional")
 	}
 	h.spec = spec
 	for _, line := range []string{r.Versions.Pasta, r.Versions.Bwrap} {
@@ -643,6 +736,36 @@ func (h *holder) checkReady() error {
 	}
 	if !r.LockHeld || !r.Walk.Made || r.Walk.Problems != 0 {
 		return refused(wire.StartStarterRefused, "the starter holds no lock, or its walk was not made or found a problem")
+	}
+	return nil
+}
+
+// networkLock is the lock of checkNetwork by content: a policy that no check
+// from inside can prove ([sandboxnet.Policy.Provable]), whatever its name,
+// would agree with a spec that asks the probe to check nothing.
+func networkLock(policy sandboxnet.Policy) error {
+	if !policy.Provable() {
+		return refused(wire.StartSpecRefused, "the holder's own network policy has nothing to check")
+	}
+	return nil
+}
+
+// checkNetwork compares the network policy and the sentinels of the starter's
+// spec with the holder's own, made from its pin. managedPin already refuses a
+// pin with another policy than managedPolicy; this is the second lock, without
+// which a pin and a spec that are both open would agree, and the start would
+// pass with no limit checked.
+func (h *holder) checkNetwork(spec assert.Spec) error {
+	policy, err := h.pin.NetworkPolicy()
+	if err != nil || policy.Name() != managedPolicy {
+		return refused(wire.StartSpecRefused, "the holder's own network policy is not the one of managed starts")
+	}
+	if err := networkLock(policy); err != nil {
+		return err
+	}
+	denied, allowed := assert.NetworkSentinels(policy)
+	if spec.NetworkPolicy != policy.Name() || !slices.Equal(spec.NetworkDenied, denied) || spec.NetworkAllowed != allowed {
+		return refused(wire.StartSpecRefused, "the starter's spec does not hold the network policy's sentinels")
 	}
 	return nil
 }
@@ -689,7 +812,11 @@ func (h *holder) readReport() error {
 		h.gateN, h.gateErr, h.gateAfter = n, err, h.releasing.Load()
 		close(h.gateDone)
 	}()
-	return nil
+	// checkLaunch already restricted proofOnly to an explicit dev waiver.
+	if h.cfg.Evidence.proofOnly {
+		return nil
+	}
+	return h.verifyDelivery(rep)
 }
 
 // gateBeforeRelease is the refusal of a gate read that completed before the
@@ -726,25 +853,46 @@ func (h *holder) outside() error {
 	if len(problems) == 0 {
 		// The lock of assertion 9 is the starter's: a starter gone since
 		// ready is never judged.
-		if err := h.starterCheck(); err != nil {
+		if err := h.beforeJudgement(); err != nil {
 			return err
 		}
 		h.waiver = waiver
 		h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartJudged})
 		return nil
 	}
-	why := problemText(problems)
-	for _, r := range full.Results {
-		if r.Number == 10 && r.Status != assert.StatusOK {
-			return refused(wire.StartNotQualified, "assertion 10 is not ok"+why)
+	reason, words := refusalReason(full, inside, h.spec, problems)
+	return refused(reason, words+problemText(problems))
+}
+
+// refusalReason chooses the reason, and its words, of a start that managedJudge
+// refused: problems is what it gave for the whole report full, whose first
+// inside results are the probe's. It is called only when there are problems and
+// gives a refusal in every case, so it cannot allow a start.
+//
+// not-qualified means that assertion 10 is itself a problem: a result of it is
+// not ok, and managedJudge gives fewer problems for a copy of the report in
+// which every result of assertion 10 is ok and nothing else is changed. A
+// result of it that the build excuses adds no problem, so the reason is then
+// that of the check that refused the start.
+func refusalReason(full assert.Report, inside int, spec assert.Spec, problems []string) (reason wire.StartReason, words string) {
+	passed, open := full, false
+	passed.Results = slices.Clone(full.Results)
+	for i := range passed.Results {
+		if r := &passed.Results[i]; r.Number == 10 && r.Status != assert.StatusOK {
+			r.Status, open = assert.StatusOK, true
+		}
+	}
+	if open {
+		if _, rest := managedJudge(passed, spec); len(rest) < len(problems) {
+			return wire.StartNotQualified, "assertion 10 is not ok"
 		}
 	}
 	for _, r := range full.Results[:inside] {
 		if r.Status == assert.StatusFailed {
-			return refused(wire.StartInsideFailed, "an inside check failed"+why)
+			return wire.StartInsideFailed, "an inside check failed"
 		}
 	}
-	return refused(wire.StartOutsideFailed, "the outside checks do not allow the start"+why)
+	return wire.StartOutsideFailed, "the outside checks do not allow the start"
 }
 
 // maxProblemText bounds the text of the judgement's problems that a refusal
@@ -781,15 +929,27 @@ func problemText(problems []string) string {
 // release (the daemon's receipt is then uncertain); a byte that arrives while
 // the decision is pending writes no frame. Only a read that completes
 // after the mark and before the write itself is taken for one after the release.
+//
+// A strict delivery also needs its claimed supervision in every wait and check,
+// and the authority's confirmation before released (releaseSupervision).
 func (h *holder) release() error {
-	sctx, cancel := context.WithCancel(h.ctx)
+	base, lapsed := h.ctx, (<-chan struct{})(nil) // nil is never ready
+	if s := h.supervision; s != nil {
+		base, lapsed = s.ctx, s.ctx.Done()
+	} else if h.cfg.seams.strictDelivery != nil {
+		return refused(wire.StartNoRelease, "a strict delivery has no release supervision")
+	}
+	unsupervised := func() error {
+		return refused(wire.StartNoRelease, "the release supervision ended before the release")
+	}
+	sctx, cancel := context.WithCancel(base)
 	defer cancel()
 	served := make(chan error, 1)
 	go func() { served <- h.cfg.Status.JudgedServed(sctx) }()
 	timer := h.cfg.After(servedLimit)
 	select {
 	case err := <-served:
-		if err != nil {
+		if err != nil && h.supervisionHolds() {
 			return refused(wire.StartDaemonSilent, "the judged answer was not served")
 		}
 	case <-h.gateDone:
@@ -798,8 +958,12 @@ func (h *holder) release() error {
 		return h.starterEnded()
 	case <-timer:
 		return refused(wire.StartDaemonSilent, "no judged answer was served in time")
+	case <-lapsed:
 	}
 	cancel()
+	if !h.supervisionHolds() {
+		return unsupervised()
+	}
 	if gone, err := h.cfg.Link.Gone(); err != nil || !gone {
 		return refused(wire.StartNoRelease, "start.sock is not gone")
 	}
@@ -813,7 +977,12 @@ func (h *holder) release() error {
 	}
 	sum := sha256.Sum256(h.line)
 	req := ReleaseRequest{ProfileDigest: h.pl.Digest, SpecDigest: h.pl.Digest, ReportSHA256: hex.EncodeToString(sum[:]), Waiver: h.waiver, Results: h.results}
-	askErr := h.decide(req)
+	// A loss since the last look, inside Gone included, asks nothing: the
+	// watcher that cancels base may not have run yet.
+	if !h.supervisionHolds() {
+		return unsupervised()
+	}
+	askErr := h.decide(base, req)
 	var frame []byte
 	frameErr := askErr
 	if askErr == nil {
@@ -831,6 +1000,8 @@ func (h *holder) release() error {
 		return err
 	}
 	switch {
+	case !h.supervisionHolds():
+		return unsupervised()
 	case askErr != nil:
 		return refused(wire.StartNoRelease, "the release seam gave no release")
 	case frameErr != nil:
@@ -862,17 +1033,34 @@ func (h *holder) release() error {
 	if h.cfg.seams.afterChecks != nil {
 		h.cfg.seams.afterChecks(h.gateDone)
 	}
-	h.releasing.Store(true)
-	if _, err := h.gate.Write(frame); err != nil {
-		return refused(wire.StartGateUnclosed, "the release frame could not be written")
+	// The last look before a strict release: the peers, the caller's
+	// cancellation and the authority.
+	if h.supervision != nil {
+		if err := h.beforeJudgement(); err != nil {
+			return err
+		}
 	}
-	if h.gate.CloseWrite() != nil {
-		return refused(wire.StartGateUnclosed, "the gate's sending side could not be shut")
+	h.releasing.Store(true)
+	if h.supervision != nil {
+		if err := h.writeSupervised(frame); err != nil {
+			return err
+		}
+	} else {
+		if _, err := h.gate.Write(frame); err != nil {
+			return refused(wire.StartGateUnclosed, "the release frame could not be written")
+		}
+		if h.gate.CloseWrite() != nil {
+			return refused(wire.StartGateUnclosed, "the gate's sending side could not be shut")
+		}
 	}
 	select {
 	case <-h.gateDone:
 	case <-h.cfg.After(endLimit):
 		return refused(wire.StartGateUnclosed, "the gate did not end after the release")
+	case <-lapsed:
+	}
+	if !h.supervisionHolds() {
+		return refused(wire.StartGateUnclosed, "the release supervision ended after the write, so the release is uncertain")
 	}
 	switch {
 	case !h.gateAfter:
@@ -884,7 +1072,13 @@ func (h *holder) release() error {
 		// Only end of file proves the inside probe closed its end.
 		return refused(wire.StartGateUnclosed, "the gate did not end after the release")
 	}
-	h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartReleased})
+	if err := h.confirmRelease(); err != nil {
+		return err
+	}
+	// Under supervision a phase that was not taken is not a confirmed release.
+	if err := h.cfg.Status.Set(wire.StartStatus{Phase: wire.StartReleased}); err != nil && h.supervision != nil {
+		return refused(wire.StartGateUnclosed, "the released phase was not set, so the release is uncertain")
+	}
 	h.gate.Close()
 	return nil
 }
@@ -896,8 +1090,16 @@ func (h *holder) release() error {
 // (Releaser). Once the ask returned, the watcher is stopped and has exited
 // before decide returns, so that from then on the sequence's goroutine alone
 // looks at the readers and writes the gate.
-func (h *holder) decide(req ReleaseRequest) error {
-	actx, cancel := context.WithCancel(h.ctx)
+func (h *holder) decide(ctx context.Context, req ReleaseRequest) error {
+	return h.withPeers(ctx, func(ctx context.Context) error {
+		return (&releaseAsk{r: h.cfg.Release}).ask(ctx, req)
+	})
+}
+
+// withPeers cancels a synchronous operation when either reader ends.
+// The caller checks both readers again after the watcher exits.
+func (h *holder) withPeers(ctx context.Context, fn func(context.Context) error) error {
+	actx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	returned, stopped := make(chan struct{}), make(chan struct{})
 	go func() {
@@ -910,7 +1112,7 @@ func (h *holder) decide(req ReleaseRequest) error {
 		case <-returned:
 		}
 	}()
-	err := (&releaseAsk{r: h.cfg.Release}).ask(actx, req)
+	err := fn(actx)
 	close(returned)
 	<-stopped
 	return err

@@ -1,19 +1,19 @@
 # Maturity
 
-This table describes [release 0.0.21](../CHANGELOG.md#0021---2026-12-15), including the managed lead changes introduced in 0.0.20.
+This table describes [release 0.0.22](../CHANGELOG.md#0022---2026-12-29).
 
 | Capability | Status | Source |
 | --- | --- | --- |
-| Deterministic dispatch coordinator with fake boundaries | Library | [README maturity](../README.md#maturity) |
-| Guarded SQLite journal; production durability unqualified | Library | [README maturity](../README.md#maturity) |
+| Deterministic dispatch coordinator with fake boundaries | Library | [Status in detail](status.md#maturity) |
+| Guarded SQLite journal; production durability unqualified | Library | [Status in detail](status.md#maturity) |
 | Linux/amd64 SQLite default-VFS settlement harness; qualification needs the strict host gate | Scratch only | [Settlement guide](../qualification/sqlitesettlement/README.md) |
 | Static Linux/amd64 host observations and opt-in lead-mirror template checks | Scratch only | [Host observations](qualification-host.md), [mirror harness](qualification-lead-mirror.md) |
 | Typed command contracts and codecs | Library | [Application contracts](design/application-contracts.md) |
-| Encrypted cursor codec | Library | [README maturity](../README.md#maturity) |
+| Encrypted cursor codec | Library | [Status in detail](status.md#maturity) |
 | Controller-handoff model and independent verifier; bounded synthetic results only | Library | [Controller qualification](../qualification/controllerhandoff/README.md) |
 | Codex mock tests; live attachment unqualified | Library | [Codex qualification](qualification-codex.md) |
-| Production orchestration service, runner, authenticated durable admission and provider execution | Proposed | [README maturity](../README.md#maturity) |
-| Released CLI | Proposed | [README maturity](../README.md#maturity) |
+| Production orchestration service, runner, authenticated durable admission and provider execution | Proposed | [Status in detail](status.md#maturity) |
+| Released CLI | Proposed | [Status in detail](status.md#maturity) |
 | Released console | Proposed | [Console guide](terminal-console.md) |
 | Console `--demo`, `--attach` live scratch holder, and `--daemon DIR` read-only daemon view | Scratch only, untagged, provisional | [Console guide](terminal-console.md) |
 | Scratch lead control in the console with an `ataniq_canary` daemon | Scratch only | [Console guide](terminal-console.md#lead-control-scratch-daemon-only) |
@@ -52,15 +52,17 @@ This table describes [release 0.0.21](../CHANGELOG.md#0021---2026-12-15), includ
 | Render broker, local witness and anchor relay, provisional and unqualified | Scratch only | [Render broker](render-broker.md) |
 | Version 3 managed inputs pin the skill manifest and instruction file. Older inputs report unpinned skills. | Library | [Release 0.0.20](../CHANGELOG.md#0020---2026-12-15) |
 | Root lists an enrolled, provisioned lead at the desk with `admin define`, `ataniq_devlaunch` | Scratch only | [Dev launch guide](../qualification/devlaunch/README.md) |
+| Root retires the closed launches of a project at rest with `admin retire`, `ataniq_devlaunch` | Scratch only | [Dev launch guide](../qualification/devlaunch/README.md#runtime-files-and-the-admin-retire) |
 | Dev agent, seat and configuration kits | Scratch only | [Dev launch guide](../qualification/devlaunch/README.md) |
+| Dev remove kit: root removes one managed project by a confirmed plan and the owner's word file | Scratch only | [Dev launch guide](../qualification/devlaunch/README.md#removing-a-project) |
 | Deploy dev binaries to the scratch machine and update their pins | Scratch only | [Dev launch guide](../qualification/devlaunch/README.md) |
 | Dev unit-proof harness; host proof is separate | Scratch only | [Release 0.0.19](../CHANGELOG.md#0019---2026-12-04) |
 | Waiver-use audit, `ataniq_devlaunch`, root only | Scratch only | [Release 0.0.19](../CHANGELOG.md#0019---2026-12-04) |
 | Dev witness build, `ataniq_devlaunch`; keys, slot and certificate are the owner's | Scratch only | [Dev launch guide](../qualification/devlaunch/README.md) |
 | Phone approval of authority-host releases (WebAuthn over NFC) | Proposed | [Outward keys](outward-keys.md) |
 | Peer federation | Proposed | [Federation](federation.md) |
-| Provider feature packs | Proposed | [Architecture decisions](../README.md#architecture-decisions) |
-| Persistent supervisors bound to Qargi projects and skillsets; other custom agents | Proposed | [Qargi and Ataniq](architecture.md#qargi-and-ataniq) |
+| Provider feature packs | Proposed | [Architecture decisions](status.md#architecture-decisions) |
+| Persistent general-purpose supervisors, bound to a Qargi project and skillset for software; other custom agents | Proposed | [Qargi and Ataniq](architecture.md#qargi-and-ataniq) |
 | Requested agent creation from sealed skills and pinned hashes, with seat cards | Proposed | [Qargi and Ataniq](architecture.md#qargi-and-ataniq) |
 | Host-side request channel to Qargi gates for a managed lead | Proposed | [Qargi and Ataniq](architecture.md#qargi-and-ataniq) |
 | Creation proof before lead migration, with tamper refusal and retirement | Proposed | [Qargi and Ataniq](architecture.md#qargi-and-ataniq) |
@@ -76,5 +78,5 @@ build tag, if any. Library means shipped code exercised through tests as a
 foundation, not an owner capability. Proposed means planned or ruled but not
 yet available as the capability named. A row moves only when its source changes.
 
-Open questions: the audience, the scope line, where the new agents' memory and
-scheduling live, and whether Qargi freezes its guard.
+The open question is whether Qargi freezes its guard. The answered ones are in
+[Qargi and Ataniq](architecture.md#qargi-and-ataniq).

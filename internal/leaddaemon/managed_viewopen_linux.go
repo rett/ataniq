@@ -20,9 +20,9 @@ import (
 // ViewTokens is what view.open needs of the desk control; *deskcontrol.Desk
 // has both methods.
 type ViewTokens interface {
-	// IssueView returns a single-use view token for target t, bound to the
+	// IssueView returns a single-use view token for the selected launch on the
 	// live control connection conn of p.
-	IssueView(p deskcontrol.Principal, conn clientapi.ConnID, t deskcontrol.Target) (string, error)
+	IssueView(p deskcontrol.Principal, conn clientapi.ConnID, ref deskcontrol.TargetRef) (string, error)
 	// State returns what the desk control holds of p, its lock included.
 	State(p deskcontrol.Principal) deskcontrol.State
 }
@@ -40,8 +40,8 @@ type ViewOpen struct {
 // of every target of h whose ID starts with "lead2/", and served here; every
 // other operation passes to h unchanged.
 //
-// view.open takes params exactly {"v":1} and answers {"v":1,"token":T}, a
-// view token of the calling control connection for that target. It is
+// view.open takes {"v":2,"launch":ID} and answers {"v":1,"token":T}, a
+// token of the calling control connection for that target and launch. It is
 // refused "forbidden" (a fixed text) without a principal or a connection in
 // the context, for a target h does not list, for other params, while the
 // principal is locked (checked before any token is issued: a lock refuses
@@ -85,8 +85,8 @@ func (h viewOpenHandler) HandleManaged(ctx context.Context, target, op string, p
 	}
 	p, ok := clientapi.PrincipalFromContext(ctx)
 	conn, connOK := clientapi.ConnFromContext(ctx)
-	if !ok || !connOK || h.tokens == nil || !strings.HasPrefix(target, viewOpenTargetPrefix) ||
-		viewwire.DecodeOpenParams(params) != nil {
+	launch, err := viewwire.DecodeOpenParams(params)
+	if !ok || !connOK || h.tokens == nil || !strings.HasPrefix(target, viewOpenTargetPrefix) || err != nil {
 		return nil, viewOpenForbidden
 	}
 	caps, err := h.inner.Capabilities(ctx)
@@ -99,7 +99,8 @@ func (h viewOpenHandler) HandleManaged(ctx context.Context, target, op string, p
 	if h.tokens.State(p).Locked {
 		return nil, viewOpenForbidden
 	}
-	token, err := h.tokens.IssueView(p, conn, deskcontrol.Target(target))
+	ref := deskcontrol.TargetRef{Target: deskcontrol.Target(target), Launch: deskLaunchOf(launch.Epoch, launch.Intent)}
+	token, err := h.tokens.IssueView(p, conn, ref)
 	switch {
 	case errors.Is(err, deskcontrol.ErrTooManyTokens):
 		return nil, viewOpenBusy

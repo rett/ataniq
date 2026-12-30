@@ -40,11 +40,169 @@ An approved and confirmed dev desk start that passes preflight reaches the
 home bind and can start the holder and the lead.
 See the [managed desk guide](desk-control.md).
 
+### Managed control status
+
+A successful `ataniqd status` means the read-only daemon answered. Managed
+runs add a line such as
+
+```text
+managed-controls journal=ready desk=ready admin=ready seat_gate=ready
+```
+
+`status --json` gives the four strings in the top-level `managed_controls`
+object. Ordinary and older daemons omit it. Absence gives no evidence of
+control readiness. The daemon logs the same line once at startup after
+launching its listener goroutines. Later status requests take a fresh
+snapshot without opening a store or contacting a peer.
+
+- `ready` means the control journal opened and remains available. A ready
+  listener also required successful local setup and no observed server
+  exit. The desk needs a mapped principal.
+- `disabled` means the optional seat gate or admin socket was omitted.
+  A named admin socket still needs a desk and seat trust to serve.
+- `degraded` means a required component is unavailable. Journal failure
+  degrades all configured controls. Check the startup and listener logs.
+- `unknown` means the journal was busy. Retry status before relying on it.
+
+These are local observations. They give no assurance of successful accepts,
+seat connectivity, pairing, current home state, waiver validity or permission
+to start a lead. A startup line can become stale. Read-only status and the
+reconcile result remain available independently of control readiness.
+
+### Managed control journal recovery
+
+Managed startup opens only a provisioned control store. An empty folder,
+a leftover `daemon.lock` or an identity by itself cannot establish a new
+installation. On a fresh root `ataniqd init --managed` creates the identity,
+the gate and control folders, the control journal and its seal under the
+state folder and daemon locks. The registry, gate, control folder and pin
+must all be absent. A [clean restore](federation.md#restore-an-instance)
+provisions control under the same locks during `init --restored`, when
+the new incarnation is issued. Run `init --managed` next to verify it.
+
+Both `init --managed` and `init --restored` require a clean absolute path
+with no symbolic links. The daemon user must be able to read and search
+every ancestor. The state folder must belong to that user and have mode
+exactly 0700, with no special bits such as setgid. Before writing the
+daemon lock or identity, init uses
+`openat2` to check that the path still names the locked state folder.
+
+With an existing identity, `init --managed` checks the registry and
+verifies the sealed control store using the existing daemon lock. A
+failure during first-start registry setup can leave a registry directory
+or an empty file. Once the cause is resolved, retry with the same sealed
+store. Partial control initialization requires owner review.
+
+The private 0600 `control.pin` in the state folder binds the authority
+and incarnation to the journal inode, journal ID and SHA-256 of the
+complete format 2 journal. Startup verifies the closed pin and history,
+including agreement with `key-add.used`, before opening for append. It
+syncs a new run and an unsealed pin before handing off any control
+listener. Every live checkpoint syncs the journal and then the pin, which
+stays unsealed throughout service. After listeners and workers finish,
+a healthy shutdown writes and syncs `control.pin.tmp` with the
+[spending evidence](desk-control.md#after-a-managed-restart), renames it
+over the live pin and syncs the state folder. A leftover temporary file
+also prevents recovery.
+
+A crash, lost store, missing seal, broken journal or inconsistent marker
+leaves the desk, admin listener and seat gate off, even when the last
+visible journal line looks complete. Check `managed_controls` and the
+daemon log for `desk: off` even when status succeeds. For rollback, run
+`ataniqd check-key-add-rollback --managed CONFIG` as the configured
+daemon user. It checks the configured instance, takes the existing
+daemon lock read-only and verifies the sealed history against the
+configured UID, authority and incarnation. Either a failure or key-add
+history vetoes key-add rollback. Keep the service stopped through replacement.
+
+There is no automatic adoption of existing unpinned installations, older
+pins or copied journals, and no in-place migration or reset command.
+Preserve the stopped instance and all approval and receipt evidence for
+owner review. Do not remove markers, regenerate the pin or copy a journal
+over another. Even a byte-identical copy on a new inode requires review.
+The pin relies on the private state root. It cannot detect coordinated
+rollback of all state or a writer able to forge both files.
+
+### Managed send checks
+
+In the dev launch build with a verified waiver of phase 2 at startup, the
+managed desk also serves `lead.send`, which hands one message to a running
+lead's holder (see
+[managed sends](desk-control.md#managed-sends-dev-launch-build)). The daemon
+reads the waiver again at each send and refuses the send when the waiver no
+longer permits it. The question whether a lead's holder takes messages, asked
+for `window.status`, for a window request that names send and before a send's
+admission, has one bound of 300 ms for the connection and the answer together
+(the in-memory reads of the directory and the registry before them are not cut
+off, and a question whose reads ran past the bound is a no)
+and connects once, without the 20-second retries of the dial: a missing,
+refused or silent holder is "takes no messages" at once. The status read then
+offers no send and fails for nothing, so the desk keeps its session and its
+stop. Every other holder call keeps the 20-second connect and the 30-second
+control exchange. A send refused before its admission is answered
+`send-refused` with a reason word (`waiver`, `rate`, `not-offered`,
+`no-session`, `window` or `admission`) and admits and writes nothing; see
+[refused before admission](desk-control.md#refused-before-admission). The log
+line `send: on` says that the desk was composed
+with send. If the control journal's sends cannot be read, the line is
+`send: off` with the reason, and no window can allow send. Every other build,
+and a phase 1 waiver, composes no send.
+
+The daemon reads the holder's answer into the receipt. `done` is only a submitted
+message, and `not-done` only an answer that says that nothing of this message was
+written, or that the holder takes no messages. Two reasons speak of text in the
+lead's composer:
+
+- `composer`, with `not-done`: the composer holds text that a send does not remove.
+  No byte was written.
+- `earlier-removed`: the holder wrote keys to take its own earlier text out of the
+  composer (`keys` in its answer). With `done` that text was removed and then this
+  message was submitted, so a `done` can have a reason. With `not-done` a check
+  refused after the keys. The reason then stands in place of the holder's own word,
+  `not-ready` or `blocked`.
+
+Keys change nothing of an `uncertain` answer. No version of an agent has a removal
+key yet, so no receipt says `earlier-removed` today (see
+[Removing the caller's own text](lead-injection.md#removing-the-callers-own-text)).
+A receipt speaks of its own send only. The journal keeps the outcome of the send
+that left the text. See
+[the results of a send](desk-control.md#results).
+
+### Managed interrupt checks
+
+In the same build and under the same waiver of phase 2 at startup, the managed
+desk also serves `lead.interrupt`, which asks a running lead's holder once to
+write its interrupt key. A desk can use it only while a control window that the
+owner approved lists `interrupt`, and a window may list it only while the
+holder's status says that the lead takes one (`takes_interrupt`). The daemon
+reads the waiver and asks the holder again at each interrupt. A view plays no
+part, since it can show the last picture of a lead whose output hangs. An
+interrupt refused before its admission is answered `interrupt-refused` with a
+reason word (`waiver`, `rate`, `not-offered`, `no-session`, `window` or
+`admission`) and admits and writes nothing; `rate` means that the lead's last
+interrupt was less than five seconds ago. Without a window that lists it, the
+answer is `forbidden`. An admitted interrupt has one receipt: `done` when the
+holder wrote the key, which says nothing about what the lead did with it,
+`not-done` when nothing was written, and `uncertain` otherwise. The daemon never
+tries again, and an uncertain interrupt locks nothing. The question whether the
+holder takes an interrupt has the bound and the single connect of the send's
+question, and a status read or a window request that asks both shares one bound
+of 300 ms. The request of an admitted interrupt connects once too and has five
+seconds in all: a holder that is gone, or that does not answer in that time,
+leaves the interrupt `uncertain`. The log line `interrupt: on` says that the
+desk was composed with interrupt, which does not depend on the control journal's
+sends.
+Every other build, and a phase 1 waiver, composes none and answers
+`lead.interrupt` as an unknown operation.
+
+### Managed start checks
+
 In the dev launch build, after the seat approves a start and before the home
 binds it, the daemon's start preflight checks that the role is a lead and its
 registry entry belongs to this daemon. The waiver must be valid for this
-instance and project, allow a phase 1 start and list the checks this build
-lacks (`assertion-10`, `s3-provider-facts` and `s6-qualification`). The dev
+instance and project, be of phase 1 or 2 (both allow a start) and list the
+checks this build lacks (`assertion-10`, `s3-provider-facts` and
+`s6-qualification`). The dev
 accounts must exist and the daemon must run as its own user. Each preflight
 reads the current user mappings from the host's root-owned `/etc/passwd`.
 Any malformed row, or two accounts sharing a name or a UID anywhere in the file,
@@ -150,8 +308,11 @@ ataniqd activation check
 ataniqd seat-gate init|pins [--state-dir DIR]
 ataniqd genesis list [--state-dir DIR]
 ataniqd genesis handoff TAG [--state-dir DIR]
+ataniqd-devlaunch lead-handover
 ```
 
+`lead-handover` is in the dev launch build only (see
+[which daemon can take the leads back](#which-daemon-can-take-the-leads-back)).
 `--owner-channel`, `--seat-gate`, `seat-gate` and `genesis` are in the tagged
 build only (see [the owner channel](#the-owner-channel-tagged-build-only) and
 [the guided interview at the desk](#the-guided-interview-at-the-desk)).
@@ -168,7 +329,7 @@ build only (see [the owner channel](#the-owner-channel-tagged-build-only) and
 | `status --json` | off | Print the status result as JSON. |
 | `activation draft --config CONFIG` | the build's fixed path of the managed configuration (`/etc/ataniq/managed.json` in a release build) | The managed configuration the draft reads. |
 | `activation draft --project P` | none, required | A project of the scope, under the home's ledger authority. Give it once per project; the same project twice is refused. |
-| `activation draft --phase 1\|2` | none, required | The phase: 1 (view, start, stop, brake) or 2 (adds send and interrupt). |
+| `activation draft --phase 1\|2` | none, required | The phase: 1 (view, start, stop, brake) or 2 (also permits send and interrupt, which only the dev launch build serves). |
 | `activation draft --epoch N` | none, required | The activation epoch, a decimal of at least 1 without sign or leading zero; one higher than the installed record's. |
 | `activation draft --release NAME` | none, required | The release name of the executables. |
 | `activation draft --profile-digest HEX` | none, required | A qualified managed sandbox profile digest; once per digest. |
@@ -211,9 +372,10 @@ default root, `init` can omit `--state-dir`. See the
 
 For a managed root, use `ataniqd init --managed --state-dir DIR`
 so the daemon can create its version 3 journal with the home pins at first start.
-Managed init reports `journal=none` when the journal is absent and
+Managed init reports `journal=none` when the lead registry is absent and
 `journal=existing` for an empty file or this instance's version 3 journal.
-It refuses a version 1 or 2 journal and preserves its contents.
+It refuses a version 1 or 2 registry and preserves its contents.
+Both successful results require [sealed control](#managed-control-journal-recovery).
 
 For an ordinary, scratch or canary root, use `ataniqd init --state-dir DIR`.
 For scratch and canary, use the config's `state_root` after provisioning its
@@ -355,10 +517,566 @@ daemon lock) to the end of the process and exits with code 19. The listener
 was closed by then, so the socket is gone.
 
 It does not stop a lead or any unit, and it signals nothing. A lead that runs
-when the daemon goes away keeps running. A SIGKILL or a crash skips all of it;
+when the daemon goes away keeps running. What the next daemon does with a
+managed lead is in
+[the next section](#leads-that-run-on-over-a-planned-restart). A SIGKILL or a crash skips all of it;
 the kernel releases the locks, and a socket file may stay behind, which the
 next daemon removes after it holds both locks. A lock file that stays behind is
 no obstacle: the lock is the `flock`, not the file.
+
+### Leads that run on over a planned restart
+
+Only the dev launch build does this. Every other build, and every restart that
+is not a planned one, ends each managed lead as
+[the next section](#ending-the-managed-leads-of-one-instance-while-the-daemon-is-down)
+says of the next daemon start.
+
+**What a planned restart is.** A restart is planned when root has installed the
+next activation record before the daemon stops. That record must be valid, have
+a higher epoch, name the build of the daemon that starts next, and otherwise
+differ from the record that the running daemon started with only in the builds,
+the time of signing and the end of the waiver. A deploy does that. So does a
+renewal of the waiver that is followed by a restart by hand. A restart by hand
+with no new record, a plain stop, a crash and a reboot are not planned, and
+neither is a restart after any other change of the record, for example of the
+phase or of the projects.
+
+**What happens.** The daemon that stops writes one file,
+`DAEMON_RUN/lead-handover.v1`, mode 0600, with the launch secrets of the leads
+that run. It writes it only in memory storage, and only if a lead can be kept.
+Its log then says
+
+```text
+lead handover: written for 2 lead(s) and the record of epoch 8
+```
+
+or `lead handover: none: CODE` with the reason, such as `record-same` for a
+restart without a new record. The next daemon takes the file at its start, as
+soon as it holds both locks, and removes it before it uses anything of it. It
+can use the file once, on the same boot, within 120 seconds, and only if it is
+the build and has the record that the file names. The host's
+`kernel.yama.ptrace_scope` must be 2 or more, as for every start of a lead.
+Before it serves, the daemon checks each lead of the file, for 5 s in all: the
+control journal and the registry are as the daemon before left them, no stop of
+the lead is ordered or in doubt, both units are the recorded ones, and the
+holder and the daemon prove to each other that they know the launch's secret. A
+lead that passes every check is taken back. Every other lead is closed with the reason `daemon-restart`, as after any
+other restart. The log has one line for each lead and one with the numbers:
+
+```text
+restart: 2 managed launch(es) may still hold a unit or an open name; each is closed (daemon-restart) unless it is taken back before the daemon is ready, and its role refuses a start until then
+managed reattach of alpha/lead, launch 3/INTENT: reattached
+managed reattach of beta/lead, launch 5/INTENT: closed unit-differs
+managed-leads handed=2 reattached=1 closed=1
+```
+
+`handed` counts the leads in the file, `reattached` those that were taken back
+and `closed` the launches that the daemon now closes, also those that were in no
+file. The last line is there at every start. The codes after `closed` are:
+
+| Code | Why the lead was not taken back |
+| --- | --- |
+| `no-handover` | There was no file, or it does not name the lead. |
+| `handover-bad` | The file is incomplete, has an old format or an invalid boot deadline, belongs to another instance or names an unsupported holder version. |
+| `handover-stale` | The file is of another boot, is older than 120 seconds or is from the future. |
+| `handover-waiver`, `handover-build` | The file is for a daemon with another activation record, or for another build. |
+| `handover-unsafe` | The file or its folder is not private to the daemon or not in memory storage, or the file could not be removed. |
+| `ptrace-floor` | `kernel.yama.ptrace_scope` of the host is below 2 or cannot be read. Then no lead is taken back, and no start is possible either. |
+| `handover-pin` | The control journal is not open, or it has changed since the file was written, for example because another daemon ran in between. |
+| `registry-cut` | The registry lost its last line. |
+| `launch-differs` | The registry does not show this launch as the role's current one with both units observed, or the end of its waiver cannot be right. |
+| `stop-ordered`, `stop-uncertain` | A stop of the lead was ordered, or one has no known outcome. |
+| `scope` | The waiver does not cover the project. |
+| `waiver-ended` | The waiver that the lead was started under has ended. |
+| `unit-differs`, `launcher-unavailable` | A unit is gone or is not the recorded one, or the launcher did not say. |
+| `holder-unreachable`, `holder-peer`, `holder-proof` | The holder did not answer, is not the recorded process, or the proof of the secret failed. |
+| `not-released`, `ended` | The holder does not show the lead as released, or shows that it has ended. |
+| `not-taken` | The checks ran out of time, the start was ended, or something else had begun to act on the lead. |
+
+A file that is there and cannot be used also has a line of its own,
+`lead handover: not used: CODE: ` and the reason.
+
+A start that is refused, or that is ended before it takes the file, removes the
+file too, because nobody may use it any more. The file can stay only in these
+cases:
+
+- The daemon is killed or crashes before it takes the file.
+- The daemon that starts is from before this behaviour (see below).
+- The start cannot read its configuration, and so does not know the folder.
+- The start is by another user than the daemon's, also by root. It is refused
+  and touches nothing.
+- Another daemon holds the daemon lock. The file is then the business of that
+  daemon.
+- The file cannot be removed. The log then says so, with the reason.
+
+The next start of a daemon that knows the file takes it or removes it.
+
+#### Which daemon can take the leads back
+
+A lead's holder goes on with the build that it was started with, so a daemon can
+meet a holder that is older than itself. Each dev launch build states what it can
+take back: the number of the file's format, and the range of versions of the
+launch authentication, the proof between the daemon and a holder, of which the
+holder must have one. A build says it without being installed. The command reads
+no file and needs no configuration:
+
+```console
+$ ataniqd-devlaunch lead-handover
+lead-handover format=2 auth=3-3
+```
+
+A running daemon says the same of itself in its log, once after the
+`managed-controls` line and again every 10 minutes after the line of the waiver:
+
+```text
+managed-handover format=2 auth=3-3
+```
+
+Compare the two before a restart. The next daemon can take over every lead of the
+running one if the formats are equal and the range of the next one holds the
+whole range of the running one. A running daemon has only leads whose holder is
+in its own range, so the holders need not be asked. A build that does not know the
+command prints its usage and exits 2: it takes no lead back. The lines say what
+the builds can do, not what will happen to a lead. Each lead must still pass
+every check above.
+
+**What this means for the owner.**
+
+- A deploy puts a running lead under a new daemon without a new card. The start
+  that was approved goes on; nothing is started and nothing is approved again.
+- The lead's holder goes on with the build that it was started with, and so does
+  the lead. Only a new start uses the new build.
+- The lead still ends with the waiver that it was started under, however often
+  the daemon restarts. A renewal does not move that end. The daemon then stops
+  that lead alone and logs `stop ROLE who=expiry: stopped`. If the waiver of the
+  daemon ends first, every lead ends with it.
+- The daemon measures the time left when it accepts its startup waiver. The
+  launcher measures it independently at the first start under that waiver.
+  Each adds that time to the boot clock (`CLOCK_BOOTTIME`), which counts time
+  asleep. Each starts stopping the lead when either the wall clock reaches
+  `not_after` or the boot clock reaches its limit. Setting the clock forward
+  can end a lead early. Setting it back grants no extra time.
+- The daemon sends its limit with the holder start. The launcher uses the
+  earlier of the two limits and saves it as `boot_limit_ns` in the start line
+  of the waiver-uses record. It keeps that limit across launcher restarts on
+  the same boot. For a start from an older build it can only measure the time
+  left when it opens the record.
+- After the first start with `boot_limit_ns`, a launcher from before this field
+  does not trust the waiver-uses record. It refuses every start with
+  `record-rollback` and does not watch the expiry. Deploy a build that knows the
+  field to repair this. Do not edit or remove the record.
+- Format 2 of `lead-handover.v1` carries each lead's original wall and boot
+  deadlines. The new daemon checks the boot identity and refuses a boot limit
+  already due at writing or more than seven days away. It checks both deadlines
+  again before taking the lead back. A format 1 file has no boot limit, so the
+  daemon discards it and closes those leads.
+- **To end all leads at a restart, stop them at the desk first** (see
+  [managed lead stops](desk-control.md#managed-lead-stops)). A lead that is
+  stopped, or whose stop is ordered, is never taken back. Do not count on a
+  deploy to end a lead.
+- A daemon from before this behaviour, for example after a rollback, does not
+  look for the file and leaves it where it is. It closes every lead. The file is
+  useless after 120 seconds, and the next daemon that knows it removes it.
+
+### Ending the managed leads of one instance while the daemon is down
+
+This is a runbook for the owner. **It has not been run on a host.** What it
+says about the daemon comes from the code and from tests against fakes. What it
+says about stopping a slice rests on how systemd treats a slice, which no test
+of this repository covers: the [unit proof](../qualification/devlaunch/README.md#unit-proof)
+shows a workload stopping with its holder and says nothing of a slice. A release
+daemon runs no managed lead yet (see [the top of this guide](#what-this-is-and-is-not)),
+so on a release host the listing in step 2 finds nothing.
+
+**When.** The daemon cannot be started and a lead must end. With a running
+daemon the desk's stop is the way: it proves the stop and records it (see
+[managed lead stops](desk-control.md#managed-lead-stops)). The procedure here
+ends units and proves and records nothing. In the dev launch build the launcher
+also ends open leads by itself when the waiver's deadline passes (see
+[the desk guide](desk-control.md#managed-start-requests)); this procedure is for
+a lead that must end sooner.
+
+**Who.** The owner, by hand, as root, on an AI host. An agent never runs it. On
+the scratch machine, who may type it is for the
+[dev launch guide](../qualification/devlaunch/README.md#who-runs-what), which names
+no such step today. The dev build's names differ; the table under "The names"
+gives both builds.
+
+**The names.** The launcher starts the holder and the workload of every launch
+as one-use units of the system manager, `ataniq-m2-<32 hex digits>-holder.service`
+and `ataniq-m2-<32 hex digits>-workload.service`, and puts each in the slice of
+its instance: `ataniq-INST16.slice` with the release names and
+`ataniq-dev-INST16.slice` with the dev names. `INST16` is the first 16 hex digits
+of the daemon's authority. The unit names are digests and say nothing of the
+instance, so the slice is the only mark of it. No unit file the install kits
+write is placed in these slices. systemd puts a slice named with dashes below
+the slice of the name before its last dash, so the release slice is a child of
+`ataniq.slice` and the dev slice a child of `ataniq-dev.slice`; stop neither
+parent.
+
+The executables sit in the layout's folder, which is not in `PATH`, so every
+command below names its folder. The names in capitals stand for the values of
+this table, and most are the install kit's:
+
+| Name | Release names | Dev launch names |
+| --- | --- | --- |
+| `LIB_DIR`, the folder of the executables | `/usr/lib/ataniq` | `/usr/lib/ataniq-devlaunch` |
+| `DAEMON_EXE`, the daemon | `ataniqd` | `ataniqd-devlaunch` |
+| `LAUNCHER_EXE`, the launcher | `ataniq-launcher` | `ataniq-launcher-devlaunch` |
+| `DAEMON_USER`, the daemon's account | `ataniqd` | `ataniqd-dev` |
+| `DAEMON_UNIT` | `ataniqd.service` | `ataniq-dev-daemon.service` |
+| The desk and admin socket units of the daemon | `ataniqd-desk.socket`, `ataniqd-admin.socket` | `ataniq-dev-desk.socket`, `ataniq-dev-admin.socket` |
+| `LAUNCHER_SOCKET` and `LAUNCHER_UNIT` | `ataniq-launcher.socket`, `ataniq-launcher.service` | `ataniq-dev-launcher.socket`, `ataniq-dev-launcher.service` |
+| `INSTANCE_SLICE`, the slice of the instance, with `INST16` filled in | `ataniq-INST16.slice` | `ataniq-dev-INST16.slice` |
+| `LAUNCHER_INSTANCES`, the launcher's instances folder | `/etc/ataniq/launcher/instances` | `/etc/ataniq-devlaunch/launcher/instances` |
+| The managed configuration | `/etc/ataniq/managed.json` | `/etc/ataniq-devlaunch/managed.json` |
+| `DAEMON_STATE` and `DAEMON_RUN`, as the kit makes them | `/var/lib/ataniqd`, `/run/ataniqd` | `/var/lib/ataniq-devlaunch-daemon`, `/run/ataniq-devlaunch-daemon` |
+
+The state and runtime folders in use are the `state_dir` and `runtime_dir` of the
+managed configuration; read them there. The names come from
+[`internal/hostlayout`](../internal/hostlayout/layout.go) and the install kit's
+names files (`deploy/ai-host/names/`).
+
+1. **Check the daemon and the instance.** The daemon's unit (`DAEMON_UNIT`) must
+   not be active. If the desk socket or the root admin socket is enabled, a
+   connection to it makes systemd try to start the daemon (see
+   [the install kit](../deploy/ai-host/svc-users/INSTALL.md)). As the daemon's
+   own account, never as root (the command exits 10), print the authority and
+   the incarnation (see [what `identity export` prints](#what-identity-export-prints)):
+
+   ```sh
+   runuser -u DAEMON_USER -- LIB_DIR/DAEMON_EXE identity export --state-dir DAEMON_STATE
+   ```
+
+   `INST16` is the first 16 digits of the authority. Root's launcher knows the
+   instance by a file `INST16.conf` in `LAUNCHER_INSTANCES`. Its `authority`
+   line must start with `INST16` and its `incarnation` line must be the one
+   printed. If the incarnation differs, read the last part of this section
+   first. If the folder holds more than one file, the host serves more than one
+   instance, and the full slice name is all that separates them. If you cannot
+   run `identity export`, do not guess: take `INST16` from whoever set the
+   instance up.
+2. **List what runs.**
+
+   ```sh
+   systemctl status INSTANCE_SLICE
+   systemctl list-units --all 'ataniq-m2-*'
+   ```
+
+   The first shows the units in this slice, the second every one-use unit of
+   every instance on the host. For each unit of the first that you mean to end,
+   `systemctl show -p Slice -p User UNIT` must show `INSTANCE_SLICE` and a
+   holder or workload account of a lead. A unit of another slice is not yours:
+   stop here. Keep the list: the registry's proof text will name the same units.
+   With no unit, there is nothing to end; go to step 5.
+3. **Stop the slice.**
+
+   ```sh
+   systemctl stop INSTANCE_SLICE
+   ```
+
+   Type the whole name of `INSTANCE_SLICE`, never a shorter one or a pattern. It stops every unit in
+   the slice: the holder and the workload of every lead of the instance. A unit
+   gets SIGTERM and, after the unit's `TimeoutStopSec` of 2 s, SIGKILL (see
+   [properties of a unit](#properties-of-a-unit)). A workload is ordered after
+   its holder, so systemd stops it first.
+4. **Check.** Repeat both listings. No unit of the slice may be loaded. If one
+   is, run the stop once more. If it stays, leave the daemon down and report it;
+   do not go on by other means (see "What not to do").
+5. **Then** do nothing to a record or a folder. When the daemon can be started,
+   start it as usual.
+
+**What it ends, and what it does not touch.** It ends the workload and the holder
+of every lead of the instance, whether or not the registry knows of them. It
+does not touch the home, the seat, the witness, the launcher or the render
+units, nor the daemon's unit (it runs in `system.slice`), nor any record or
+folder.
+
+**What is lost, and what is kept.** Lost: the terminal session of every lead
+that ran, with its screen, the conversation in it and any work not yet saved to
+a file; and perhaps the holder's final record, since a holder that gets SIGKILL
+leaves none (see [the lead holder guide](lead-holder.md#managed-mode)). Nothing
+here promises that record, and this guide does not say what an agent keeps on
+disk for itself. Kept: the lead's work tree, the registry, the launcher's
+consumed record (its ledger), the launch folders under the instance's run
+folder and the control journal.
+
+**What the next daemon start does.** Only a build that runs managed mode does
+this, the dev launch build today. Its reconcile writes nothing for a managed
+role, so until the first close has finished `ataniqd status` still shows the
+state from before. Ask it once the daemon serves, as the daemon's own account,
+because the socket answers no other user (see [who may connect](#who-may-connect)):
+
+```sh
+runuser -u DAEMON_USER -- LIB_DIR/DAEMON_EXE status --socket DAEMON_RUN/daemon.sock
+```
+
+`DAEMON_RUN` is the `runtime_dir` of the managed configuration. A restart puts
+every managed role whose newest launch may still hold a unit or an open name in
+the closing set with the reason `daemon-restart`, and logs
+
+```text
+restart: 1 managed launch(es) may still hold a unit or an open name; each is closed (daemon-restart) unless it is taken back before the daemon is ready, and its role refuses a start until then
+```
+
+It starts nothing again. After a
+[planned restart](#leads-that-run-on-over-a-planned-restart) it takes back the
+leads that are proven to run on as they did, and these leave the set without a
+close. A lead whose units you ended here is not one of them.
+
+Once serving, the daemon tries each close at once and again every 10 s until it
+has the proof. Each try asks the launcher, for every unit of the launch, whether
+it is loaded; a unit that is not loaded is closed `gone` when the control group
+it recorded is proven empty or gone. It asks the home nothing. With both units
+closed, the role is shown `stopped`, with the reason `stopped` and the detail
+`stopped on request`, though nobody asked, and the launch is closed:
+
+```text
+role=demo/lead kind=lead state=stopped reason=stopped epoch=3 desired=stopped manager=ataniq detail="stopped on request"
+managed close of demo/lead, launch 3/INTENT (daemon-restart): closed; holder closed gone, workload closed gone, stopped true, still open false, uncertain false, retire retire-not-due
+```
+
+The first line is the status and the second the daemon's log; the values are
+synthetic. The registry's journal also holds the proof, `managed stop: ` and one part for each
+unit, such as `invocation ID gone, its control group proven empty`; `status`
+does not print it. A unit whose first sight was never recorded is closed
+`fenced` instead (nothing loaded, its go-file gone). The launch's folders stay
+(`retire-not-due`: its workload was sent) until the role's next start, which
+retires its earlier launches of the same boot before its bind. On the scratch
+machine root can ask for it when the project is at rest, with
+`ataniqd-devlaunch admin retire --project NAME` (see
+[the admin retire](../qualification/devlaunch/README.md#runtime-files-and-the-admin-retire)).
+On the desk, the
+lead's view ends with `no-launch` and the broker shows `View unavailable` (see
+[the managed view](desk-control.md#using-the-managed-view)). While the registry
+shows anything but `stopped`, `desired` or `ended`, the daemon answers a start
+request with `lead-running` ("the target must be stopped"). Once it shows
+`stopped` but the close is still held, the daemon refuses a start card with
+`restart-closing` and logs `start plan of ROLE: refused restart-closing`.
+A desk command admitted before the daemon went away and without an outcome is
+shown `uncertain` with the reason `daemon-restart` in the control journal. The
+close writes nothing there; keep the command's ID as
+[recovering a lost reply](desk-control.md#recovering-a-lost-reply) says.
+
+**A launch that was bound and never sent.** A launch the daemon bound and never
+requested has no unit to stop. Before the closes above, the daemon asks the
+launcher whether either of its two names was consumed, and asks it nothing
+else. If neither was, it closes the launch `abandoned` with the reason
+`never-sent`, and logs
+
+```text
+restart: the launch of demo/lead at role epoch 3 (sequence 7) was never sent: closed abandoned, never-sent
+```
+
+When the launcher answered at start-up, the close with the reason
+`daemon-restart` follows at once, and logs a `managed close` line like the one
+above, here with `holder not consumed, workload not consumed, stopped true` and
+`retire retire-not-due`. That close finds no open entry, so it writes nothing to
+the role. When the launcher answered only later, the daemon's next round writes
+the outcome and the log line above, and no close and no `managed close` line
+follow until the next restart; the role is shown the same either way.
+`ataniqd status` keeps showing it `starting` with the reason `launch-intent`,
+also after more restarts, and a start request is refused with `lead-running`.
+Nothing runs. A desk stop of that launch (see
+[managed lead stops](desk-control.md#managed-lead-stops)) shows the role
+`stopped`. If the launcher had consumed a name, the launch stays pending, its
+key is inhibited (`unit-without-record`), the owner is told, and the daemon logs
+
+```text
+restart: the launcher consumed a unit name of the launch of demo/lead at role epoch 3 (sequence 7): it stays pending and its key is inhibited
+```
+
+No close is made for it, so the log has no `managed close` line, and the role
+keeps refusing a start. If the launcher does not answer, nothing is written and
+the daemon asks again.
+
+**When a role stays `unknown`.** A try that cannot prove the stop logs its code
+(`launcher-unavailable`, `close-failed`, `still-open`, `name-open` or
+`close-unproven`) and shows the role `unknown` with the reason `stop-unproven`,
+or `unbound-unit` when a loaded unit of the launch's name is not shown to be the
+recorded one (it then gets no signal). The detail names the unit and the request
+that was refused or failed, not the property that did not match. Who tries again
+depends on who stopped the launch. A launch that the daemon closes by itself,
+after a start that failed or after a restart of the daemon, is tried again every
+10 s while the daemon runs. After the deadline of a dev waiver every open launch
+is stopped again each minute. A stop from the desk is not tried again by itself:
+stop the same launch once more for that. Each runs the same sequence and moves
+the role from `unknown` to `stopped` once the proof is made, and nothing else
+does: no command reaches `ResolveUnknown` (see
+[`ResolveUnknown`](#resolveunknown)). So a unit that stays loaded and unbound
+keeps its role `unknown` until it is gone. How the owner ends it is in
+[the next section](#ending-a-unit-that-does-not-match-its-launch). A launcher
+that reports its consumed record as not trusted refuses the consumed question,
+so the close cannot finish until root has repaired that record, which this guide
+does not cover. A role that stays `starting` with the reason `launch-intent` is
+not `unknown`: see "A launch that was bound and never sent" above.
+
+**A state this procedure does not clear.** Everything above assumes that the
+daemon which comes back has the incarnation and the home log that the launcher's
+instance file names. After a [restore](federation.md#restore-an-instance), which
+draws a new incarnation and starts a new registry, it has not. The launcher
+checks a stop against the instance file, so it refuses a stop of the old names,
+and the new registry holds no entry for them. They stay open at the launcher,
+which refuses the role's next start with `open-predecessor`; only root's settle
+closes the names of another incarnation or log, and stopping the slice does not.
+The slice must be stopped first, since the settle leaves a loaded unit open. The
+settle takes the consumed record's lock, so root runs it with the launcher's
+socket and service stopped, and starts the socket again afterwards:
+
+```sh
+systemctl stop LAUNCHER_SOCKET LAUNCHER_UNIT
+LIB_DIR/LAUNCHER_EXE settle --instance INST16
+systemctl start LAUNCHER_SOCKET
+```
+
+For each open name of the instance that belongs to another incarnation or
+log, it removes the go-file and closes the name `fenced` when its unit is not
+loaded; it reports a loaded unit, and a unit it cannot inspect, and leaves the
+name open (see [the settle](../internal/launcher/settle_linux.go)). One guide
+covers it for a dev host whose daemon folder was restored and whose home was
+enrolled again, under "The launcher" in [a daemon folder from before
+`control.pin`](../qualification/devlaunch/README.md#a-daemon-folder-from-before-controlpin).
+No guide describes the step for a production host. A home enrolled again leaves the instance file naming another
+log in the same way; this guide does not follow what the daemon's registry then
+shows.
+
+**What not to do.** Do not kill single processes, with `kill` or `systemctl
+kill`: the unit is what the launcher and the daemon check, and the proof asks for
+the unit's whole control group to be empty. Do not delete or move runtime
+folders: the launcher reads them under its trust rules and removes them itself
+when it retires a launch. The scratch machine's
+[remove kit](../qualification/devlaunch/README.md#removing-a-project) refuses
+while any of a project's are left, and names the admin retire. Do not edit a record, the registry's journal, the
+control journal and its pin, the launcher's consumed record or the waiver-uses
+record: each is chained or pinned, and a changed one stops the daemon or makes
+the launcher refuse every start (see [managed control journal recovery](#managed-control-journal-recovery)).
+Do not stop `ataniq.slice`, `ataniq-dev.slice` or a pattern of slice names.
+
+### Ending a unit that does not match its launch
+
+This is a runbook for the owner. **It has not been run on a host.** What it says
+about the daemon and the launcher comes from the code and from tests against
+fakes. No test of this repository covers how systemd ends and forgets these
+units. A release daemon runs no managed lead yet, the dev launch build does.
+
+**When.** The daemon runs, a lead was stopped or its start failed, and its role
+stays `unknown` with the reason `unbound-unit`: a unit with the launch's name is
+loaded, but it is not shown to be the unit of the launch. The launcher then
+sends it no signal and does not fence it, on purpose. So the lead may still run,
+and its role takes no start. For another reason see "When a role stays
+`unknown`" above. If the daemon cannot be started, use
+[the section above](#ending-the-managed-leads-of-one-instance-while-the-daemon-is-down).
+
+**Who.** The owner, by hand: step 6 at the desk, every other step as root on the
+AI host. An agent never runs it. For the scratch machine see "Who" in the
+section above.
+
+The names in capitals are those of the table in the section above. `UNIT` is one
+whole unit name. A step marked read-only changes nothing.
+
+1. **Read what the daemon shows (read-only).**
+
+   ```sh
+   runuser -u DAEMON_USER -- LIB_DIR/DAEMON_EXE status --socket DAEMON_RUN/daemon.sock
+   ```
+
+   Find the role's line: `kind=lead state=unknown reason=unbound-unit`. Its
+   `detail` names each unit that the stop could not close. Copy the line. At the
+   desk, copy the launch's epoch and its full intent, 32 digits. The detail is
+   that of the first stop that met such a unit: the daemon does not write it
+   again while the reason stays the same. So a unit that it names can be gone by
+   now. Step 2 shows that.
+2. **Write down why the unit does not match (read-only).** For each unit that
+   the detail names:
+
+   ```sh
+   systemctl show -p Id -p Names -p LoadState -p ActiveState -p Slice -p User -p Transient -p FragmentPath -p SourcePath -p DropInPaths -p BindsTo -p InvocationID -p ControlGroup UNIT
+   ```
+
+   Copy the whole output now: systemd forgets it when the unit ends. A unit that
+   matches shows this:
+
+   | Property | Value of a unit that matches |
+   | --- | --- |
+   | `Names` | `UNIT` and no other name |
+   | `Transient` | `yes` |
+   | `FragmentPath` | empty, or `/run/systemd/transient/UNIT` |
+   | `SourcePath`, `DropInPaths` | empty |
+   | `Slice` | `INSTANCE_SLICE` |
+   | `User` | the project's holder account, or its workload account |
+   | `BindsTo` | empty for a lead's holder; the holder's name for a workload |
+   | `InvocationID`, `ControlGroup` | not empty |
+
+   Mark each value that differs. A drop-in is one thing that makes a unit not
+   match. Whether it is the usual one is not known. If no value differs, note
+   that too: the name can run under another invocation than the recorded one,
+   which the status does not show. `LoadState=not-found` means that the unit has
+   ended by now: leave it out of step 4.
+3. **Decide (read-only).** Go on only with a unit that the detail names and
+   whose `Slice` is `INSTANCE_SLICE`. The `identity export` command in step 1 of
+   the section above gives `INST16` for that name. It changes nothing and works
+   while the daemon runs, so leave the daemon running. In any other case stop
+   here and report what you copied.
+4. **End the units (this changes the host).** First the workload, then the
+   holder, each by its whole name:
+
+   ```sh
+   systemctl stop UNIT
+   ```
+
+   The holder can end by itself once the workload is gone. `systemctl` then says
+   that it is not loaded, which is no fault here: the check below decides. This
+   ends the lead. What is lost and what is kept is the same as in the section
+   above, for this one lead. Then check, which is read-only:
+
+   ```sh
+   systemctl show -p LoadState -p ActiveState UNIT
+   ```
+
+   Each unit must show `LoadState=not-found`. The folder that `ControlGroup`
+   named in step 2, below `/sys/fs/cgroup`, must be gone, or its file
+   `cgroup.events` must say `populated 0`. If step 2 showed no `ControlGroup`,
+   only `LoadState` is checked. If the unit is gone and the folder still says
+   `populated 1`, a process of the lead is still there: report it, and do not go
+   on to step 6. If a unit is still loaded, stop it once more. If it stays,
+   report it and do not go on by other means.
+5. **Wait two minutes and read the status again (read-only)**, as in step 1. If
+   the role is `stopped`, go to step 7. That happens when the daemon was closing
+   the launch by itself, and its log (`journalctl -u DAEMON_UNIT`) then has a
+   line `managed close of` with the role and `closed`, or, after a dev waiver's
+   deadline, `stop ROLE who=expiry: stopped`. A stop from the desk is not tried
+   again by itself: then the role is still `unknown`, and step 6 is needed.
+6. **Stop the same launch once more, at the desk (this changes the role's
+   record).** The login that sent the first stop cannot do it: its receipt stays
+   `uncertain`, also after `r`, and the desk offers no `x` and no `b` for this
+   lead meanwhile. Copy the command's ID, leave the desk with `q` and log in
+   again. Select the lead and compare the epoch and the intent with your copy
+   from step 1. If they differ, stop and report. Then press `b`, which needs no
+   window but at least a minute since the last brake-stop of this lead, or `x` in
+   a newly approved window. The desk guide says not to submit a command again
+   after a lost reply. Here a second stop is safe: it names exactly this launch,
+   the daemon refuses it for any other, and nothing of the launch is loaded any
+   more. The daemon asks the launcher for the proof and sends no signal. You see
+   `done`, and the role is `stopped`. If it is `unknown` again, look once more at
+   each unit of step 4 with its read-only command. If one is loaded, begin again
+   at step 2. If none is, report the role's line. With `not-done` nothing was
+   stopped: report that too.
+
+   A restart of the daemon closes the launch too. Without a new activation
+   record it also ends every other managed lead, so use it only when no other
+   lead runs.
+7. **Before the next start, remove the reason (this can change the host).** A
+   reason that is still there makes the next launch fail in the same way. If
+   step 2 showed a drop-in, look at the file and at who put it there, which is
+   read-only. A file that somebody placed by hand on this host: move it out of
+   systemd's folders and run `systemctl daemon-reload`, which reads all unit
+   files again and stops nothing. A file that belongs to a package: leave it and
+   report it. If something else differed, or nothing, report what you copied in
+   step 2 before anybody starts this lead.
+
+**What not to do.** "What not to do" of the section above holds here too. Do not
+stop `INSTANCE_SLICE` while the daemon runs: that ends every lead of the
+instance. Do not use a pattern of unit names.
 
 ## The managed configuration and the activation record
 
@@ -1390,8 +2108,9 @@ feature. Its record carries:
 
 - the **parent**: the lead of its project, and the parent's epoch at launch;
 - the **feature**;
-- the **launch profile**: runtime and model, `claude` and `fable` when left
-  empty; the other profile fields are optional;
+- the **launch profile**: runtime and model, both required with no default:
+  a coordinator defined without one of them is refused and the message names
+  the field. The other profile fields are optional;
 - the **instance number** `n`, which is the coordinator's epoch: it grows by
   one for every launch and is never reused;
 - the **identity** `<project>-lead@e<parent epoch>:coord:<feature>:<n>`, for

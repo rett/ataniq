@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io/fs"
 	"net"
+	"net/netip"
 	"strings"
 	"sync"
 	"syscall"
@@ -141,6 +142,9 @@ func (r *fakeRecords) lookups() []recordAsk {
 
 // ---- the fake system ----
 
+// derivedResolv is the resolv.conf the fake host gives.
+const derivedResolv = "nameserver 203.0.113.53\n"
+
 // fakeSystem is a System that touches nothing: it answers from the world, keeps
 // a list of its calls and what it opened, and fails a call when told to.
 type fakeSystem struct {
@@ -172,6 +176,10 @@ type fakeSystem struct {
 	user      string
 	sysctl    string
 	assertSys *fakeAssertSystem
+	// hostID is the content of the host's machine id file, and hostIDErr why
+	// it cannot be read.
+	hostID    string
+	hostIDErr error
 	// hitCanary makes a connection to the canary right after it is made, as
 	// something that reached the host would.
 	hitCanary bool
@@ -192,11 +200,14 @@ type fakeSystem struct {
 	trailErr    error
 }
 
+// fakeHostID is a made-up host machine id. No output of a start may hold it.
+const fakeHostID = "00112233445566778899aabbccddeeff"
+
 func newFakeSystem(w *world) *fakeSystem {
 	s := &fakeSystem{
 		w: w, fail: map[string]error{}, failN: map[string]error{}, count: map[string]int{},
 		versions: ToolVersions{Kernel: "6.0-fake", Bwrap: "bubblewrap " + MinBwrapBindFD, Pasta: "pasta fake"},
-		lock:     fakeLock{held: true}, linger: fakeLinger{on: true}, user: "someone", sysctl: "0\n",
+		lock:     fakeLock{held: true}, linger: fakeLinger{on: true}, user: "someone", sysctl: "0\n", hostID: fakeHostID + "\n",
 		probeStatus: map[int]assert.Status{},
 	}
 	s.assertSys = &fakeAssertSystem{s: s}
@@ -259,11 +270,13 @@ func (s *fakeSystem) CheckMountPoints(in profile.Inputs) (mountpoints.Report, er
 	return mountpoints.Report{}, nil
 }
 
+// DeriveResolv gives a server that is not the one of drop-local/1, so that a
+// managed start that wrote a derived file would be seen by its bytes.
 func (s *fakeSystem) DeriveResolv() (sandboxnet.Result, error) {
 	if err := s.hit("DeriveResolv"); err != nil {
 		return sandboxnet.Result{}, err
 	}
-	return sandboxnet.Result{Content: []byte("nameserver 192.0.2.53\n")}, nil
+	return sandboxnet.Result{Content: []byte(derivedResolv)}, nil
 }
 
 func (s *fakeSystem) MakeBound(runtimeRoot, layoutRole string) (Bound, error) {
@@ -395,11 +408,20 @@ func (f *fakeAssertSystem) ReadFile(p string, limit int) ([]byte, error) {
 	if p == "/proc/sys/dev/tty/legacy_tiocsti" {
 		return []byte(f.s.sysctl), nil
 	}
+	if p == profile.HostMachineIDFile {
+		return []byte(f.s.hostID), f.s.hostIDErr
+	}
 	return nil, fs.ErrNotExist
 }
 func (f *fakeAssertSystem) Mounts() ([]assert.Mount, error) { return nil, errors.New("not a sandbox") }
 func (f *fakeAssertSystem) Environ() []string               { return nil }
 func (f *fakeAssertSystem) Dial(string, string, time.Duration) error {
+	return errors.New("no network in a test")
+}
+func (f *fakeAssertSystem) SendDatagram(netip.AddrPort) error {
+	return errors.New("no network in a test")
+}
+func (f *fakeAssertSystem) VsockConnect(uint32, uint32) error {
 	return errors.New("no network in a test")
 }
 func (f *fakeAssertSystem) LookupHost(string, time.Duration) ([]string, error) {
@@ -421,8 +443,47 @@ type fakeBound struct {
 	s      *fakeSystem
 	real   Bound
 	resolv []byte
+	passwd []byte
+	group  []byte
 	spec   []byte
-	closes int
+	covers int
+	// machineID is the content of the lead's machine id file, nil when none
+	// was made.
+	machineID []byte
+	closes    int
+}
+
+func (b *fakeBound) MakeEmptyCovers() error {
+	if err := b.s.hit("MakeEmptyCovers"); err != nil {
+		return err
+	}
+	b.covers++
+	if b.real != nil {
+		return b.real.MakeEmptyCovers()
+	}
+	return nil
+}
+
+func (b *fakeBound) MakeUserPlaces(machineID []byte) error {
+	if err := b.s.hit("MakeUserPlaces"); err != nil {
+		return err
+	}
+	b.machineID = machineID
+	if b.real != nil {
+		return b.real.MakeUserPlaces(machineID)
+	}
+	return nil
+}
+
+func (b *fakeBound) WriteUserFiles(passwd, group []byte) error {
+	if err := b.s.hit("WriteUserFiles"); err != nil {
+		return err
+	}
+	b.passwd, b.group = passwd, group
+	if b.real != nil {
+		return b.real.WriteUserFiles(passwd, group)
+	}
+	return nil
 }
 
 func (b *fakeBound) WriteResolv(c []byte) error {

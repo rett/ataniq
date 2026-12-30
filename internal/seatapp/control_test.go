@@ -185,7 +185,7 @@ func openWindowState() ControlState {
 	return ControlState{
 		Desks: []ControlDesk{{Principal: "desk:owner", Account: "ataniq-desk-owner",
 			Window: &ControlWindow{Epoch: 3, Opened: ctlTime("10:43:00"), Leads: 2, Operations: 14}}},
-		Pending:     []ControlItem{{ID: ctlStartID, Kind: "start", Principal: "desk:owner", Asked: ctlTime("11:55:00"), Expires: ctlTime("12:10:00")}},
+		Pending:     []ControlItem{{ID: ctlStartID, Kind: "start", Code: "R2D-9XK", Principal: "desk:owner", Asked: ctlTime("11:55:00"), Expires: ctlTime("12:10:00")}},
 		Credentials: []ControlCredential{{ID: "0123456789abcdef", Kind: "platform-passkey", Paired: ctlTime("08:00:00")}},
 	}
 }
@@ -265,7 +265,7 @@ func TestN4(t *testing.T) {
 		checkHeadersGet(t, "the control card page", w, "(self)")
 		page := w.Body.String()
 		wantAll(t, "the window card", page,
-			"Desk control · open a window",
+			"<p class=\"kicker\">Desk control · window</p>\n<h1 class=\"title\">Open a control window</h1>",
 			"tools home", "gate <span class=\"mono\">3f9a1c…e2</span>",
 			"ataniq-desk-owner", "desk:owner",
 			"desk session opened 11:41:55 UTC, 1 control connection",
@@ -299,7 +299,7 @@ func TestN4(t *testing.T) {
 		// replaces and the sends that become held.
 		renew := r.body(t, "/cards/"+ctlRenewID, s)
 		wantAll(t, "the renew card", renew,
-			"Desk control · renew the window", "R5T-8WD", "another window is open",
+			"<p class=\"kicker\">Desk control · renew</p>\n<h1 class=\"title\">Renew the control window</h1>", "R5T-8WD", "another window is open",
 			"epoch 3, opened 10:43:00 UTC · 14 operations", "Sends that become held", "tools / lead @ 9e8d7c…: 2",
 			"stop · start (each start needs its own card)", "2 waiting")
 	})
@@ -308,15 +308,19 @@ func TestN4(t *testing.T) {
 		r, f, s := controlRig(t, openWindowState())
 		page := r.body(t, "/cards/"+ctlStartID, s)
 		wantAll(t, "the start card", page,
-			"Start a lead", "tools home", "3f9a1c…e2", "ataniq-desk-owner", "desk:owner",
+			"<h1 class=\"title\">Start tools / lead once</h1>", "tools home", "3f9a1c…e2", "ataniq-desk-owner", "desk:owner",
 			"11:55:00 UTC", "under the window opened 10:43:00 UTC (epoch 3)",
 			"R2D-9XK",
 			"tools / lead @ 9e8d7c…", "the launch after <span class=\"mono\">12·a3f09c</span> (stopped)",
 			"generation 4 · binding 5e21b7c0…",
 			"revision 7 · sha256 <span class=\"mono\">5d1e…a0</span>",
-			"provider-a · build 2.1.119 · permission mode acceptEdits (class edit)",
-			"remote control off · workspace hooks off · hook settings read-only",
-			"profile lead-default rev 4 · egress provider-only rev 2",
+			"<dt>Provider</dt><dd>provider-a · build 2.1.119</dd>",
+			"<dt>Permission mode</dt><dd>acceptEdits (class edit)</dd>",
+			"<dt>Remote control</dt><dd>off</dd>",
+			"<dt>Workspace hooks</dt><dd>off</dd>",
+			"<dt>Hook settings</dt><dd>read-only</dd>",
+			"<dt>Network</dt><dd>egress provider-only rev 2</dd>",
+			"<dt>Sandbox profile</dt><dd>lead-default rev 4</dd>",
 			"tools/main", "provider budget: 62% of the day left",
 			"7777…77",
 		)

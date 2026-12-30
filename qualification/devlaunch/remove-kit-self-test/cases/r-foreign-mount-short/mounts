@@ -1,0 +1,14 @@
+21 1 0:21 / / rw,relatime shared:1 - ext4 /dev/sample-root rw
+22 21 0:22 / /proc rw,nosuid shared:2 - proc proc rw
+23 22 0:23 / /proc/sys/fs/binfmt_misc rw - autofs systemd-1 rw
+24 21 0:24 / /sys rw,nosuid shared:3 - sysfs sysfs rw
+25 24 0:25 / /sys/fs/cgroup rw - cgroup2 cgroup2 rw
+26 21 0:26 / /dev/shm rw,nosuid shared:4 - tmpfs tmpfs rw
+27 21 0:27 / /dev/pts rw,nosuid shared:5 - devpts devpts rw,mode=620
+28 21 0:28 / /run rw,nosuid shared:6 - tmpfs tmpfs rw
+29 21 0:29 / /tmp rw,nosuid shared:7 - tmpfs tmpfs rw
+30 21 0:30 / /mnt/share rw,relatime shared:8 - nfs4 sample-server:/share rw
+31 21 0:31 / /srv/data rw,relatime shared:9 - btrfs /dev/sample-data rw
+32 21 0:32 / /srv/devlaunch-sample/beta/cache rw shared:10 - tmpfs tmpfs rw
+33 21 0:33 / /media/stick rw - fuse.sshfs sample:/ rw
+40 21 0:40 /

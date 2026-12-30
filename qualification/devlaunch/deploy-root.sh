@@ -24,17 +24,26 @@
 # or query-failed-after (it works before the renames and fails after them);
 # the first line of a unit decides, and a unit with no line is one systemd does
 # not know (not-found inactive). The simulated query goes through the same
-# unit_parse as the real one.
+# unit_parse as the real one. For the daemon, simulated journal lines
+# carry INVOCATION PID before the message. The old ID is 32 a's and the
+# new ID 32 b's, both with PID 123 to exercise PID reuse. The managed units are
+# simulated by the lines whose UNIT starts with L_UNIT_PREFIX; a fourth word is
+# the unit's ACTIVESTATE after the restarts, or gone. A line "leads WORD" makes
+# their listing go wrong: query-failed, query-failed-after, or query-partial (no
+# end line); "leads raw TEXT" puts the line TEXT into it.
 #
 # check refuses a host that shows any production marker of internal/hostlayout
 # (the list below is CheckHost's, in its order), a host without the dev
 # folders the owner made, and a dev folder or an ancestor that is a symbolic
 # link, not the expected owner's or writable by group or others. When a render
-# service is running, check and install both require a waiver inside its
-# signing window, before not_after and the dev sunset.
+# service or the egress proxy's service (the render broker's executable, which
+# checks the same waiver at its start) is running, check and install both
+# require a waiver inside its signing window, before not_after and the dev
+# sunset. check also lists the managed units and prints the number of leads.
 #
 # install runs check again, then takes the stage (the lead's
-# HOME/STAGE folder: the manifest and exactly the eleven executables), copies
+# HOME/STAGE folder: the manifest and exactly the twelve executables, and
+# K_END_LEADS when the lead gave --end-leads), copies
 # each executable into a temporary file in the dev executable folder, checks
 # its hash against the manifest and its build information (a dev executable
 # carries exactly the dev tag, a shared one no tag; the release seat is judged
@@ -43,20 +52,21 @@
 # for K_SEAT_PLATFORM, -buildmode=exe, CGO_ENABLED=0, -trimpath and no tag), and
 # prepares, still before any rename, the
 # two pins of the owner's rulings of 2026-12-01: the launcher's digests file
-# (the manifest's eleven lines, the seat's among them) and, when the owner
+# (the manifest's twelve lines, the seat's and the intake's among them) and, when the owner
 # installed a dev waiver, the waiver with only the eight hashes of its builds
 # member replaced (the render pair put in after the probe's when the waiver
 # has none) and its activation_epoch raised by exactly one. The waiver goes through the
 # freshly copied daemon's set-builds command, run as the lead's own user
 # (never as root), and its output is checked here, byte for byte, before it is
-# used. The seat is not a party of the waiver: its hash is never an argument of
-# set-builds and never in the waiver. Then it renames everything into place,
-# restarts the dev service units that were already running, the dev seat's
-# and the render witness's and render broker's among them (a stopped unit stays
-# stopped, and a socket unit is never touched; the dev witness
-# is installed like the others but has no unit, so none is queried, restarted,
-# enabled or started for it), and looks for
-# the launcher's start line in its journal. It never installs a first waiver,
+# used. The seat and the intake are no parties of the waiver: their hashes are
+# never arguments of set-builds and never in the waiver. Then it renames everything into place,
+# restarts the dev service units that were already running, the dev seat's,
+# the render witness's, the render broker's and the egress proxy's among them
+# (a stopped unit stays stopped, and a socket unit is never touched; the dev
+# witness and the intake are installed like the others but no unit is queried,
+# restarted, enabled or started for either), and looks for
+# the launcher's start line and the restarted daemon's managed controls
+# in their journals. It never installs a first waiver,
 # never changes another member of the waiver, never names the production pins
 # file, configures nothing of the seat (no unit file, account, origin, gate
 # entry, pin, decision-guard folder or TLS front). A legacy candidate is refused if the
@@ -64,36 +74,68 @@
 # the seat journal requires the corresponding candidate's rollback synopsis.
 # Every start still needs the seat decision.
 #
-# The state of each of the six services is read before the first rename and
+# The leads. As the last look before the first rename, install lists the managed
+# units (the holder and the workload unit of every lead) and plans what the
+# daemon's restart does to them:
+#   none  no unit is loaded;
+#   keep  the new daemon can take the leads back: the running daemon says in its
+#         log, and the candidate by its command lead-handover, which leads each
+#         can take back. The formats are equal, the candidate's range holds the
+#         whole range of the running daemon, and a dev waiver is installed, whose
+#         new epoch makes the restart a planned one;
+#   end   everything else, a line that is missing or not understood too.
+# With end it refuses (leads-would-end) unless the stage holds K_END_LEADS, a
+# file with one fixed content. A listing that is not understood always refuses
+# (leads-unknown). After the restart the daemon's own line says how many leads it
+# took back and closed. closed counts the launches that were open in the daemon's
+# registry and were not taken back, so also a lead that was closing before the
+# deploy. With keep the daemon may have closed as many as the look found closing
+# (leads closing), and no more. The helper also lists the units again: every
+# holder must still run, and both must agree, or the install fails. The helper
+# stops no lead. It is one look: a lead that starts after it is not in the plan.
+#
+# The state of each of the seven services is read before the first rename and
 # after the restarts. Each read uses one query (systemctl show of LoadState and
 # ActiveState) whose exit status and output are both judged: a query that
 # failed, was cut short or said anything outside the known states is never
 # taken for a unit that is not there. Before the renames, a failed or
 # incomplete query refuses (unit-state), and so does a unit that is changing
 # state: the settled states are loaded and active, or any load state with
-# inactive or failed. A unit systemd reports as not found is not-installed, not
-# a refusal.
+# inactive or failed. A failed daemon always refuses before replacement.
+# An inactive unit systemd reports as not found is not-installed.
 #
 # Output, one item per line:
 #   helper-sha256 HEX           first in every mode
 #   check: ok
-#   installed NAME HEX          eleven lines, in order
+#   leads before N              the leads that run: the holder units that are
+#                               loaded and not closing or ended
+#   leads plan keep|end|none    install only, like the leads lines below
+#   leads holder-build same|differs   whether the candidate's holder, probe and
+#                               hook equal the installed ones
+#   leads closing N             the leads that were closing already: the holder
+#                               units that are loaded and closing or ended
+#   installed NAME HEX          twelve lines, in order
 #   pin digests written
 #   pin waiver written | pin waiver absent
 #   unit UNIT BEFORE AFTER ACTION   home, launcher, daemon, seat, render
-#                               witness, render broker; BEFORE and
-#                               AFTER are the active states read by a query
-#                               that succeeded in full; ACTION is restarted,
-#                               would-restart (self-test only), not-active or
-#                               not-installed
+#                               witness, render broker, egress proxy;
+#                               BEFORE and AFTER are the active states read by
+#                               a query that succeeded in full; ACTION is
+#                               restarted, would-restart (self-test only),
+#                               not-active or not-installed
 #   startline UNIT ok|missing|not-restarted
+#   controls UNIT ready|not-restarted
+#   leads after reattached R closed C | leads after not-restarted
+#   leads after no-line         a daemon that writes no such line; never with keep
 #   install: ok
 #   refused: CODE DETAIL        exit 2, nothing was renamed into place
-#   failed: DETAIL              exit 1 after a rename.
+#   failed: DETAIL              exit 1 after a rename. After failed: controls one
+#                               more line says that leads may run without a daemon.
 # A signal exits 2 before the first rename and 1 from it on.
 # CODE is one of production-host, no-dev-config, no-dev-libdir, unsafe-dir,
 # unsafe-file, not-sudo, stage, manifest, build-info, waiver, waiver-stale,
-# unit-state, busy, legacy-rollback, interrupted, usage, self-test-as-root.
+# unit-state, control-store, busy, legacy-rollback, leads-unknown, leads-would-end,
+# interrupted, usage, self-test-as-root.
 # POSIX sh only.
 
 # shellcheck disable=SC2034  # deploy.sh carries the same names block; not every name is used in both
@@ -121,11 +163,13 @@ L_WITNESS_EXE=ataniq-witness-devlaunch # hostlayout dev WitnessExe
 L_RENDER_EXE=ataniq-render-devlaunch # hostlayout dev RenderExe
 L_RENDER_WITNESS_EXE=ataniq-render-witness-devlaunch # hostlayout dev RenderWitnessExe
 L_DAEMON_UNIT=ataniq-dev-daemon.service # hostlayout dev DaemonUnit
+L_DAEMON_USER=ataniqd-dev # hostlayout dev DaemonUser
 K_DAEMON_STATE=/var/lib/ataniq-devlaunch-daemon # kit
 L_HOME_UNIT=ataniq-dev-home.service # hostlayout dev HomeUnit
 L_LAUNCHER_UNIT=ataniq-dev-launcher.service # hostlayout dev LauncherUnit
 L_RENDER_UNIT=ataniq-dev-render.service # hostlayout dev RenderUnit
 L_RENDER_WITNESS_UNIT=ataniq-dev-render-witness.service # hostlayout dev RenderWitnessUnit
+L_RENDER_EGRESS_UNIT=ataniq-dev-render-egress.service # hostlayout dev RenderEgressUnit
 L_START_WORDS='DEV LAUNCH MODE' # hostlayout dev StartLine
 K_DEV_TAG=ataniq_devlaunch # kit
 K_HELPER=ataniq-devlaunch-deploy # kit
@@ -134,6 +178,10 @@ K_SEAT_EXE=ataniq-seat # kit
 K_SEAT_UNIT=ataniq-dev-seat.service # kit
 K_SEAT_PATH=ataniq/cmd/ataniq-seat # kit
 K_SEAT_PLATFORM=linux/amd64 # kit
+K_INTAKE_EXE=ataniq-intake # kit
+L_UNIT_PREFIX=ataniq-m2- # hostlayout dev UnitPrefix
+K_END_LEADS=END-LEADS # kit
+K_END_LEADS_TEXT='end the running leads' # kit
 K_STATE=/var/lib/ataniq-devlaunch-seat # kit
 K_JOURNAL=$K_STATE/journal # kit
 
@@ -150,16 +198,20 @@ dir usr/lib/ataniq
 file etc/ataniq/roster-anchor
 '
 
-# The eleven executables, in the order of every list and output line: the four
+# The twelve executables, in the order of every list and output line: the four
 # dev ones, the three every build shares, the dev witness (a dev build too),
 # the render broker and the render witness (dev builds too), then the release
-# seat.
-EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE $L_WITNESS_EXE $L_RENDER_EXE $L_RENDER_WITNESS_EXE $K_SEAT_EXE"
+# seat and the release intake (untagged, judged as a shared executable). The
+# install addresses them by position (T_1 and H_1 on): a new one goes last.
+EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_PROBE_EXE $L_HOOK_EXE $L_DESK_EXE $L_WITNESS_EXE $L_RENDER_EXE $L_RENDER_WITNESS_EXE $K_SEAT_EXE $K_INTAKE_EXE"
 DEV_EXES="$L_DAEMON_EXE $L_HOLDER_EXE $L_LAUNCHER_EXE $L_HOME_EXE $L_WITNESS_EXE $L_RENDER_EXE $L_RENDER_WITNESS_EXE"
 # The units, in the order of the restarts: the render witness before the render
-# broker, which reaches it. Only these services are queried or restarted; their
-# socket units never are.
-UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT $K_SEAT_UNIT $L_RENDER_WITNESS_UNIT $L_RENDER_UNIT"
+# broker, which reaches it, and the egress proxy's service last. Only these
+# services are queried or restarted; their socket units never are. The egress
+# proxy's socket unit is not in the order because it holds the host port across
+# a deploy, so that no other account can take the port while the service
+# restarts.
+UNITS_ORDER="$L_HOME_UNIT $L_LAUNCHER_UNIT $L_DAEMON_UNIT $K_SEAT_UNIT $L_RENDER_WITNESS_UNIT $L_RENDER_UNIT $L_RENDER_EGRESS_UNIT"
 # The keys of the waiver's builds member, in their canonical order. The two
 # shared executables keep their names there; the other six are the release
 # names of the dev executables. The render pair (ataniq-render and
@@ -173,6 +225,18 @@ DEV_SUNSET=2027-01-30T00:00:00Z
 DEV_CLOCK_SKEW=300
 MAX_EPOCH=18446744073709551615
 STAGE_MAX=268435456 MANIFEST_MAX=4096 DIGESTS_MAX=65536 WAIVER_MAX=16384
+# The states that systemd defines.
+LOAD_STATES='stub loaded not-found bad-setting error merged masked'
+ACTIVE_STATES='active reloading inactive failed activating deactivating maintenance refreshing'
+# The line that ends a listing of the managed units, printed only if it succeeded.
+LEADS_END='leads: listed'
+# The fixed forms of the three lines about the leads, after their first words.
+# Every number has at most three digits and no leading zero.
+HANDOVER_FORM='^format=[1-9][0-9]?[0-9]? auth=[1-9][0-9]?[0-9]?-[1-9][0-9]?[0-9]?$'
+LEADS_FORM='^handed=(0|[1-9][0-9]?[0-9]?) reattached=(0|[1-9][0-9]?[0-9]?) closed=(0$|[1-9][0-9]?[0-9]?$)'
+# The seconds that a starting daemon may take to take its leads back, before it
+# writes its controls line: reattachAllBound of internal/leaddaemon.
+LEADS_BACK_SECONDS=5
 
 ME=deploy-root.sh
 MODE='' SELFTEST=0 ROOT='' STAGE='' UNITS_FILE='' JOURNAL_FILE='' OWNER='' STAGE_OWNER=''
@@ -182,6 +246,8 @@ first_copy=''
 # Which read of the units' states is under way, for the self-test's
 # query-failed-after: before the renames, or after the restarts.
 UNIT_PHASE=before
+# Whether the stage holds a valid K_END_LEADS.
+END_LEADS=0
 
 say() { printf '%s\n' "$@"; }
 # Invoked by the EXIT trap on success, refusal, failure and signal.
@@ -202,6 +268,12 @@ interrupted() {
 refuse() { say "refused: $*"; exit 2; }
 # failed DETAIL: something was renamed into place already.
 failed() { say "failed: $*"; exit 1; }
+# failed_controls DETAIL: the daemon did not come up as it must. Its leads do not
+# end with it.
+failed_controls() {
+  say "failed: controls $1" 'leads may run without a daemon, see "Ending a lead without the daemon" in the guide'
+  exit 1
+}
 trap cleanup EXIT
 trap 'interrupted' HUP INT TERM
 usage() { say "refused: usage $ME check|install, or $ME --self-test [--root DIR --stage DIR [--units FILE] [--journal FILE] check|install]"; exit 2; }
@@ -459,7 +531,7 @@ read_unit_states() {
   render_active=0
   UNIT_PHASE=before
   units=$UNITS_ORDER
-  if [ "$MODE" = check ]; then units="$L_RENDER_WITNESS_UNIT $L_RENDER_UNIT"; fi
+  if [ "$MODE" = check ]; then units="$L_DAEMON_UNIT $K_SEAT_UNIT $L_RENDER_WITNESS_UNIT $L_RENDER_UNIT $L_RENDER_EGRESS_UNIT"; fi
   for _u in $units; do
     _s=$(unit_state "$_u")
     _r=$?
@@ -469,7 +541,13 @@ read_unit_states() {
       'loaded active' | *' inactive' | *' failed') ;;
       *) refuse unit-state "$_u is $_s; deploy again when it has settled" ;;
     esac
-    if [ "$_s" = 'loaded active' ] && { [ "$_u" = "$L_RENDER_UNIT" ] || [ "$_u" = "$L_RENDER_WITNESS_UNIT" ]; }; then
+    if [ "$_u" = "$L_DAEMON_UNIT" ]; then daemon_before=${_s#* }; fi
+    if [ "$_u" = "$K_SEAT_UNIT" ] && [ "$_s" = 'loaded active' ] && [ "$daemon_before" = inactive ]; then
+      refuse unit-state 'a running seat requires a running daemon'
+    fi
+    # The egress proxy is the render broker's executable and checks the same
+    # waiver at its start, so its service counts as a render service here.
+    if [ "$_s" = 'loaded active' ] && { [ "$_u" = "$L_RENDER_UNIT" ] || [ "$_u" = "$L_RENDER_WITNESS_UNIT" ] || [ "$_u" = "$L_RENDER_EGRESS_UNIT" ]; }; then
       render_active=1
     fi
     eval "B_$(printf '%s' "$_u" | tr -c 'a-z0-9\n' '_')=\$_s"
@@ -540,7 +618,13 @@ do_check() {
     fi
     [ "$render_active" = 0 ] || check_render_waiver
   fi
+  # Install checks again after the candidate-specific rollback refusals.
+  if [ "$MODE" = check ]; then
+    check_control_store
+    leads_look || refuse leads-unknown "$LEADS_UNREAD"
+  fi
   say 'check: ok'
+  [ "$MODE" != check ] || say "leads before $LEADS_N"
 }
 
 # --- install ------------------------------------------------------------------
@@ -564,10 +648,10 @@ pin_ok() {
 # unknown key, a value outside the lists, an extra line. It prints nothing then.
 unit_parse() {
   [ "$1" = 0 ] || return 1
-  _up=$(printf '%s\n' "$2" | awk '
+  _up=$(printf '%s\n' "$2" | awk -v loads="$LOAD_STATES" -v actives="$ACTIVE_STATES" '
     BEGIN {
-      nl = split("stub loaded not-found bad-setting error merged masked", lv, " ")
-      na = split("active reloading inactive failed activating deactivating maintenance refreshing", av, " ")
+      nl = split(loads, lv, " ")
+      na = split(actives, av, " ")
       for (i = 1; i <= nl; i++) okl[lv[i]] = 1
       for (i = 1; i <= na; i++) oka[av[i]] = 1
     }
@@ -611,17 +695,43 @@ unit_sim() {
   return 0
 }
 
-# unit_state UNIT: prints "LOADSTATE ACTIVESTATE" and returns 0, or returns 1
+# Only a loaded, active main process can supply startup evidence.
+invocation_parse() {
+  awk '
+    /^LoadState=loaded$/ { l++ }
+    /^ActiveState=active$/ { a++ }
+    /^MainPID=[1-9][0-9]*$/ { p++; pid=substr($0,9) }
+    /^InvocationID=[0-9a-f]+$/ { i++; id=substr($0,14) }
+    END {
+      if (NR!=4 || l!=1 || a!=1 || p!=1 || i!=1 || length(id)!=32 || id ~ /^0+$/) exit 1
+      print id, pid
+    }'
+}
+
+# unit_state UNIT [invocation]: prints "LOADSTATE ACTIVESTATE" (or the
+# daemon invocation ID and main PID for a separate identity check).
+# The ordinary query returns 0 on success or returns 1
 # (the query failed) or 2 (it was incomplete), as unit_parse does, for the one
 # query: systemctl's, or the self-test's simulation of it. A query that went
 # wrong is never taken for a unit that is not there.
 unit_state() {
+  _identity=${2-}
   if [ "$SELFTEST" = 1 ]; then
     unit_sim "$1"
     _uo=$SIM_OUT _ur=$SIM_RC
+    if [ "$_identity" = invocation ]; then
+      _id=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
+      if [ "$UNIT_PHASE" = after ]; then _id=bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb; fi
+      _uo="$_uo${NL}InvocationID=$_id${NL}MainPID=123"
+    fi
   else
-    _uo=$(systemctl show -p LoadState -p ActiveState "$1" 2>/dev/null)
+    if [ "$_identity" = invocation ]; then set -- -p InvocationID -p MainPID "$1"; fi
+    _uo=$(timeout --kill-after=1 5 systemctl show -p LoadState -p ActiveState "$@" 2>/dev/null)
     _ur=$?
+  fi
+  if [ "$_identity" = invocation ]; then
+    [ "$_ur" = 0 ] && printf '%s\n' "$_uo" | invocation_parse
+    return
   fi
   unit_parse "$_ur" "$_uo"
 }
@@ -637,12 +747,13 @@ set_builds_self() (
   timeout 30 "$1" activation set-builds --ataniqd "$2" --ataniq-holder "$3" --ataniq-launcher "$4" --ataniq-probe "$5" --ataniq-hook "$6" --ataniq-home "$7" --ataniq-render "$8" --ataniq-render-witness "$9"
 )
 
-# Probe only a verified candidate copy, with the lead's privileges.
-candidate_help() (
+# candidate_run FILE ARG: probe only a verified candidate copy, with the lead's
+# privileges.
+candidate_run() (
   if [ "$SELFTEST" = 1 ]; then
-    timeout --kill-after=5 30 "$1" --help
+    timeout --kill-after=5 30 "$1" "$2"
   else
-    cd / && env -i PATH=/usr/bin:/bin LC_ALL=C timeout --kill-after=5 30 setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups --no-new-privs -- "$1" --help
+    cd / && env -i PATH=/usr/bin:/bin LC_ALL=C timeout --kill-after=5 30 setpriv --reuid="$SUDO_UID" --regid="$SUDO_GID" --clear-groups --no-new-privs -- "$1" "$2"
   fi
 )
 
@@ -687,6 +798,292 @@ has_key_add() {
   [ -n "$_ka_entry" ]
 }
 
+# Keep root out of the journal and pin contents. Check only fixed metadata,
+# without following service-owned links. A live v2 pin is one line, 200
+# bytes plus the decimal inode. A clean seal adds the clock and a digest.
+control_store_ok() (
+  for part in var var/lib "${K_DAEMON_STATE#/}"; do
+    if ! marker_hit file "$part"; then [ "$daemon_before" = inactive ]; exit; fi
+    [ ! -L "$ROOT/$part" ] && [ -d "$ROOT/$part" ] || exit 1
+    if [ "$part" != "${K_DAEMON_STATE#/}" ]; then safe_dir "$ROOT/$part"; fi
+  done
+  cd "$ROOT$K_DAEMON_STATE" || exit 1
+  entry=$(timeout --kill-after=1 5 find -P . -mindepth 1 -maxdepth 1 -printf x -quit) || exit 1
+  if [ -z "$entry" ]; then [ "$daemon_before" = inactive ]; exit; fi
+  # Resolve the kit account independently of the tree. First deploy can
+  # precede account creation. Self-tests use only the sample owner's UID.
+  if [ "$SELFTEST" = 1 ]; then
+    uid=$OWNER
+  else
+    uid=$(timeout --kill-after=1 5 id -u "$L_DAEMON_USER") || exit 1
+  fi
+  case $uid in '' | 0* | *[!0-9]*) exit 1 ;; esac
+  # Traverse only control, and emit no variable names or file data.
+  meta=$(timeout --kill-after=1 5 find -P . -maxdepth 2 \
+    \( -path . -o -path ./control -o -path ./gate -o -path ./control.pin \
+       -o -path ./control.pin.tmp -o -path ./control/control.v1.jsonl \
+       -o -path ./control/control.v1.jsonl.tmp \) -printf '%p %y %U %m %n %s %i\n' , \
+    ! -path . ! -path ./control -prune) || exit 1
+  printf '%s\n' "$meta" | awk -v active="$daemon_before" -v uid="$uid" '
+    { path=$1; kind=$2; owner=$3; mode=$4; links=$5; size=$6; inode=$7 }
+    NF!=7 || owner!=uid { exit 1 }
+    path=="." || path=="./control" || path=="./gate" {
+      if (kind!="d" || mode!="700") exit 1
+      dirs++; next
+    }
+    kind!="f" || mode!="600" || links!=1 { exit 1 }
+    path=="./control.pin" && size<=524288 { pin++; bytes=size; next }
+    path=="./control/control.v1.jsonl" && size>0 && size<=268435456 && inode~/^[0-9]+$/ {
+      journal++; live=200+length(inode); next
+    }
+    { exit 1 }
+    END {
+      if (dirs!=3 || pin!=1 || journal!=1) exit 1
+      # cleanValue adds a clock with at least one band (>=61 bytes),
+      # a 64-byte digest and two newlines. Only value fits a live run.
+      if (active=="active" ? bytes!=live : bytes<live+127) exit 1
+    }'
+)
+
+check_control_store() {
+  # In install mode give the candidate-specific rollback checks precedence.
+  [ "$daemon_before" != failed ] || refuse unit-state "$L_DAEMON_UNIT has failed"
+  control_store_ok >/dev/null 2>&1 || refuse control-store 'missing or unsafe managed control store; preserve state for owner review'
+}
+
+# daemon_lines ID PID WORD: the daemon's log lines that start with WORD, one of
+# managed-controls, managed-handover and managed-leads. Restrict journal evidence
+# to this boot and to the main process PID of the invocation ID. Two matching
+# records suffice to reject duplicates or an observed server exit.
+daemon_lines() {
+  if [ "$SELFTEST" = 1 ]; then
+    [ -n "$JOURNAL_FILE" ] && awk -v key="$1 $2 " -v word="ataniqd: $3" '
+      index($0,key word)==1 { print substr($0,length(key)+1); if (++n==2) exit }
+    ' "$JOURNAL_FILE"
+  else
+    timeout --kill-after=1 3 journalctl -q -b --no-pager -o cat -n 2 \
+      "_SYSTEMD_UNIT=$L_DAEMON_UNIT" "_SYSTEMD_INVOCATION_ID=$1" "_PID=$2" _TRANSPORT=stdout \
+      --grep="^ataniqd: $3" 2>/dev/null
+  fi
+}
+
+controls_ready() {
+  current=$(unit_state "$L_DAEMON_UNIT" invocation) || return 1
+  [ "${current% *}" != "${previous% *}" ] || return 1
+  attempt=0
+  while [ "$attempt" -lt $((10 + LEADS_BACK_SECONDS)) ]; do
+    evidence=$(daemon_lines "${current% *}" "${current#* }" managed-controls)
+    result=$?
+    if [ -n "$evidence" ]; then
+      [ "$result" = 0 ] &&
+        [ "$evidence" = 'ataniqd: managed-controls journal=ready desk=ready admin=ready seat_gate=ready' ] &&
+        confirmed=$(unit_state "$L_DAEMON_UNIT" invocation) && [ "$confirmed" = "$current" ]
+      return
+    fi
+    [ "$SELFTEST" = 0 ] && [ "$result" -le 1 ] || return 1
+    attempt=$((attempt + 1))
+    sleep 1
+  done
+  return 1
+}
+
+# --- the leads ----------------------------------------------------------------
+
+LEADS_UNREAD='the managed units cannot be listed, or the answer is not understood; so a lead may be running'
+
+# leads_sim: the self-test's simulation of the listing, from the units file.
+leads_sim() {
+  if [ -n "$UNITS_FILE" ]; then
+    [ -f "$UNITS_FILE" ] && [ -r "$UNITS_FILE" ] || return 1
+    awk -v pre="$L_UNIT_PREFIX" -v ph="$UNIT_PHASE" -v endl="$LEADS_END" '
+      { c1 = $1; c2 = $2; state = $3 }
+      c1 == "leads" && (c2 == "query-failed" || (c2 == "query-failed-after" && ph == "after")) { rc = 1 }
+      c1 == "leads" && c2 == "query-partial" { cut = 1 }
+      c1 == "leads" && c2 == "raw" { print substr($0, 11) }
+      index(c1, pre) == 1 {
+        if (ph == "after" && NF == 4) state = $4
+        if (state != "gone") print c1, c2, state, "sample", "a sample unit"
+      }
+      END { if (!rc && !cut) print endl; exit rc }' "$UNITS_FILE"
+  else
+    say "$LEADS_END"
+  fi
+}
+
+# leads_query: every managed unit that systemd has loaded, whatever its state,
+# and then the end line, which only a listing that succeeded prints.
+leads_query() {
+  if [ "$SELFTEST" = 1 ]; then
+    leads_sim
+  else
+    timeout --kill-after=1 5 systemctl list-units --all --full --plain --no-legend --no-pager "$L_UNIT_PREFIX*" 2>/dev/null &&
+      say "$LEADS_END"
+  fi
+}
+
+# leads_parse: the judgment of a listing on standard input. It prints the number
+# of loaded units, the number of leads, the number of the other loaded holder
+# units, whose leads are closing, and the name of each lead's holder unit.
+# A lead is a holder unit that is not closing or ended (deactivating, inactive,
+# failed). It fails for any line that is not NAME LOAD ACTIVE SUB with the name
+# of a managed unit and states that systemd defines, for a name that is there
+# twice, and unless the end line is there once and last. A name that systemd only
+# remembers (not-found inactive) is not loaded.
+leads_parse() {
+  awk -v pre="$L_UNIT_PREFIX" -v endl="$LEADS_END" -v loads="$LOAD_STATES" -v actives="$ACTIVE_STATES" '
+    BEGIN {
+      nl = split(loads, lv, " "); for (i = 1; i <= nl; i++) okl[lv[i]] = 1
+      na = split(actives, av, " "); for (i = 1; i <= na; i++) oka[av[i]] = 1
+    }
+    ended { bad = 1 }
+    $0 == endl { ended = 1; next }
+    {
+      unit = $1; loaded = $2; active = $3
+      stem = substr(unit, length(pre) + 1, 32); kind = substr(unit, length(pre) + 33)
+      if (NF < 4 || index(unit, pre) != 1 || length(stem) != 32 || stem ~ /[^0-9a-f]/ ||
+          (kind != "-holder.service" && kind != "-workload.service") || !(loaded in okl) || !(active in oka) || seen[unit]++) { bad = 1; next }
+      if (loaded == "not-found" && active == "inactive") next
+      units++
+      if (kind != "-holder.service") next
+      if (active == "deactivating" || active == "inactive" || active == "failed") closing++
+      else { n++; names = names " " unit }
+    }
+    END { if (bad || !ended) exit 1; print (units + 0) " " (n + 0) " " (closing + 0) names }'
+}
+
+# leads_look: one look at the managed units. It sets LEADS_UNITS, LEADS_N,
+# LEADS_CLOSING and LEADS_NAMES, or fails when the answer is not understood.
+LEADS_UNITS=0 LEADS_N=0 LEADS_CLOSING=0 LEADS_NAMES=''
+leads_look() {
+  _ll=$(leads_query) || return 1
+  _ll=$(printf '%s\n' "$_ll" | leads_parse) || return 1
+  # shellcheck disable=SC2086
+  set -- $_ll
+  LEADS_UNITS=$1 LEADS_N=$2 LEADS_CLOSING=$3
+  shift 3
+  LEADS_NAMES="$*"
+}
+
+# handover_parse WORDS: one line WORDS and HANDOVER_FORM on standard input, or
+# the same line more than once. It prints the format, the first and the last
+# number of the range. Two different lines and every other text fail.
+handover_parse() {
+  awk -v words="$1 " -v form="$HANDOVER_FORM" '
+    NR == 1 { line = $0 }
+    ($0 "") != (line "") { bad = 1 }
+    END {
+      rest = substr(line, length(words) + 1)
+      if (NR < 1 || bad || index(line, words) != 1 || rest !~ form) exit 1
+      split(rest, v, /[^0-9]+/)
+      if (v[3] + 0 > v[4] + 0) exit 1
+      print v[2], v[3], v[4]
+    }'
+}
+
+# candidate_handover: sets LEADS_NEW to what the verified candidate says of
+# itself, exactly one line, or fails.
+candidate_handover() {
+  LEADS_NEW=''
+  line=$(mktemp "$L_LIB/.help.XXXXXX") || refuse stage "cannot capture the candidate's lead-handover line"
+  addtmp "$line"
+  (ulimit -f 128 && candidate_run "$T_1" lead-handover) </dev/null > "$line" 2>/dev/null 9<&-
+  line_rc=$?
+  { line_text=$(head -c 129 < "$line"); } 2>/dev/null
+  line_size=$(stat -c %s -- "$line") || line_size=0
+  line_len=${#line_text}
+  rm -f -- "$line" || refuse stage "cannot remove the candidate's lead-handover line"
+  [ "$line_rc" = 0 ] && [ "$line_size" = $((line_len + 1)) ] || return 1
+  case $line_text in *"$NL"*) return 1 ;; esac
+  LEADS_NEW=$(printf '%s\n' "$line_text" | handover_parse lead-handover)
+}
+
+# leads_plan: sets LEADS_PLAN, and with end LEADS_WHY, from the look. The plan is
+# end until everything that keep needs is shown.
+LEADS_PLAN=none LEADS_WHY=''
+leads_plan() {
+  LEADS_PLAN=none
+  [ "$LEADS_UNITS" != 0 ] || return 0
+  LEADS_PLAN=end
+  LEADS_WHY='the daemon does not run'
+  [ "$daemon_before" = active ] || return 0
+  LEADS_WHY='no dev waiver is installed, so the restart is not a planned one'
+  [ -n "$NEW_W" ] || return 0
+  LEADS_WHY='the running daemon has no managed-handover line that can be used'
+  LEADS_OLD=$(daemon_lines "${previous% *}" "${previous#* }" managed-handover) || return 0
+  LEADS_OLD=$(printf '%s\n' "$LEADS_OLD" | handover_parse 'ataniqd: managed-handover') || return 0
+  LEADS_WHY='the candidate prints no lead-handover line that can be used'
+  candidate_handover || return 0
+  LEADS_WHY='the candidate cannot take back every lead of the running daemon'
+  # shellcheck disable=SC2086
+  set -- $LEADS_OLD $LEADS_NEW
+  if [ "$#" = 6 ] && [ "$1" = "$4" ] && [ "$5" -le "$2" ] && [ "$6" -ge "$3" ]; then LEADS_PLAN=keep; fi
+}
+
+# leads_build: prints same only if the candidate's holder, probe and hook are the
+# installed ones, byte for byte.
+leads_build() {
+  for _x in "$H_2 $L_HOLDER_EXE" "$H_5 $L_PROBE_EXE" "$H_6 $L_HOOK_EXE"; do
+    _f=$L_LIB/${_x#* }
+    if [ -L "$_f" ] || [ ! -f "$_f" ]; then say differs; return; fi
+    _c=$(sha256sum < "$_f" 2>/dev/null) || _c=''
+    if [ "${_c%% *}" != "${_x%% *}" ]; then say differs; return; fi
+  done
+  say same
+}
+
+# leads_count: the numbers of one managed-leads line on standard input: handed,
+# reattached, closed.
+leads_count() {
+  awk -v words='ataniqd: managed-leads ' -v form="$LEADS_FORM" '
+    { line = $0 }
+    END {
+      rest = substr(line, length(words) + 1)
+      if (NR != 1 || index(line, words) != 1 || rest !~ form) exit 1
+      split(rest, v, /[^0-9]+/)
+      if (v[3] + 0 > v[2] + 0) exit 1
+      print v[2], v[3], v[4]
+    }'
+}
+
+leads_failed() { failed "leads ended, or are not shown to run on: $1; the programs stay installed"; }
+
+# leads_after: what became of the leads, once the new daemon's controls line is
+# there. The daemon writes its managed-leads line before that one.
+leads_after() {
+  attempt=0
+  while :; do
+    evidence=$(daemon_lines "${current% *}" "${current#* }" managed-leads)
+    result=$?
+    if [ -n "$evidence" ] || [ "$SELFTEST" = 1 ] || [ "$attempt" -ge 2 ]; then break; fi
+    attempt=$((attempt + 1))
+    sleep 1
+  done
+  [ "$result" -le 1 ] || leads_failed "the daemon's log cannot be read"
+  if [ -z "$evidence" ]; then
+    [ "$LEADS_PLAN" != keep ] || leads_failed 'the daemon wrote no managed-leads line'
+    say 'leads after no-line'
+    return 0
+  fi
+  counts=$(printf '%s\n' "$evidence" | leads_count) || leads_failed "the daemon's managed-leads line is not understood"
+  # shellcheck disable=SC2086
+  set -- $counts
+  say "leads after reattached $2 closed $3"
+  [ "$LEADS_PLAN" = keep ] || return 0
+  [ "$3" -le "$LEADS_CLOSING" ] || leads_failed "the daemon closed $3"
+  held=$LEADS_NAMES
+  [ "$2" -ge "$LEADS_N" ] || leads_failed "the daemon took back $2 of $LEADS_N"
+  leads_look || leads_failed 'the managed units cannot be listed after the restart'
+  gone=0
+  for _u in $held; do
+    case " $LEADS_NAMES " in *" $_u "*) ;; *) gone=$((gone + 1)) ;; esac
+  done
+  [ "$gone" = 0 ] || leads_failed "$gone holder unit(s) are gone or closing"
+  confirmed=$(unit_state "$L_DAEMON_UNIT" invocation) && [ "$confirmed" = "$current" ] ||
+    leads_failed 'the daemon changed while the leads were counted'
+}
+
+# --- install, the steps -------------------------------------------------------
+
 do_install() {
   do_check
 
@@ -711,19 +1108,30 @@ do_install() {
   if [ "${_st% *}" != "$STAGE_OWNER" ] || [ $((0${_st#* } & 022)) -ne 0 ]; then
     refuse stage "the stage is not the lead's alone"
   fi
-  _want=$(printf '%s\n' MANIFEST $EXES | sort)
+  _end=''
+  if [ -e "./$K_END_LEADS" ] || [ -L "./$K_END_LEADS" ]; then _end=$K_END_LEADS; fi
+  _want=$(printf '%s\n' MANIFEST $EXES $_end | sort)
   _got=$(ls -A -q . | sort)
-  [ "$_got" = "$_want" ] || refuse stage "the stage holds other entries than the manifest and the eleven executables"
-  for _n in MANIFEST $EXES; do
+  [ "$_got" = "$_want" ] || refuse stage "the stage holds other entries than the manifest and the twelve executables"
+  for _n in MANIFEST $EXES $_end; do
     _cap=$STAGE_MAX
-    [ "$_n" != MANIFEST ] || _cap=$MANIFEST_MAX
+    if [ "$_n" = MANIFEST ] || [ "$_n" = "$K_END_LEADS" ]; then _cap=$MANIFEST_MAX; fi
     if [ -L "./$_n" ] || [ ! -f "./$_n" ]; then refuse stage "$_n is not a regular file"; fi
     _s=$(stat -c '%u %h %s' -- "./$_n") || refuse stage "cannot read $_n"
     staged_ok "$_s" "$_cap" || refuse stage "$_n is not the lead's, has another link or is too large"
   done
+  # The stage is the lead's, who can change a file after its check. So the reads
+  # below end after a time and a number of bytes.
+  # The last file's size counts the bytes that a shell variable cannot hold.
+  if [ -n "$_end" ]; then
+    _len=${#K_END_LEADS_TEXT}
+    _c=$(timeout 5 head -c 64 -- "./$_end" 2>/dev/null && echo .) && [ "$_c" = "$K_END_LEADS_TEXT$NL." ] &&
+      [ "${_s##* }" = $((_len + 1)) ] || refuse stage "$_end does not hold its one fixed content"
+    END_LEADS=1
+  fi
 
   # The manifest: read once, then held.
-  MAN=$(cat -- ./MANIFEST && echo .) || refuse manifest "cannot read it"
+  MAN=$(timeout 5 head -c "$MANIFEST_MAX" -- ./MANIFEST && echo .) || refuse manifest "cannot read it"
   MAN=${MAN%.}
   HASHES=$(printf '%s' "$MAN" | awk -v names="$EXES" '
     BEGIN { n = split(names, want, " ") }
@@ -731,14 +1139,14 @@ do_install() {
       if (NR > n || length($0) != 66 + length(want[NR]) || h ~ /[^0-9a-f]/ || substr($0, 65, 2) != "  " || substr($0, 67) != want[NR]) bad = 1
       out = out (NR > 1 ? " " : "") h }
     END { if (NR != n || bad) print "bad"; else print out }')
-  [ "$HASHES" != bad ] || refuse manifest "not the eleven lines HEX  NAME of the executables, in order"
+  [ "$HASHES" != bad ] || refuse manifest "not the twelve lines HEX  NAME of the executables, in order"
   _rebuilt='' _i=0
   for _n in $EXES; do
     _i=$((_i + 1))
     _h=$(printf '%s\n' "$HASHES" | cut -d' ' -f"$_i")
     _rebuilt="$_rebuilt$_h  $_n$NL"
   done
-  [ "$_rebuilt" = "$MAN" ] || refuse manifest "not exactly the eleven lines"
+  [ "$_rebuilt" = "$MAN" ] || refuse manifest "not exactly the twelve lines"
 
   # The executables, each into a temporary file of the dev folder.
   _i=0
@@ -817,7 +1225,7 @@ do_install() {
 
   help=$(mktemp "$L_LIB/.help.XXXXXX") || refuse stage "cannot capture the candidate usage"
   addtmp "$help"
-  (ulimit -f 128 && candidate_help "$T_1") </dev/null > "$help" 2>/dev/null 9<&-
+  (ulimit -f 128 && candidate_run "$T_1" --help) </dev/null > "$help" 2>/dev/null 9<&-
   daemon_rc=$?
   if [ "$daemon_rc" != 0 ] ||
      ! grep -Eq '^[[:space:]]*ataniqd check-legacy-rollback --managed CONFIG$' "$help"; then
@@ -838,7 +1246,7 @@ do_install() {
   if has_key_add "$K_JOURNAL" "$seat_detail"; then
     help=$(mktemp "$L_LIB/.help.XXXXXX") || refuse stage "cannot capture the seat usage"
     addtmp "$help"
-    (ulimit -f 128 && candidate_help "$T_11") </dev/null > "$help" 2>&1 9<&-
+    (ulimit -f 128 && candidate_run "$T_11" --help) </dev/null > "$help" 2>&1 9<&-
     seat_rc=$?
     if { [ "$seat_rc" != 2 ] && [ "$seat_rc" != 0 ]; } ||
        ! grep -Eq "^[[:space:]]*$K_SEAT_EXE check-journal-rollback --seat-journal DIR$" "$help"; then
@@ -847,6 +1255,20 @@ do_install() {
     rm -f -- "$help" || refuse stage "cannot remove the seat usage"
   fi
 
+  check_control_store
+  if [ "$daemon_before" = active ]; then
+    previous=$(unit_state "$L_DAEMON_UNIT" invocation) || refuse unit-state "$L_DAEMON_UNIT cannot identify running daemon"
+  else
+    state=$(unit_state "$L_DAEMON_UNIT") && [ "${state#* }" = inactive ] ||
+      refuse unit-state "$L_DAEMON_UNIT cannot confirm inactive daemon"
+  fi
+  # The leads: the look, the plan, and the refusal of a restart that ends them.
+  leads_look || refuse leads-unknown "$LEADS_UNREAD"
+  leads_plan
+  say "leads before $LEADS_N" "leads plan $LEADS_PLAN" "leads holder-build $(leads_build)" "leads closing $LEADS_CLOSING"
+  if [ "$LEADS_PLAN" = end ] && [ "$END_LEADS" = 0 ]; then
+    refuse leads-would-end "the daemon's restart would end the running leads: $LEADS_WHY; stop the leads at the desk first, or give deploy.sh --end-leads"
+  fi
   [ "$render_active" = 0 ] || check_render_waiver "$NEW_W"
 
   # Renames, in order: same file system, so a running process keeps its inode.
@@ -876,10 +1298,15 @@ do_install() {
   T0=''
   LAUNCHER_DONE=0
   for _u in $UNITS_ORDER; do
+    _b=''
     eval "_b=\$B_$(printf '%s' "$_u" | tr -c 'a-z0-9\n' '_')"
     _act=not-active
     case $_b in
       'loaded active')
+        if [ "$_u" = "$L_DAEMON_UNIT" ]; then
+          running=$(unit_state "$_u" invocation) && [ "$running" = "$previous" ] ||
+            failed_controls 'daemon invocation changed before restart'
+        fi
         if [ "$SELFTEST" = 1 ]; then
           _act=would-restart
         else
@@ -887,7 +1314,10 @@ do_install() {
             T0=$(date +%s.%N) || failed "cannot read the clock"
             T0=${T0%???}
           fi
-          systemctl try-restart "$_u" || failed "restart of $_u"
+          if ! systemctl try-restart "$_u"; then
+            [ "$_u" != "$L_DAEMON_UNIT" ] || failed_controls "restart of $_u"
+            failed "restart of $_u"
+          fi
           _act=restarted
         fi
         [ "$_u" != "$L_LAUNCHER_UNIT" ] || LAUNCHER_DONE=1 ;;
@@ -907,6 +1337,12 @@ do_install() {
     [ "$_r" != 1 ] || failed unit-state "$_u the state query failed after the restarts"
     [ "$_r" = 0 ] || failed unit-state "$_u the state query was incomplete after the restarts"
     say "unit $_u ${_b#* } ${_a#* } $_act"
+    if [ "$_u" = "$L_DAEMON_UNIT" ]; then
+      case "$daemon_before $_a" in
+        'active loaded active' | 'inactive '*' inactive') ;;
+        *) failed_controls 'daemon state changed during installation' ;;
+      esac
+    fi
   done
 
   # The launcher's start line.
@@ -927,6 +1363,13 @@ do_install() {
     done
   fi
   say "startline $L_LAUNCHER_UNIT $_sl"
+  if [ "$daemon_before" = active ]; then
+    controls_ready || failed_controls 'managed control startup missing, degraded or uncertain'
+    say "controls $L_DAEMON_UNIT ready"
+    leads_after
+  else
+    say "controls $L_DAEMON_UNIT not-restarted" 'leads after not-restarted'
+  fi
   say 'install: ok'
 }
 
@@ -939,14 +1382,22 @@ st_hex() { printf '%064d' 0 | tr 0 "$1"; }
 
 # st_tree NAME [noconf]: a clean sample tree NAME/root with the dev folders
 # (with noconf, the executable folder alone), and a stage NAME/stage with the
-# eleven executables and their manifest. The daemon is a script that prints
-# NAME/out; its tags line comes after its exit. The seat is a minimal ELF file
+# twelve executables and their manifest. The daemon is a script that prints
+# NAME/out, and for lead-handover NAME/handover; its tags line comes after its exit. The seat is a minimal ELF file
 # with the Go build information of the seat (st_elf), made at run time.
 st_tree() {
   _r=$STDIR/$1/root _s=$STDIR/$1/stage
   _dd=$_r${L_DIGESTS%/*}
   [ "${2-}" != noconf ] || _dd=$_r$L_LIB
   mkdir -p -- "$_r$L_LIB" "$_dd" "$_s" || st_fail "cannot make $1"
+  # Metadata only, as for an already provisioned store.
+  _state=$_r$K_DAEMON_STATE
+  mkdir -p "$_state/control" "$_state/gate" || st_fail "cannot make sample store"
+  chmod 0700 "$_state" "$_state/control" "$_state/gate"
+  printf 'sample\n' > "$_state/control/control.v1.jsonl"
+  _ino=$(stat -c %i -- "$_state/control/control.v1.jsonl") || st_fail "cannot read sample inode"
+  printf '%0200d%s' 0 "$_ino" > "$_state/control.pin"
+  chmod 0600 "$_state/control.pin" "$_state/control/control.v1.jsonl"
   for _n in $EXES; do
     if [ "$_n" = "$K_SEAT_EXE" ]; then
       st_elf "$_s/$_n" "$(st_text)"
@@ -957,7 +1408,7 @@ st_tree() {
       *) _tags="build$TAB-trimpath=true" ;;
     esac
     if [ "$_n" = "$L_DAEMON_EXE" ]; then
-      printf '#!/bin/sh\nif [ "$1" = --help ]; then echo "ataniqd check-legacy-rollback --managed CONFIG"; exit 0; fi\ncat -- %s\nexit 0\n%s\n' "$STDIR/$1/out" "$_tags" > "$_s/$_n"
+      printf '#!/bin/sh\nif [ "$1" = --help ]; then echo "ataniqd check-legacy-rollback --managed CONFIG"; exit 0; fi\nif [ "$1" = lead-handover ]; then exec cat -- %s; fi\ncat -- %s\nexit 0\n%s\n' "$STDIR/$1/handover" "$STDIR/$1/out" "$_tags" > "$_s/$_n"
     else
       printf 'sample %s\n%s\n' "$_n" "$_tags" > "$_s/$_n"
     fi
@@ -1112,6 +1563,69 @@ st_seatcase() {
   st_badseat "$1" "$2"
 }
 
+# st_leadcase NAME LINE HANDOVER [UNITS [AFTER [END]]]: runs one install over a
+# tree with a waiver and one lead, whose holder and workload unit are loaded, or
+# the lines UNITS of the units file. The running daemon's log holds LINE, the
+# candidate prints HANDOVER and the new daemon logs AFTER (it takes the lead
+# back, by default). With END the stage holds K_END_LEADS.
+st_leadcase() {
+  st_tree "$1"
+  st_old 3 > "$STDIR/$1/root$L_WAIVER"
+  st_old 3 > "$STDIR/$1/old"
+  st_new "$1" 4 > "$STDIR/$1/out"
+  printf '%s\n' "$3" > "$STDIR/$1/handover"
+  _lh=$L_UNIT_PREFIX$(printf '%032d' 7)
+  {
+    cat "$STDIR/units"
+    if [ -n "${4-}" ]; then printf '%s\n' "$4"; else printf '%s loaded active\n' "$_lh-holder.service" "$_lh-workload.service"; fi
+  } > "$STDIR/units-$1"
+  cat "$STDIR/journal" > "$STDIR/journal-$1"
+  printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa 123 ataniqd: %s\n' "$2" >> "$STDIR/journal-$1"
+  printf 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 123 ataniqd: %s\n' "${5:-managed-leads handed=1 reattached=1 closed=0}" >> "$STDIR/journal-$1"
+  [ -z "${6-}" ] || printf '%s\n' "$K_END_LEADS_TEXT" > "$STDIR/$1/stage/$K_END_LEADS"
+  OUT=$(sh "$0" --self-test --root "$STDIR/$1/root" --stage "$STDIR/$1/stage" --units "$STDIR/units-$1" --journal "$STDIR/journal-$1" install 2>&1)
+  RC=$?
+}
+st_leads() {
+  _run='managed-handover format=1 auth=3-3' _can='lead-handover format=1 auth=3-3'
+  st_leadcase leadkeep "$_run" "$_can"
+  { [ "$RC" = 0 ] && st_has 'leads before 1' && st_has 'leads plan keep' && st_has 'leads holder-build differs' &&
+    st_has 'leads after reattached 1 closed 0' && st_has 'install: ok'; } || st_fail "a lead that is kept: $OUT"
+  st_ok 'the leads: two daemons that fit together keep a lead'
+
+  for _lv in 'other line|lead-handover format=1 auth=3-3' "$_run|other" "$_run|lead-handover format=2 auth=3-3" \
+    'managed-handover format=1 auth=3-4|lead-handover format=1 auth=4-5' 'managed-handover format=1 auth=3-1000|lead-handover format=1 auth=3-1000'; do
+    st_leadcase leadend "${_lv%%|*}" "${_lv#*|}"
+    { [ "$RC" = 2 ] && st_has 'leads before 1' && st_has 'leads plan end' && st_untouched leadend; } || st_fail "a lead that would end, $_lv: $OUT"
+    case ${OUT##*"$NL"} in 'refused: leads-would-end '*) ;; *) st_fail "a lead that would end, $_lv: $OUT" ;; esac
+    st_ok "the leads: a restart that would end one refuses, nothing renamed: $_lv"
+    rm -rf -- "$STDIR/leadend"
+  done
+
+  st_leadcase leadgiven 'other line' other '' '' end
+  { [ "$RC" = 0 ] && st_has 'leads plan end' && st_has 'install: ok'; } || st_fail "$K_END_LEADS in the stage: $OUT"
+  st_ok "the leads: $K_END_LEADS in the stage lets them end"
+
+  st_leadcase leadlist "$_run" "$_can" 'leads query-partial' '' end
+  { [ "$RC" = 2 ] && st_has "refused: leads-unknown $LEADS_UNREAD" && st_untouched leadlist; } || st_fail "a listing cut short: $OUT"
+  st_ok 'the leads: a listing without its end line refuses, nothing renamed'
+
+  st_leadcase leadclosed "$_run" "$_can" '' 'managed-leads handed=1 reattached=0 closed=1'
+  { [ "$RC" = 1 ] && st_has 'leads after reattached 0 closed 1' && ! st_has 'install: ok' &&
+    st_has 'failed: leads ended, or are not shown to run on: the daemon closed 1; the programs stay installed'; } || st_fail "a lead that was closed: $OUT"
+  st_ok 'the leads: a lead that the new daemon closed is a failure'
+
+  _lo="${L_UNIT_PREFIX}$(printf '%032d' 7)-holder.service loaded active${NL}${L_UNIT_PREFIX}$(printf '%032d' 8)-holder.service loaded deactivating gone"
+  st_leadcase leadclosing "$_run" "$_can" "$_lo" 'managed-leads handed=1 reattached=1 closed=1'
+  { [ "$RC" = 0 ] && st_has 'leads before 1' && st_has 'leads closing 1' && st_has 'leads after reattached 1 closed 1' && st_has 'install: ok'; } ||
+    st_fail "a lead that was closing before: $OUT"
+  st_ok 'the leads: a lead that was closing before is no lead that ended'
+
+  st_leadcase leadgone "$_run" "$_can" "${L_UNIT_PREFIX}$(printf '%032d' 7)-holder.service loaded active gone"
+  { [ "$RC" = 1 ] && st_has 'failed: leads ended, or are not shown to run on: 1 holder unit(s) are gone or closing; the programs stay installed'; } || st_fail "a holder that is gone: $OUT"
+  st_ok 'the leads: a holder that is gone is a failure, whatever the daemon says'
+}
+
 self_test_all() {
   STDIR=$(mktemp -d) || { say 'refused: self-test cannot make a temporary folder'; exit 2; }
   # Keep the sample waiver and the sample clock in the same time window.
@@ -1122,8 +1636,10 @@ self_test_all() {
   : > "$STDIR/no-units"
   for _u in $UNITS_ORDER; do printf '%s loaded active\n' "$_u"; done > "$STDIR/units"
   printf '%s %s\n' "$L_START_WORDS" 'sample start line' > "$STDIR/journal"
+  printf '%s\n' 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb 123 ataniqd: managed-controls journal=ready desk=ready admin=ready seat_gate=ready' >> "$STDIR/journal"
 
   st_tree clean
+  printf '%0160d' 0 >> "$STDIR/clean/root$K_DAEMON_STATE/control.pin"
   st_run clean check "$STDIR/no-units"
   [ "$RC" = 0 ] && st_has 'check: ok' || st_fail "a clean tree: $OUT"
   st_ok 'a clean tree passes check'
@@ -1158,20 +1674,23 @@ self_test_all() {
   st_old 3 > "$STDIR/ok/root$L_WAIVER"
   st_new ok 4 > "$STDIR/ok/out"
   st_run ok install
-  _sh=$(st_hash ok "$K_SEAT_EXE")
+  _sh=$(st_hash ok "$K_SEAT_EXE") _ih=$(st_hash ok "$K_INTAKE_EXE")
   { [ "$RC" = 0 ] && st_has 'pin digests written' && st_has 'pin waiver written' && st_has 'install: ok' &&
     [ "$(sha256sum < "$STDIR/ok/root$L_WAIVER")" = "$(sha256sum < "$STDIR/ok/out")" ] &&
     [ "$(sha256sum < "$STDIR/ok/root$L_DIGESTS")" = "$(sha256sum < "$STDIR/ok/stage/MANIFEST")" ] &&
-    [ "$(wc -l < "$STDIR/ok/root$L_DIGESTS")" -eq 11 ] &&
+    [ "$(wc -l < "$STDIR/ok/root$L_DIGESTS")" -eq 12 ] &&
     [ "$(grep -c -- "  $L_WITNESS_EXE$" "$STDIR/ok/root$L_DIGESTS")" -eq 1 ] &&
     [ "$(stat -c %a -- "$STDIR/ok/root$L_LIB/$L_WITNESS_EXE")" = 755 ] &&
     st_has "installed $L_WITNESS_EXE $(st_hash ok "$L_WITNESS_EXE")" &&
     [ "$(printf '%s\n' "$OUT" | awk '$1 == "unit" { printf "%s ", $2 }')" = "$UNITS_ORDER " ] &&
-    [ "$(tail -n 1 -- "$STDIR/ok/root$L_DIGESTS")" = "$_sh  $K_SEAT_EXE" ] &&
+    [ "$(tail -n 2 -- "$STDIR/ok/root$L_DIGESTS")" = "$_sh  $K_SEAT_EXE$NL$_ih  $K_INTAKE_EXE" ] &&
+    [ "$(stat -c %a -- "$STDIR/ok/root$L_LIB/$K_INTAKE_EXE")" = 755 ] &&
+    [ "$(printf '%s\n' "$OUT" | grep '^installed ' | tail -n 1)" = "installed $K_INTAKE_EXE $_ih" ] &&
     ! grep -q -- "$_sh" "$STDIR/ok/root$L_WAIVER" &&
+    ! grep -q -- "$_ih" "$STDIR/ok/root$L_WAIVER" &&
     ! grep -q -- "$(st_hash ok "$L_WITNESS_EXE")" "$STDIR/ok/root$L_WAIVER" &&
     st_has "unit $K_SEAT_UNIT active active would-restart"; } || st_fail "an install: $OUT"
-  st_ok 'an install passes, installs the dev witness without a unit line, and pins the digests (eleven lines, the seat last) and the waiver (no seat)'
+  st_ok 'an install passes, installs the dev witness without a unit line, and pins the digests (twelve lines, the seat the eleventh, the intake last) and the waiver (no seat, no intake)'
   for _n in "$L_RENDER_EXE" "$L_RENDER_WITNESS_EXE"; do
     _h=$(st_hash ok "$_n")
     { [ "$(stat -c %a -- "$STDIR/ok/root$L_LIB/$_n")" = 755 ] && st_has "installed $_n $_h" &&
@@ -1179,7 +1698,7 @@ self_test_all() {
       st_fail "the install of $_n: $OUT"
     st_ok "$_n is installed and pinned in the digests and the waiver"
   done
-  for _u in "$L_RENDER_WITNESS_UNIT" "$L_RENDER_UNIT"; do
+  for _u in "$L_RENDER_WITNESS_UNIT" "$L_RENDER_UNIT" "$L_RENDER_EGRESS_UNIT"; do
     st_has "unit $_u active active would-restart" || st_fail "the unit $_u: $OUT"
     st_ok "a running $_u would be restarted"
   done
@@ -1335,6 +1854,7 @@ EOF
   done
 
   st_tree nowaiver
+  printf '%0160d' 0 >> "$STDIR/nowaiver/root$K_DAEMON_STATE/control.pin"
   st_run nowaiver install "$STDIR/no-units"
   { [ "$RC" = 0 ] && st_has 'pin waiver absent' && [ ! -e "$STDIR/nowaiver/root$L_WAIVER" ]; } || st_fail "an install with no waiver: $OUT"
   st_ok 'an install with no waiver passes and makes none'
@@ -1408,6 +1928,15 @@ EOF
     rm -rf -- "$STDIR/untaggedr"
   done
 
+  st_tree taggedi
+  printf 'sample\nbuild\t-tags=%s\n' "$K_DEV_TAG" > "$STDIR/taggedi/stage/$K_INTAKE_EXE"
+  st_manifest taggedi
+  st_old 3 > "$STDIR/taggedi/root$L_WAIVER"
+  st_old 3 > "$STDIR/taggedi/old"
+  st_run taggedi install
+  { [ "$RC" = 2 ] && st_has "refused: build-info $K_INTAKE_EXE" && st_untouched taggedi; } || st_fail "a tagged intake: $OUT"
+  st_ok 'a tagged intake refuses, nothing renamed'
+
   st_seatcase dynseat 'a dynamic seat refuses, nothing renamed' "$(st_text | sed 's/CGO_ENABLED=0/CGO_ENABLED=1/')"
   st_seatcase tagseat 'a tagged seat refuses, nothing renamed' "$(st_text; printf 'build\t-tags=%s' "$K_DEV_TAG")"
   st_seatcase notrimseat 'a seat built without -trimpath refuses, nothing renamed' "$(st_text | sed '/-trimpath=true/d')"
@@ -1433,8 +1962,8 @@ EOF
   st_old 3 > "$STDIR/noseat/root$L_WAIVER"
   st_old 3 > "$STDIR/noseat/old"
   st_run noseat install
-  { [ "$RC" = 2 ] && st_has 'refused: stage the stage holds other entries than the manifest and the eleven executables' && st_untouched noseat; } || st_fail "a stage without the seat: $OUT"
-  st_ok 'a stage of the ten executables without the seat refuses, nothing renamed'
+  { [ "$RC" = 2 ] && st_has 'refused: stage the stage holds other entries than the manifest and the twelve executables' && st_untouched noseat; } || st_fail "a stage without the seat: $OUT"
+  st_ok 'a stage of the eleven executables without the seat refuses, nothing renamed'
 
   st_tree nowitness
   rm -f -- "$STDIR/nowitness/stage/$L_WITNESS_EXE"
@@ -1447,8 +1976,8 @@ EOF
   st_old 3 > "$STDIR/nowitness/root$L_WAIVER"
   st_old 3 > "$STDIR/nowitness/old"
   st_run nowitness install
-  { [ "$RC" = 2 ] && st_has 'refused: stage the stage holds other entries than the manifest and the eleven executables' && st_untouched nowitness; } || st_fail "a stage without the dev witness: $OUT"
-  st_ok 'a stage of the ten executables without the dev witness refuses, nothing renamed'
+  { [ "$RC" = 2 ] && st_has 'refused: stage the stage holds other entries than the manifest and the twelve executables' && st_untouched nowitness; } || st_fail "a stage without the dev witness: $OUT"
+  st_ok 'a stage of the eleven executables without the dev witness refuses, nothing renamed'
 
   st_tree link
   mv -- "$STDIR/link/stage/$L_HOOK_EXE" "$STDIR/link/hook"
@@ -1496,14 +2025,24 @@ EOF
   { [ "$RC" = 0 ] && st_has "unit $K_SEAT_UNIT inactive inactive not-installed" && st_has 'install: ok'; } || st_fail "a seat unit that is not found: $OUT"
   st_ok 'a unit that is not found is not-installed and the install passes'
 
+  st_tree egressoff
+  st_old 3 > "$STDIR/egressoff/root$L_WAIVER"
+  st_new egressoff 4 > "$STDIR/egressoff/out"
+  st_units egressoff "$L_RENDER_EGRESS_UNIT" 'loaded inactive'
+  st_run egressoff install "$STDIR/units-egressoff"
+  { [ "$RC" = 0 ] && st_has "unit $L_RENDER_EGRESS_UNIT inactive inactive not-active" && st_has 'install: ok'; } || st_fail "a stopped egress proxy service: $OUT"
+  st_ok 'a stopped egress proxy service stays stopped and the install passes'
+
   st_tree lateq
   st_old 3 > "$STDIR/lateq/root$L_WAIVER"
   st_new lateq 4 > "$STDIR/lateq/out"
   st_units lateq "$K_SEAT_UNIT" query-failed-after
   st_run lateq install "$STDIR/units-lateq"
-  { [ "$RC" = 1 ] && [ "$(printf '%s\n' "$OUT" | grep -c '^installed ')" = 11 ] && ! st_has 'install: ok' &&
+  { [ "$RC" = 1 ] && [ "$(printf '%s\n' "$OUT" | grep -c '^installed ')" = 12 ] && ! st_has 'install: ok' &&
     [ "${OUT##*"$NL"}" = "failed: unit-state $K_SEAT_UNIT the state query failed after the restarts" ]; } || st_fail "a state query that fails after the restarts: $OUT"
-  st_ok 'a state query that fails after the restarts is a failure after the eleven installs'
+  st_ok 'a state query that fails after the restarts is a failure after the twelve installs'
+
+  st_leads
 
   say "self-test: ok, $ST_N cases"
 }

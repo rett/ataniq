@@ -691,7 +691,7 @@ func TestManagedStartup(t *testing.T) {
 			t.Fatalf("control open: %s", answer)
 		}
 		st := m.desk.State(owner)
-		tok, err := m.desk.IssueView(owner, st.Conn, r.target("alpha"))
+		tok, err := m.desk.IssueView(owner, st.Conn, deskcontrol.TargetRef{Target: r.target("alpha"), Launch: deskLaunchOf(in.Epoch, in.ID)})
 		if err != nil {
 			t.Fatalf("IssueView: %v", err)
 		}

@@ -224,9 +224,9 @@ func init() {
 			{"sandbox.revision", []string{"sandbox", "revision"}, func(c *Card, v string) { c.Sandbox.Revision = v }},
 			{"sandbox.egress_revision", []string{"sandbox", "egress_revision"}, func(c *Card, v string) { c.Sandbox.EgressRevision = v }},
 		}
+		mode := member{"provider.permission_mode", []string{"provider", "permission_mode"}, func(c *Card, v string) { c.Provider.PermissionMode = v }}
 		words := []member{
 			{"provider.name", []string{"provider", "name"}, func(c *Card, v string) { c.Provider.Name = v }},
-			{"provider.permission_mode", []string{"provider", "permission_mode"}, func(c *Card, v string) { c.Provider.PermissionMode = v }},
 			{"provider.class", []string{"provider", "class"}, func(c *Card, v string) { c.Provider.Class = v }},
 		}
 		labels := []member{
@@ -248,11 +248,18 @@ func init() {
 				both(m, "revision "+v, v)
 			}
 		}
-		for _, m := range words {
-			for _, v := range []string{"Upper", "a b", strings.Repeat("a", 33), "", "a_b", "a/b"} {
+		for _, m := range append(words, mode) {
+			for _, v := range []string{"a b", strings.Repeat("a", 33), "", "a_b", "a/b", "a.b", "a\u212ab"} {
 				both(m, "word "+v, v)
 			}
 		}
+		// Capitals are for the mode alone.
+		for _, m := range words {
+			for _, v := range []string{"Upper", "sampleEdits", "Z"} {
+				both(m, "word "+v, v)
+			}
+		}
+		both(mode, "33 capitals", strings.Repeat("A", 33))
 		for _, m := range labels {
 			for _, v := range []string{"", strings.Repeat("a", 97), `a"b`, `a\b`, "a<b", "a>b", "a&b", "a\x01b", "a\x7fb", "aéb", "a\nb"} {
 				both(m, "label "+strings.ToValidUTF8(v, "?"), v)
@@ -271,6 +278,11 @@ func init() {
 				c.Provider.Name, c.Provider.PermissionMode, c.Provider.Class = w, strings.Repeat("0-", 16), w
 				l := strings.Repeat("x y", 32)
 				c.Provider.Build, c.Sandbox.Profile, c.Sandbox.Egress, c.Budget = l, l, l, l
+				return c
+			}(),
+			func() Card {
+				c := cardSample()
+				c.Provider.PermissionMode = "ABCDEFGHIJKLMNOPQRSTUVWXYZ-a0z9b"
 				return c
 			}(),
 		} {

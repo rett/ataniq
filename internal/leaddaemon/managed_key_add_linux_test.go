@@ -199,7 +199,7 @@ func TestKeyAddSweepRecovery(t *testing.T) {
 	openOpsPeer(t, x, r.owner())
 	conn := m.desk.State(r.owner()).Conn
 	target := string(r.target("alpha"))
-	if _, word := adOpen(t, m.admin, conn, []string{"send"}, 5, "recovery", target); word != AdminOwnerRecovery {
+	if _, word := adOpen(t, m.admin, conn, []string{"send"}, 5, "recovery", target); word != AdminStopOnly {
 		t.Fatalf("send: %s", word)
 	}
 	if _, word := adOpen(t, m.admin, conn, []string{"stop"}, 5, "recovery", target); word != "" {

@@ -119,3 +119,10 @@ var (
 	gateRuntime = Claude
 	gateGolden  = goldenClaude
 )
+
+// firstRuntime and goldenFirst are the runtime of the tests that hold for any
+// runtime, and the digest of its fixture.
+const (
+	firstRuntime = Claude
+	goldenFirst  = goldenClaude
+)

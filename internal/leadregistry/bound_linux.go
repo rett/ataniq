@@ -19,8 +19,9 @@ import (
 // assignment the daemon read: the head of the home's ledger row, its public
 // digest and the ledger checkpoint they were read at. Every rule of Define
 // holds (a new role starts with epoch 0, desired stopped and shown stopped; a
-// coordinator's profile gets its defaults; a profile that sets Pack is
-// refused) and these are added, the same when a journal is replayed:
+// coordinator's profile needs its runtime and its model, and there is no
+// default for either; a profile that sets Pack is refused) and these are
+// added, the same when a journal is replayed:
 //
 //   - head.key.home is the registry's authority and head.key.project the
 //     role's project (a coordinator's define carries its lead's row);
@@ -47,9 +48,6 @@ func (r *Registry) DefineBound(role leadrole.Role, manager Manager, requested Re
 	}
 	if !requested.Pack.IsZero() {
 		return Entry{}, invalid("a pack reference in the requested profile: provider packs are not wired in this build")
-	}
-	if role.Kind() == leadrole.KindCoordinator {
-		requested = requested.withCoordinatorDefaults()
 	}
 	return r.mutate(kindDefine, role, &defineBoundPayload{Assignment: a, Manager: manager, Requested: requested})
 }

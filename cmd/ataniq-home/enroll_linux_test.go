@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
+	"syscall"
 	"testing"
 
 	cp "ataniq/internal/checkpoint"
@@ -34,6 +36,103 @@ func cli(t *testing.T, want int, args ...string) (string, string) {
 		t.Fatalf("%s: exit %d, stdout %q, stderr %q", args[0], code, out.String(), diag.String())
 	}
 	return out.String(), diag.String()
+}
+
+// A ceremony that an earlier version prepared pins device numbers. Resume and
+// finalize refuse it, print the owner's step and change nothing.
+func TestOldCeremonyNamesTheOwnerStep(t *testing.T) {
+	path, m, witness, _ := ceremonyConfig(t)
+	dir, state := filepath.Dir(path), m["state"].(string)
+	call(t, path, "identity-init")
+	prepared := dir + "/prepared.json"
+	cli(t, 0, "enroll", "prepare", "--config", path, "--out", prepared)
+	c, err := loadConfig(path, fullPhase)
+	must(t, err)
+	home, err := loadHomeKey(c)
+	must(t, err)
+	w, err := cp.NewMemory(c.Slot.Witness, c.Epoch, witness)
+	must(t, err)
+	must(t, w.Grant(c.Slot, home.Public().(ed25519.PublicKey), true))
+	p, err := enrollment.DecodePrepared(read(t, prepared))
+	must(t, err)
+	receipt, err := enrollment.Submit(t.Context(), w.Administration(), p)
+	must(t, err)
+	must(t, os.WriteFile(dir+"/receipt", receipt, 0600))
+
+	var root, ledger syscall.Stat_t
+	must(t, syscall.Stat(state, &root))
+	must(t, syscall.Stat(state+"/events.v1.jsonl", &ledger))
+	stage := state + "/enrollment.prepared"
+	pin := regexp.MustCompile(`"identity":\{[^}]*\}`)
+	old := pin.ReplaceAll(read(t, stage), fmt.Appendf(nil, `"identity":{"RootDevice":%d,"RootInode":%d,"LedgerDevice":%d,"LedgerInode":%d}`,
+		root.Dev, root.Ino, ledger.Dev, ledger.Ino))
+	must(t, os.WriteFile(stage, old, 0600))
+	before := names(t, state)
+	for _, args := range [][]string{
+		{"enroll", "resume", "--config", path, "--out", dir + "/resumed.json"},
+		{"enroll", "finalize", "--config", path, "--prepared", prepared, "--receipt", dir + "/receipt"},
+	} {
+		_, diag := cli(t, 1, args...)
+		if !strings.Contains(diag, "version 1 record") || !strings.Contains(diag, "\nowner action: keep this root as evidence and start the ceremony again in a new empty root") {
+			t.Fatalf("%s: %q", args[1], diag)
+		}
+	}
+	if !slices.Equal(before, names(t, state)) || !bytes.Equal(old, read(t, stage)) {
+		t.Fatal("a refused step changed the root")
+	}
+	for _, name := range []string{c.Binding, dir + "/resumed.json"} {
+		if _, err := os.Lstat(name); !os.IsNotExist(err) {
+			t.Fatal("a refused step wrote", name, err)
+		}
+	}
+}
+
+// Finalize with the files of another ceremony of the same pairing refuses. The
+// right files then finish it, so the refusal must not say to give up the root.
+func TestWrongTransferFilesKeepTheCeremony(t *testing.T) {
+	path, m, witness, _ := ceremonyConfig(t)
+	dir, state := filepath.Dir(path), m["state"].(string)
+	call(t, path, "identity-init")
+	c, err := loadConfig(path, fullPhase)
+	must(t, err)
+	home, err := loadHomeKey(c)
+	must(t, err)
+	finalize := func(name string) []string {
+		return []string{"enroll", "finalize", "--config", path, "--prepared", dir + "/" + name, "--receipt", dir + "/" + name + ".receipt"}
+	}
+	for _, name := range []string{"first", "second"} {
+		cli(t, 0, "enroll", "prepare", "--config", path, "--out", dir+"/"+name)
+		p, err := enrollment.DecodePrepared(read(t, dir+"/"+name))
+		must(t, err)
+		w, err := cp.NewMemory(c.Slot.Witness, c.Epoch, witness)
+		must(t, err)
+		must(t, w.Grant(c.Slot, home.Public().(ed25519.PublicKey), true))
+		receipt, err := enrollment.Submit(t.Context(), w.Administration(), p)
+		must(t, err)
+		must(t, os.WriteFile(dir+"/"+name+".receipt", receipt, 0600))
+		if name == "first" {
+			must(t, os.Rename(state, state+".first"))
+			must(t, os.Mkdir(state, 0700))
+		}
+	}
+	_, diag := cli(t, 1, finalize("first")...)
+	if !strings.Contains(diag, "store identity mismatch") || strings.Contains(diag, "owner action") {
+		t.Fatal(diag)
+	}
+	cli(t, 0, finalize("second")...)
+}
+
+// The managed commands read the binding before they open the store, so its
+// refusal carries the owner's step from there too.
+func TestManagedPreflightNamesTheOwnerStep(t *testing.T) {
+	m := newManagedPilot(t)
+	ledger := m.c.State + "/events.v1.jsonl"
+	must(t, os.Rename(ledger, ledger+".saved"))
+	must(t, os.WriteFile(ledger, read(t, ledger+".saved"), 0600))
+	_, err := managedPreflight(m.c, "serve --managed", false)
+	if err == nil || !strings.Contains(err.Error(), "store identity mismatch\nowner action: the root is not the enrolled one") {
+		t.Fatal(err)
+	}
 }
 
 func TestEnrollAndStatus(t *testing.T) {

@@ -12,7 +12,7 @@ import (
 
 func init() {
 	cgCase("StopWindowExtendsOnlyOnTransition", func(t *testing.T) {
-		r := newMRRig(t)
+		r := newControlRig(t)
 		r.define("alpha")
 		_, launch := r.requested("alpha")
 		x := newMRRun(t, r)

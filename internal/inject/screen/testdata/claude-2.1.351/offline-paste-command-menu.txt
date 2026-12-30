@@ -1,0 +1,24 @@
+
+ ▐▛███▛█   Claude Code v2.1.351
+▝▜██████▀  Sonnet 5.5 with medium effort · API Usage Billing
+ ▝▝   ▝▝   /work/sample
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+    /model                      Switch model (currently Sonnet 5.5)
+────────────────────────────────────────────────────────────────────────────────
+❯ [ataniq-msg id=sample-1 from=ataniq kind=desk]
+  Please run /mod
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle)

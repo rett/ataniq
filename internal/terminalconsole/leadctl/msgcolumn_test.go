@@ -38,6 +38,8 @@ func TestTheMsgColumnAndTheReceiptLineSayTheSameOfAMessage(t *testing.T) {
 			"free (not delivered)", "NOT delivered: nothing was written, the lead's screen is not idle", notSpent},
 		{"blocked", Receipt{Op: OpInject, Status: Done, Epoch: 3, Outcome: OutcomeNotNow, Reason: ReasonBlocked, Written: WrittenNothing}, false,
 			"free (not delivered)", "NOT delivered: nothing was written, the lead's screen is blocked", notSpent},
+		{"composer", Receipt{Op: OpInject, Status: Done, Epoch: 3, Outcome: OutcomeNotNow, Reason: ReasonComposer, Written: WrittenNothing}, false,
+			"free (not delivered)", "NOT delivered: nothing was written, the lead's composer holds other text", notSpent},
 		{"untested", Receipt{Op: OpInject, Status: Done, Epoch: 3, Outcome: OutcomeRefused, Reason: ReasonUntested, Written: WrittenNothing}, false,
 			"free (not delivered)", "NOT delivered: nothing was written", notSpent},
 		{"text", Receipt{Op: OpInject, Status: Done, Epoch: 3, Outcome: OutcomeRefused, Reason: ReasonText, Written: WrittenNothing}, false,

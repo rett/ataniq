@@ -1,0 +1,1 @@
+refused: not-root --run is root's to run, on the scratch machine only; an agent runs only --dry and --self-test

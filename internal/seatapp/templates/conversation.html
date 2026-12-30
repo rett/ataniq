@@ -21,20 +21,22 @@
     </p>
     {{template "watch-leads" .Watch}}
 
-    {{if .Reset}}<p class="note-line">This page starts again from the oldest kept message.</p>{{end}}
-    {{if .Restarted}}<p class="chat-epoch"><strong>Lead restarted: epoch {{num .Epoch}}</strong></p>{{end}}
+    {{if .Reset}}<p class="panel ended">This page starts again from the oldest kept message.</p>{{end}}
+    {{if .Restarted}}<p class="panel ended"><strong>Lead restarted: epoch {{num .Epoch}}</strong></p>{{end}}
 
+    {{/* Two voices: a lead's words stand in the lead's block, and who speaks is said above it. */}}
     <ol class="chat-log" aria-labelledby="conversation-h">
       {{range .Messages}}<li{{if .Last}} id="newest" tabindex="-1"{{end}}>
         <p class="chat-byline">
           <strong>{{if eq .Who "lead"}}Lead{{else}}System{{end}}</strong>
           {{template "chat-time" .At}}
+          {{if eq .Who "lead"}}<span>The lead's words, not checked</span>{{end}}
         </p>
         <p dir="auto" class="{{if eq .Who "lead"}}lead {{end}}chat-body">{{text .Text 2000}}</p>
-        {{if .Cut}}<p class="meta">Shortened; the lead wrote more.</p>{{end}}
+        {{if .Cut}}<p class="meta">Shortened; {{if eq .Who "lead"}}the lead wrote more{{else}}the entry is longer{{end}}.</p>{{end}}
       </li>{{end}}
     </ol>
-    {{if not .Messages}}<p id="newest" tabindex="-1">{{if .Head}}No messages on this page.{{else}}No messages yet.{{end}}</p>{{end}}
+    {{if not .Messages}}<div class="panel"><p id="newest" tabindex="-1">{{if .Head}}No messages on this page.{{else}}No messages yet.{{end}}</p></div>{{end}}
 
     {{if or .HavePrev .More}}<nav class="chat-links" aria-label="Conversation pages">
       {{if .HavePrev}}<a id="chat-prev" href="{{mount}}/leads/daemon/{{text .Selected.Key maxID}}?after={{num .PrevAfter}}">Show earlier</a>{{end}}
@@ -46,12 +48,12 @@
     <section class="chat-context" aria-labelledby="context-h">
       <h2 id="context-h">Context</h2>
       {{with .Sample}}{{template "chat-project" .}}{{end}}
-      <dl>
+      <div class="fact-group"><dl class="facts">
         <dt>Lead key</dt><dd><bdi>{{text .Selected.Key maxID}}</bdi></dd>
         <dt>Sharing</dt><dd>{{template "chat-sharing" .Selected}}</dd>
         <dt>State</dt><dd>{{template "chat-state" .Selected}}</dd>
         <dt>Epoch</dt><dd>{{num .Epoch}}</dd>
-      </dl>
+      </dl></div>
     </section>
     <section class="chat-directory" aria-labelledby="directory-h">
       {{template "chat-directory" .}}
@@ -60,9 +62,11 @@
 
   <section class="chat-evidence" aria-labelledby="evidence-h">
     <h2 id="evidence-h" tabindex="-1">Evidence &amp; approvals</h2>
+    <div class="panel">
     <p>Terminal attachment is available at the desk.</p>
-    {{with .Sample}}<p class="chat-source"><strong>STAND-IN</strong> Sample gate · {{text .Gate maxLine}}</p>{{end}}
-    <p class="chat-links"><a id="chat-cards" href="{{mount}}/cards/">Open Cards</a></p>
+    {{with .Sample}}<p><strong>STAND-IN</strong> Sample gate · {{text .Gate maxLine}}</p>{{end}}
+    <p class="ends"><a id="chat-cards" href="{{mount}}/cards/">Open Cards</a></p>
+    </div>
   </section>
 
   <section class="chat-timeline" aria-labelledby="timeline-h">
@@ -74,7 +78,7 @@
         <p dir="auto" class="chat-body">{{text .Text 2000}}</p>
         {{if .Cut}}<p class="meta">Shortened system entry.</p>{{end}}
       </li>{{end}}
-    </ol>{{else}}<p>No system entries on this page.</p>{{end}}
+    </ol>{{else}}<p class="panel">No system entries on this page.</p>{{end}}
   </section>
 </div>
 {{end}}

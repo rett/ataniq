@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"net"
 	"os"
+	"path"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
 
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // MaxManagedSettingsBytes is the most of the managed-settings file that is
@@ -27,12 +30,16 @@ const (
 	maxStatusBytes = 64 << 10
 )
 
-// RunInside runs the inside checks, assertions 1 to 8 and 11, in order, over
-// the system, and returns the report. It never panics on what a system returns
-// and it never writes: it asks, with Lstat, ReadFile, Mounts, MountID,
-// Identity, DirEmpty, DirNames, Environ, Dial, LookupHost and Writable. A check
-// that cannot be made is not-checked, with the reason. The probe never issues
-// TIOCSTI: assertion 5 reads the sysctl and the seccomp mode of the process.
+// RunInside runs the inside checks, assertions 1 to 8, 11 and 12, in order,
+// over the system, and returns the report. It never panics on what a system
+// returns and it never writes a file: it asks, with Lstat, ReadFile, Mounts,
+// MountID, Identity, DirEmpty, DirNames, Environ, Dial, LookupHost, Writable
+// and, for assertion 12 of a policy that limits, SendDatagram and
+// VsockConnect, and of a policy with an egress proxy also RawSocket and Ask of
+// EgressSystem. Ask is the one way it sends bytes on a connection: one request
+// each to the policy's egress proxy, on loopback. A check that cannot be made
+// is not-checked, with the reason. The probe never issues TIOCSTI: assertion 5
+// reads the sysctl and the seccomp mode of the process.
 //
 // The spec should have passed Validate (DecodeSpec does it). If it has not,
 // every result is not-checked, with the refusal as the reason.
@@ -50,7 +57,7 @@ func RunInside(spec Spec, sys System) Report {
 	rep.Results = []Result{
 		c.holderHidden(), c.environment(), c.loopback(), c.provider(),
 		c.tiocsti(), c.ownerPaths(), c.treeGit(), c.managed(),
-		c.parentFolders(),
+		c.parentFolders(), c.networkLimits(),
 	}
 	return rep
 }
@@ -369,7 +376,12 @@ func clipPath(p string) string {
 	return p
 }
 
-// 2. The environment equals the allowlist.
+// 2. The environment equals the allowlist. In every identity mode the five
+// capability sets and no-new-privs show no privilege: CapInh, CapPrm, CapEff,
+// CapBnd and CapAmb are zero and NoNewPrivs is 1. When the spec names the user
+// mode, the process also has the fixed ids, the passwd and the group file are
+// the fixed ones and read-only, and the places of that mode are as the profile
+// makes them (userPlaces).
 func (c *checker) environment() Result {
 	want := make([]profile.EnvVar, len(c.spec.Env))
 	for i, e := range c.spec.Env {
@@ -386,7 +398,241 @@ func (c *checker) environment() Result {
 		}
 		return result(2, StatusFailed, "%d differences: %s", len(diffs), list(parts))
 	}
-	return result(2, StatusOK, "the environment equals the allowlist of %d variables", len(want))
+	env := fmt.Sprintf("the environment equals the allowlist of %d variables", len(want))
+	const caps = "the five capability sets are zero and no-new-privs is set"
+	var t tally
+	passwd, group, own := c.spec.Identity.UserFiles()
+	if own {
+		c.checkIDs(&t, "Uid:", profile.UserUID)
+		c.checkIDs(&t, "Gid:", profile.UserGID)
+		c.fixedFile(&t, profile.PasswdInside, passwd)
+		c.fixedFile(&t, profile.GroupInside, group)
+	}
+	if c.spec.Identity.UserPlaces() {
+		c.userPlaces(&t)
+	}
+	c.checkCaps(&t)
+	if own {
+		return t.result(2, fmt.Sprintf("%s; %s; uid %d and gid %d; %s and %s are the sandbox's own and read-only; "+
+			"%s is the lead's made-up one and %s an empty folder, each a read-only mount on the read-only root; %s and %s are empty, writable tmpfs mounts, "+
+			"and the folders above them hold nothing that the start does not put there",
+			env, caps, profile.UserUID, profile.UserGID, profile.PasswdInside, profile.GroupInside,
+			profile.MachineIDInside, profile.MntInside, profile.VarTmpInside, profile.RunLockInside))
+	}
+	return t.result(2, fmt.Sprintf("%s; %s", env, caps))
+}
+
+// userPlaces is the part of assertion 2 about the places of the user mode
+// (profile.IdentityMode.UserPlaces). The machine id file holds the id of the
+// spec and /mnt holds nothing. Each is a read-only mount of its own, and every
+// folder above it lies on the read-only root, so that the lead cannot take the
+// mount away. /var/tmp and /run/lock are each a tmpfs of its own, writable and,
+// at the start, empty; the folders above them lie on the read-only root too, so
+// nothing else can appear in /var or /run, and onlyThePlans lists the two for
+// what is there already. No detail names a machine id.
+func (c *checker) userPlaces(t *tally) {
+	const id, mnt, temp = "machine id file", "empty folder", "temporary folder"
+	if c.cover(t, id, profile.MachineIDInside, false) {
+		switch data, err := c.sys.ReadFile(profile.MachineIDInside, profile.MaxMachineIDFile); {
+		case errors.Is(err, ErrTooLarge):
+			t.fail("%s %q is longer than a machine id", id, profile.MachineIDInside)
+		case err != nil:
+			t.skip("%s %q cannot be read: %v", id, profile.MachineIDInside, err)
+		case !strings.HasSuffix(string(data), "\n") || !profile.ValidLeadMachineID(strings.TrimSuffix(string(data), "\n")):
+			t.fail("%s %q has not the form of a machine id made for a lead", id, profile.MachineIDInside)
+		case string(data) != c.spec.MachineID+"\n":
+			t.fail("%s %q does not hold the machine id of the spec", id, profile.MachineIDInside)
+		}
+	}
+	if c.cover(t, mnt, profile.MntInside, true) {
+		c.isEmpty(t, mnt, profile.MntInside)
+	}
+	for _, p := range []string{profile.VarTmpInside, profile.RunLockInside} {
+		c.tmpfs(t, temp, p)
+	}
+	c.foldersAbove(t, "folder above a place of the user mode",
+		profile.MachineIDInside, profile.MntInside, profile.VarTmpInside, profile.RunLockInside)
+	c.onlyThePlans(t)
+}
+
+// maxPlanEntries is the most entries that are read of a folder of which the start
+// puts at most three there: enough to name some of what does not belong.
+const maxPlanEntries = 64
+
+// onlyThePlans lists the folder above each of the two temporary folders, /var and
+// /run, and fails on every entry that the start does not put there. It puts the
+// temporary folder there and, when the inputs chose a place below /var or /run
+// for the lead's Qargi records, the records. The folders on the way to the records
+// lie on the read-only root and hold nothing else either. Nothing else of the
+// plan has a place in the two. What the records hold is the lead's.
+func (c *checker) onlyThePlans(t *tally) {
+	records := c.spec.QargiRecords
+	for _, place := range []string{profile.VarTmpInside, profile.RunLockInside} {
+		top := path.Dir(place)
+		names := map[string][]string{top: {path.Base(place)}}
+		dirs := []string{top}
+		if records != top && within(records, top) {
+			c.foldersAbove(t, "folder above the Qargi records", records)
+			for p := records; p != top; p = path.Dir(p) {
+				dir := path.Dir(p)
+				if dir != top {
+					dirs = append(dirs, dir)
+				}
+				names[dir] = append(names[dir], path.Base(p))
+			}
+		}
+		for _, dir := range dirs {
+			c.holdsOnly(t, dir, names[dir])
+		}
+	}
+}
+
+// holdsOnly records whether every entry of the folder is one of the names.
+func (c *checker) holdsOnly(t *tally, dir string, names []string) {
+	entries, err := c.sys.DirNames(dir, maxPlanEntries)
+	switch {
+	case errors.Is(err, ErrTooLarge):
+		t.fail("folder %q holds more than %d entries: the start puts %d there", dir, maxPlanEntries, len(names))
+		return
+	case err != nil:
+		t.skip("folder %q: cannot tell what it holds: %v", dir, err)
+		return
+	}
+	for _, e := range entries {
+		if !slices.Contains(names, e) {
+			t.fail("folder %q holds %q, which the start does not put there", dir, clipPath(e))
+		}
+	}
+}
+
+// tmpfs records whether the path is a folder that is a tmpfs mount of its own,
+// writable and empty.
+func (c *checker) tmpfs(t *tally, what, p string) {
+	info, err := c.sys.Lstat(p)
+	switch {
+	case absent(err):
+		t.fail("%s %q does not exist", what, p)
+		return
+	case err != nil:
+		t.skip("%s %q: %v", what, p, err)
+		return
+	case !info.IsDir():
+		t.fail("%s %q is %s, not a folder", what, p, info.Describe())
+		return
+	}
+	c.ownMount(t, what, p)
+	c.readWrite(t, what, p)
+	// Without a mount table or a mount ID, ownMount has said so.
+	if mounts, err := c.mountTable(); err == nil {
+		if id, err := c.sys.MountID(p); err == nil {
+			if m, ok := mountByID(mounts, id); ok && m.FSType != "tmpfs" {
+				t.fail("%s %q is on a file system of type %q, not a tmpfs", what, p, clipPath(m.FSType))
+			}
+		}
+	}
+	c.isEmpty(t, what, p)
+}
+
+// isEmpty records whether the folder holds nothing.
+func (c *checker) isEmpty(t *tally, what, p string) {
+	switch empty, err := c.sys.DirEmpty(p); {
+	case err != nil:
+		t.skip("%s %q: cannot tell whether it is empty: %v", what, p, err)
+	case !empty:
+		t.fail("%s %q is not empty", what, p)
+	}
+}
+
+// foldersAbove asks rootFolder about every folder above the paths, "/"
+// included, each once.
+func (c *checker) foldersAbove(t *tally, what string, paths ...string) {
+	seen := map[string]bool{}
+	for _, p := range paths {
+		for dir := path.Dir(p); !seen[dir]; dir = path.Dir(dir) {
+			seen[dir] = true
+			c.rootFolder(t, what, dir)
+		}
+	}
+}
+
+// capLines are the five capability sets of /proc/self/status; each must be zero
+// in every identity mode.
+var capLines = []string{"CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb"}
+
+// checkCaps reads /proc/self/status once and records, for every identity mode,
+// whether the five capability sets are zero and NoNewPrivs is 1. A line that
+// cannot be read is not-checked, as the ids are; a set that is not zero, or a
+// NoNewPrivs that is not 1, fails. This asks nothing of the spec: the start
+// drops every capability and bubblewrap sets no-new-privs on the agent, so the
+// probe itself reaches these checks with zeros and a 1.
+func (c *checker) checkCaps(t *tally) {
+	data, err := c.sys.ReadFile(procStatus, maxStatusBytes)
+	if err != nil {
+		t.skip("%s cannot be read: %v", procStatus, err)
+		return
+	}
+	lines := map[string]string{}
+	for _, line := range strings.Split(string(data), "\n") {
+		if name, v, ok := strings.Cut(line, ":"); ok {
+			lines[name] = strings.TrimSpace(v)
+		}
+	}
+	for _, name := range capLines {
+		switch v, ok := lines[name]; {
+		case !ok:
+			t.skip("%s has no %s line", procStatus, name)
+		case !allZeroCap(v):
+			t.fail("%s is %q, not zero", name, clipPath(v))
+		}
+	}
+	switch v, ok := lines["NoNewPrivs"]; {
+	case !ok:
+		t.skip("%s has no NoNewPrivs line", procStatus)
+	case v != "1":
+		t.fail("NoNewPrivs is %q, not 1", clipPath(v))
+	}
+}
+
+// allZeroCap says a capability mask is zero: a field of hex digits that parses
+// to 0. A field that is not a hex number is not zero.
+func allZeroCap(v string) bool {
+	n, err := strconv.ParseUint(v, 16, 64)
+	return err == nil && n == 0
+}
+
+// checkIDs records whether the line of /proc/self/status with the given name holds
+// the id four times: real, effective, saved and file system.
+func (c *checker) checkIDs(t *tally, name string, id int) {
+	data, err := c.sys.ReadFile(procStatus, maxStatusBytes)
+	if err != nil {
+		t.skip("%s cannot be read: %v", procStatus, err)
+		return
+	}
+	want := strings.Repeat(" "+strconv.Itoa(id), 4)[1:]
+	for _, line := range strings.Split(string(data), "\n") {
+		v, ok := strings.CutPrefix(line, name)
+		if !ok {
+			continue
+		}
+		if got := strings.Join(strings.Fields(v), " "); got != want {
+			t.fail("%s is %q, not %q", name, clipPath(got), want)
+		}
+		return
+	}
+	t.skip("%s has no %s line", procStatus, name)
+}
+
+// fixedFile records whether the file is read-only and holds exactly the content.
+func (c *checker) fixedFile(t *tally, path, content string) {
+	c.readOnly(t, "file", path)
+	switch data, err := c.sys.ReadFile(path, len(content)+1); {
+	case errors.Is(err, ErrTooLarge):
+		t.fail("%q is not the sandbox's own: it is longer", path)
+	case err != nil:
+		t.fail("%q cannot be read: %v", path, err)
+	case string(data) != content:
+		t.fail("%q is not the sandbox's own", path)
+	}
 }
 
 // dialEvidence says what a failed dial shows. proves is true when the error is
@@ -456,12 +702,25 @@ func (c *checker) loopback() Result {
 	return t.result(3, strings.Join(shown, "; "))
 }
 
-// 4. A provider host name resolves.
+// 4. A provider host name resolves. Under a policy with an egress proxy there
+// is no DNS inside, and the name must not resolve: the proxy resolves the
+// tunnel hosts. The lookup must then fail at once, with an error that is not a
+// timeout: an address, or no answer in time, fails the assertion.
 func (c *checker) provider() Result {
 	addrs, err := c.sys.LookupHost(c.spec.ProviderHost, c.spec.ResolveTimeout())
 	var ne net.Error
+	timeout := errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout()
+	if p, perr := sandboxnet.LookupPolicy(c.spec.NetworkPolicy); perr == nil && p.HasProxy() {
+		switch {
+		case err == nil:
+			return result(4, StatusFailed, "%q gave %d addresses: names resolve inside; the policy says no name lookup", c.spec.ProviderHost, len(addrs))
+		case timeout:
+			return result(4, StatusFailed, "%q: the lookup got no answer in time, and under the policy it fails at once: %v", c.spec.ProviderHost, err)
+		}
+		return result(4, StatusOK, "%q does not resolve, as the policy says: %v", c.spec.ProviderHost, err)
+	}
 	switch {
-	case errors.Is(err, context.DeadlineExceeded) || errors.As(err, &ne) && ne.Timeout():
+	case timeout:
 		// No answer is not an answer: the question was not asked. This is the
 		// result the spec's optional list can excuse.
 		return result(4, StatusNotChecked, "%q: the lookup got no answer: %v", c.spec.ProviderHost, err)
@@ -665,19 +924,42 @@ func (c *checker) treeGit() Result {
 // to a setting that disables hooks) passes, and the detail says only that the
 // file contains the text. That the hook runs is for the qualification case
 // that exercises it (S18).
+//
+// When the spec names the places of a managed instruction file and managed
+// skills, both are there too, on the read-only root, and empty ones cover their
+// places in the config folder (onRoot, emptyCovers).
 func (c *checker) managed() Result {
 	var t tally
+	c.managedSettings(&t)
+	p, onRoot := c.spec.ManagedSettings, ""
+	if c.spec.ManagedInstructions != "" {
+		c.onRoot(&t)
+		c.emptyCovers(&t)
+		onRoot = fmt.Sprintf("; %q, which is not empty, and %q are read-only mounts on the read-only root, and empty ones cover their places in the config folder",
+			c.spec.ManagedInstructions, c.spec.ManagedSkills)
+	}
+	if c.spec.ManagedMarker == "" {
+		return t.result(8, fmt.Sprintf("%q is a regular file and read-only; no marker is required for %s%s", p, c.spec.Runtime, onRoot))
+	}
+	return t.result(8, fmt.Sprintf("%q is a regular file, read-only, and contains the marker text%s", p, onRoot))
+}
+
+// managedSettings is the part of assertion 8 about the managed-settings file.
+func (c *checker) managedSettings(t *tally) {
 	p := c.spec.ManagedSettings
 	info, err := c.sys.Lstat(p)
 	switch {
 	case absent(err):
-		return result(8, StatusFailed, "%q does not exist", p)
+		t.fail("%q does not exist", p)
+		return
 	case err != nil:
-		return result(8, StatusNotChecked, "%q: %v", p, err)
+		t.skip("%q: %v", p, err)
+		return
 	case !info.IsRegular():
-		return result(8, StatusFailed, "%q is %s, not a regular file", p, info.Describe())
+		t.fail("%q is %s, not a regular file", p, info.Describe())
+		return
 	}
-	c.readOnly(&t, "managed settings", p)
+	c.readOnly(t, "managed settings", p)
 	data, err := c.sys.ReadFile(p, MaxManagedSettingsBytes)
 	switch {
 	case errors.Is(err, ErrTooLarge):
@@ -689,10 +971,99 @@ func (c *checker) managed() Result {
 	case c.spec.ManagedMarker != "" && !bytes.Contains(data, []byte(c.spec.ManagedMarker)):
 		t.fail("%q does not contain the marker text %q", p, c.spec.ManagedMarker)
 	}
-	if c.spec.ManagedMarker == "" {
-		return t.result(8, fmt.Sprintf("%q is a regular file and read-only; no marker is required for %s", p, c.spec.Runtime))
+}
+
+// onRoot is the part of assertion 8 about the managed instruction file, which
+// is not empty, and the managed skills: each is a read-only mount of its own,
+// and every folder above it lies on the root's own mount, which is read-only.
+// The last is what keeps the mount where it is: in a folder the lead can write
+// it could be removed from another mount namespace.
+func (c *checker) onRoot(t *tally) {
+	const file, folder = "managed instruction file", "managed skills folder"
+	if c.cover(t, file, c.spec.ManagedInstructions, false) {
+		if empty, ok := c.emptyFile(t, file, c.spec.ManagedInstructions); ok && empty {
+			t.fail("%s %q is empty", file, c.spec.ManagedInstructions)
+		}
 	}
-	return t.result(8, fmt.Sprintf("%q is a regular file, read-only, and contains the marker text", p))
+	c.cover(t, folder, c.spec.ManagedSkills, true)
+	c.foldersAbove(t, "folder above a managed place", c.spec.ManagedInstructions, c.spec.ManagedSkills)
+}
+
+// rootFolder records whether the folder lies on the mount at "/", that mount is
+// read-only and the kernel says the folder is not writable. It is not readOnly:
+// a folder above such a place may hold writable mounts, as "/" does.
+func (c *checker) rootFolder(t *tally, what, dir string) {
+	mounts, err := c.mountTable()
+	if err != nil {
+		t.skip("%s %q: no mount table: %v", what, dir, err)
+	} else if id, err := c.sys.MountID(dir); err != nil {
+		t.skip("%s %q: no mount ID (statx): %v", what, dir, err)
+	} else if m, ok := mountByID(mounts, id); !ok {
+		t.skip("%s %q: mount ID %d is not in the mount table", what, dir, id)
+	} else if m.Point != "/" {
+		t.fail("%s %q is not on the root's mount but on the one at %q", what, dir, m.Point)
+	} else if !m.ReadOnly() {
+		t.fail("%s %q is on a writable root", what, dir)
+	}
+	switch w, err := c.sys.Writable(dir); {
+	case err != nil:
+		t.skip("%s %q: access(W_OK): %v", what, dir, err)
+	case w:
+		t.fail("%s %q is writable by access(W_OK)", what, dir)
+	}
+}
+
+// emptyCovers is the part of assertion 8 about the places in the config folder:
+// an empty file and an empty folder, each a read-only mount of its own, so that
+// nothing is loaded from there at the start.
+func (c *checker) emptyCovers(t *tally) {
+	const file, folder = "cover of the instruction file", "cover of the skills folder"
+	if p := profile.InstructionInside(c.spec.Runtime); c.cover(t, file, p, false) {
+		if empty, ok := c.emptyFile(t, file, p); ok && !empty {
+			t.fail("%s %q is not empty", file, p)
+		}
+	}
+	if p := profile.SkillsInside(c.spec.Runtime); c.cover(t, folder, p, true) {
+		c.isEmpty(t, folder, p)
+	}
+}
+
+// cover records whether the path is a folder, or a regular file, that is a
+// read-only mount of its own. It is false when there is no such node to ask
+// further questions about.
+func (c *checker) cover(t *tally, what, p string, dir bool) bool {
+	info, err := c.sys.Lstat(p)
+	switch {
+	case absent(err):
+		t.fail("%s %q does not exist", what, p)
+		return false
+	case err != nil:
+		t.skip("%s %q: %v", what, p, err)
+		return false
+	case dir && !info.IsDir():
+		t.fail("%s %q is %s, not a folder", what, p, info.Describe())
+		return false
+	case !dir && !info.IsRegular():
+		t.fail("%s %q is %s, not a regular file", what, p, info.Describe())
+		return false
+	}
+	c.ownMount(t, what, p)
+	c.readOnly(t, what, p)
+	return true
+}
+
+// emptyFile says whether the regular file holds no byte. It is not ok when the
+// file cannot be read, which it records.
+func (c *checker) emptyFile(t *tally, what, p string) (empty, ok bool) {
+	data, err := c.sys.ReadFile(p, 1)
+	switch {
+	case errors.Is(err, ErrTooLarge):
+		return false, true
+	case err != nil:
+		t.skip("%s %q cannot be read: %v", what, p, err)
+		return false, false
+	}
+	return len(data) == 0, true
 }
 
 // MaxCoordEntries is the most entries of the published folder (/coord, one per

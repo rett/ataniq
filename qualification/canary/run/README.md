@@ -31,9 +31,12 @@ There are two passes, and pass A comes first:
   Revocation is checked before and after. In pass B run 1 the provider's
   account page listed Claude Code logins as rows named Unknown and none could be
   matched to the login made in the pass. The owner believes that login had
-  already been revoked in the provider's console when he revoked it, which is
-  why no row matched; this is not verified, and whether the page can revoke a
-  single login is not known. Step 5 asks for `confirmed` once the owner has
+  already been revoked in the provider's console when they revoked it, which is
+  why no row matched; this is not verified. One Claude Code login can be ended
+  alone: the owner has done it on the provider's account page for the login of
+  a managed lead, and their other sessions stayed. Ending a web, desktop or
+  phone session leaves the lead's login working (section 3.2 of
+  `docs/runbooks.md`). Step 5 asks for `confirmed` once the owner has
   noted the rows the account page lists now (`no` ends the pass), and step 15
   reminds the owner after the login to note the new row and its last-active
   time (a separate throwaway account may still be used for the login, and on it
@@ -89,6 +92,7 @@ sh qualification/canary/run/canary-run.sh --pass B --config /path/to/canary-live
 | `--dry` | Print every step and start nothing. No command is run and no file is read or written; the values printed are samples, so it works with no binary built and no config. Read it before each pass. |
 | `--evidence DIR` | The folder in which the dated evidence folder is made, an absolute path. The default is `ataniq-canary-evidence` in your home folder. |
 | `--fail-at N` | A test hook, accepted with `--dry` only: a failure is injected at step N, so the dry run prints the clean-up chain a real failure there would run. |
+| `--self-test` | Checks the pass B version rule offline with sample output and exit statuses. |
 | `--self-test NAME [VALUE...]` | The test entry, used alone: it gives the values to one of the script's own functions, prints the answer and ends. It only computes: no step runs, nothing is started or written, and nothing is read but the file given to `pass-a-record` and `has-line`, standard input (the keys of `wait-key`, `stop-daemon`, `roots-deleted`, `ask-path`, `ask-file` and `affirm-word`) and the hint file of `ask-path` and `ask-file`; `has-line`, `review-verdict`, `mirror-verdict` and `ask-file` run the helper `ataniq-canary fields` of `build/canary` on the file they are given, `wait-daemon` and `stop-daemon` the `ataniqd status` of `build/canary`, and no other program. The names are listed under the check of the kit, below. |
 
 The script prints each step with its number, what it does, the expected result
@@ -126,16 +130,16 @@ Exactly one result of the injection gets the owner's Enter in the pane:
 `uncertain` with the reason `not-submitted` and written `partial`. The script
 then records `owner-enter` as a line of its own. On `uncertain` with the reason
 `died` nothing is pressed, whatever was written: the input may hold an open
-paste. The owner looks at the pane, the script records what he saw, and what
-happens next is his decision. On a refusal, and on `not-now` with written
+paste. The owner looks at the pane, the script records what they saw, and what
+happens next is their decision. On a refusal, and on `not-now` with written
 `nothing` (the screen was not ready), the owner puts the message into the pane
-himself; he first clears what the pane shows (a dialog, a notice, text in the
+themselves, after first clearing what the pane shows (a dialog, a notice, text in the
 composer). Before step 17, step 16 asks the owner to make the pane ready: the
 empty composer, no dialog, the last row reading the mode the config expects
 with no notice on it, then leave the session pane and touch neither key nor
 mouse there for 3 seconds (the fence needs 2 seconds of quiet).
 The owner answers `yes` to that check; `go-on` means the pane could not be made
-ready: the fence then answers `not-now` and he pastes the message at step 17
+ready: the fence then answers `not-now` and the owner pastes the message at step 17
 (any other answer ends the pass).
 
 ### Step 14: the console, then the ticket
@@ -145,7 +149,7 @@ ticket file is absent or empty, only shows "waiting for a ticket". So the order
 is the console's first. The script prints the exact command, with the real
 holder runtime folder and the ticket file `ticket` in it (the file the daemon
 writes into, so both are known before the mint), and waits for the owner's
-Enter. He starts the console in a terminal of his own (T3), sees it wait, and
+Enter. The owner starts the console in a terminal of their own (T3), sees it wait, and
 presses Enter in T1; only then does the script run `ataniqd canary ticket`. It
 checks that the ticket file the mint names is the one it printed (a step whose
 ticket went to another file fails), watches that file until the console empties
@@ -155,8 +159,8 @@ attestation.
 
 In the first epoch the owner then starts the same command once more in a fourth
 terminal (T4). The first console emptied the ticket file, so the second one
-finds no ticket: it does not attach and shows only "waiting for a ticket"; he
-quits it with `q` and answers `yes` to what he saw. The script reads that the
+finds no ticket: it does not attach and shows only "waiting for a ticket"; the owner
+quits it with `q` and answers `yes` to what they saw. The script reads that the
 ticket file is still empty and that the number of `attach` events in the holder's
 event log is the same as before the second console. The kit has no command that
 presents a ticket twice to the holder, so it does not claim that a used ticket
@@ -168,10 +172,10 @@ the owner pastes the message into that console at step 17. In the second epoch
 the fence writes the message and the owner only watches, so step 14 mints a
 viewer ticket (`--attach-role viewer`). That is deliberate: the writer's attach
 sets the size of the session to the console's session pane, the stand-in draws
-the recorded 120 by 36 screen once and does not redraw, and the fence recognises
-that screen only in a pane of at most 120 columns and at least 36 rows. At most
-windows a writer would make the second epoch's inject end `not-now, not-ready`
-and record a finding. A viewer's attach sets no size (only the writer's Hello
+the recorded 80 by 24 screen once and does not redraw, and the fence recognises
+that screen only in a pane of exactly 80 columns and at least 24 rows, so pass
+A's config starts the holder at 80 by 24. At most windows a writer would make
+the second epoch's inject end `not-now, not-ready` and record a finding. A viewer's attach sets no size (only the writer's Hello
 does), and the console, as a viewer, sends no key, no paste and no size, so the
 screen stays as recorded and the window's size does not matter in the second
 epoch. The owner pastes nothing there. The used-ticket behaviour does not
@@ -183,7 +187,7 @@ The first epoch's window does matter: the console drops a paste when its window
 is below 100 columns by 30 rows (the cockpit layout is then off), and in a
 larger window the session pane becomes the agent's terminal size. The first
 epoch's screen is an unknown one to the fence anyway, so the inject is expected
-to end `not-now, not-ready` and the owner pastes the message himself: a
+to end `not-now, not-ready` and the owner pastes the message themselves: a
 first-epoch paste into an unknown screen is expected to be refused by the fence,
 not a fault. In the first epoch pasta may also write two lines on the agent's
 pane above the stand-in's prompt, about an AVX2 build and a nameserver address;
@@ -195,16 +199,16 @@ file and would take the ticket of the second epoch. The script says so before it
 stops the unit, and again at the second epoch's step 14. It cannot see whether
 the console is closed.
 
-### When the owner supplies the message himself
+### When the owner supplies the message
 
 In the first epoch of pass A, and in pass B when the fence refuses or answers
-`not-now` having written nothing, the owner puts the message into the pane. He
-does not type it. The script prints the
+`not-now` having written nothing, the owner puts the message into the pane. They
+do not type it. The script prints the
 path of the message file (`message-1.txt` in the evidence folder) and its
 text between two marker lines (`----- begin of message-1.txt -----` and
 `----- end -----`, the text with no prefix); the owner copies the file's text
 (cat the file), not the lines of the screen, and pastes it into the pane
-with his terminal's paste, so that it arrives as one bracketed paste, and then
+with their terminal's paste, so that it arrives as one bracketed paste, and then
 presses Enter in the pane once. The console forwards the paste as a paste, and
 only from session focus: a paste while the console has the focus itself is
 dropped without a word (and the first Enter only moves the focus), so the owner
@@ -247,7 +251,7 @@ with the reason when the fact is not true; the lead types nothing for it:
 - Step 3: the checkout's commit is the commit of `develop`, and no tracked
   file has a change (untracked files are reported and do not fail the step).
 - Step 8: the output of `ataniq-intake branches` names the upstream branch.
-- Step 12: `holder.json` says the sandbox started, has profile version 4 and
+- Step 12: `holder.json` says the sandbox started, has profile version 5 and
   the profile digest of the config's `holder.profile_digest`.
 - Step 20: the upstream branch is at the commit of the lead's branch, by the
   intake's list and by `git rev-parse` on the mirror.
@@ -304,7 +308,7 @@ The first two attempts of pass A failed on the process, not on the code: the
 wrong file at a path prompt, Enter at step 10 before the daemon in the second
 terminal was up, the daemon stopped late at step 26, and three terminals and a
 paper checklist. The run is easier on the owner in these ways, and in none of
-them does the script answer for him: it never answers a prompt, never starts the
+them does the script answer for them: it never answers a prompt, never starts the
 daemon, a unit, a sandbox or an agent, never defaults a typed word (`yes`,
 `read`, `integrate`, `confirmed`, `reset`, an attestation), and still refuses a
 standard input that is not a terminal.
@@ -375,7 +379,7 @@ standard input that is not a terminal.
 2. **The intake template** [`canary-intake.json`](../templates/canary-intake.json)
    has its review on file, the owner has read it and
    [its note](../templates/README.md), and the owner runs `qualify-mirror` with
-   it once, himself, with the lead present
+   it once, in person, with the lead present
    (see [the mirror qualification manual](../../../docs/qualification-lead-mirror.md)).
    Step 4 asks for the review and the report. Pass B reuses pass A's record
    when the template's hash is unchanged. `/ataniq` must not exist on the host.
@@ -432,7 +436,7 @@ sh qualification/canary/run/canary-prepare.sh --pass B --claude PATH [--model NA
 | --- | --- |
 | `--root DIR` | The folder that holds the whole set-up, an absolute path. The default is `ataniq-canary-a` in your cache folder. It must be new or empty. It is refused when it is a link, in `/tmp` or `/var/tmp`, or inside the repository checkout (or holds it), and when its path has a character outside letters, digits and `. _ / + -`. |
 | `--pass A` or `--pass B` | The pass; A is the default. A makes the stand-in set-up; B makes the live one and needs `--claude` (see "The set-up of pass B"). The default `--root` is `ataniq-canary-a`, or `ataniq-canary-b` for B, in your cache folder. |
-| `--claude PATH` | Pass B only: the tested claude executable, an absolute path to one regular file. A link, a folder or a file that is not executable is refused (the manager's `claude` is a shim or a link). It is copied to `ROOT/agent-install/claude` (mode 0700) and the copy's `--version` must name 2.1.325 (the version the config declares). |
+| `--claude PATH` | Pass B requires an absolute path to the tested claude executable, a single regular file. Prepare refuses links, folders and files without execute permission. It copies the file to `ROOT/agent-install/claude` (mode 0700) and checks the copy's exact `--version` output as described below. |
 | `--model NAME` | Pass B only: add `--model NAME` to `agent.argv` (letters, digits and `. _ : + -`, not starting with `-`, at most 64 characters). Without it there is no model flag and the agent runs its default: prepare says "Model: none chosen. Prepare a NEW root with --model NAME, or add \"--model\", \"NAME\" to agent.argv in config.json by hand (not pinned) and run preflight again", the preflight of a live root says FIX until `agent.argv` holds `--model`, and step 15 asks you to answer no when no model argument is shown. |
 | `--bin DIR` | The built binaries, `build/canary` of the checkout by default. All seven must be there; a missing one is named. |
 | `--build` | Run `make canary-build` first. Without it nothing is built. |
@@ -446,7 +450,8 @@ the config), `evidence/`, `upstream/` (a throwaway repository with one commit
 on `develop`, by a made-up author at `example.invalid`), the mirror
 `state/mirrors/throwaway-one.git` (made with `ataniq-intake init`, with
 `develop` pushed into it), `conf/` (the sandbox inputs file and the config's
-other files: the replay screens copied from the recorded set of claude 2.1.325,
+other files: the replay screens `offline-idle-empty` (as `1`) and
+`offline-paste-collapsed` (as `2`), copied from the recorded set of claude 2.1.351,
 a managed-settings file that names the guard hook as its PreToolUse hook, and a no-op guard hook; the inputs file carries `sources.managed_marker`, `guard-hook`, a text the managed settings hold), `agent-install/` with
 a copy of the built stand-in, `bin/` with a copy of the built probe (mode 0700; the probe is a bind source and the checkout, where `build/canary` lies, is in `never_mounted`, which the holder refuses, so the inputs file names this copy as `executables.probe`, as it names the copy of pasta), `config.json`, `mirror-qual/config.json`,
 `answers.hint` (the hints for the path prompts: `mirror-report` always, the
@@ -454,8 +459,12 @@ path `qualify-mirror` is told to write; `unit-report`, `plan-summary` and
 `template-review` only for the matching argument; mode 0600, no word and no
 secret), `CHECKLIST.txt` (your one page, from `checklist.txt.in` in this folder, or `checklist-b.txt.in` for pass B,
 mode 0600) and the mark `.canary-prepared`. The config is the one under "The config" below,
-with the stand-in agent, the runtime `claude` 2.1.325, `footer_mode` `manual`,
-`inject` true and the proposed limits; the provider host is `api.anthropic.com`,
+with the stand-in agent, the runtime `claude` 2.1.351, `footer_mode` `acceptEdits`,
+a screen of 80 by 24, `inject` true and the proposed limits. The version, the mode and the size are
+those of the replay screens. The fence presses Enter only when the composer
+holds the message, or one new marker for a pasted text, and nothing else, and
+no recorded screen of claude 2.1.325, the version of pass B, shows such a marker
+alone; the provider host is `api.anthropic.com`,
 a name that resolves, because the reserved example names fail assertion 4. It
 runs `ataniq-canary profile-digest` and writes the pin into
 `holder.profile_digest`, then runs `ataniq-canary check-inputs`. It prints no
@@ -474,7 +483,7 @@ carries the mark of a finished prepare is the one `canary-reset.sh` puts back.
 `canary-prepare.sh --pass B --claude PATH` makes a pass B root the way pass A's
 is made (the roots, the mirror, the throwaway repository, the probe and pasta
 copies, the managed settings with the marker and the no-op guard hook, the
-replay screens that pass B's provisioning needs, `answers.hint`, the config of
+replay screens that pass B's provisioning needs and no agent of pass B draws, `answers.hint`, the config of
 `qualify-mirror` and the mark), for the live agent. The one thing it does not do is
 run `qualify-mirror`: that is yours, for this root (the end of step 1).
 
@@ -482,7 +491,14 @@ run `qualify-mirror`: that is yours, for this root (the end of step 1).
    the version manager's `claude` (a shim or a link), and not the folder you use
    for your sessions. Prepare copies it to `ROOT/agent-install/claude` and runs
    `env -i HOME="$(mktemp -d)" ROOT/agent-install/claude --version` on the copy,
-   as step 9 will, and stops with the output shown if it does not name 2.1.325.
+   as step 9 will. Prepare, both network checks of the executable, preflight
+   and step 9 use the same rule from `canary-version.sh`. The command must
+   exit 0 and print exactly one line across standard output and standard
+   error, either `2.1.325` or `2.1.325 (Claude Code)`.
+   A single final line feed is optional. Extra text, spaces, blank lines,
+   carriage returns and NUL bytes all fail. On failure prepare shows up to
+   20 lines, replacing nonprinting bytes within each line with `?`, and stops
+   before writing the config.
    `--dry` prints what it would make and writes nothing.
    ```sh
    sh qualification/canary/run/canary-prepare.sh --pass B --claude PATH [--model NAME] [--root DIR] --dry
@@ -491,7 +507,8 @@ run `qualify-mirror`: that is yours, for this root (the end of step 1).
    It writes `config.json` with `agent.kind` `live`, `agent.argv`
    `["/ataniq/agent/claude"]` (plus `--model NAME` when you gave it), `agent.env`
    `["DISABLE_AUTOUPDATER=1", "CLAUDE_CODE_NO_FLICKER=1"]`, `footer_mode` `manual` (the recogniser's name of
-   the mode, `manual` or `auto`, not the footer's text) and `inject` true;
+   the mode, `manual` or `auto`, not the footer's text), the runtime version 2.1.325,
+   a screen of 120 by 40 and `inject` true;
    `conf/sandbox-inputs.json` with `sources.agent_install` `ROOT/agent-install`,
    the terminal values `xterm-256color`, `truecolor` and `C.UTF-8`, and the managed settings with
    `defaultMode` `default`. Those terminal values are not all of the conditions
@@ -522,15 +539,22 @@ run `qualify-mirror`: that is yours, for this root (the end of step 1).
    the finding). It then runs `claude --version` in that shape with the install
    folder bound, and again under `systemd-run --user` with the unit's limits,
    and prints one line, `PASS` or `FINDING`, per host and per version check.
-   It makes no other request.
+   Prepare embeds the version check in the standalone script. It checks
+   both the sandbox result and the output and status returned to the caller.
+   The unit runs with `--quiet` so its summary (including peak memory) stays
+   out of the version output. The script makes no other request.
 3. **Preflight.** `sh qualification/canary/run/canary-preflight.sh --root ROOT`.
    For a pass B root it also checks that the claude copy is a regular file under
-   the install folder, that its `--version` prints 2.1.325, that `agent.env`
+   the install folder, that its `--version` matches the configured version
+   exactly as in step 1 above, that `agent.env`
    names `DISABLE_AUTOUPDATER` and `CLAUDE_CODE_NO_FLICKER` (names only, from `ataniq-canary show`; no value
    is read), that `agent.argv` holds `--model` and that `footer_mode` is `manual` or `auto`; its last lines name
    `--pass B`.
 4. **Run.** `sh qualification/canary/run/canary-run.sh --pass B --config ROOT/config.json --evidence ROOT/evidence`
-   (read its dry run first). `canary-reset.sh --root ROOT` puts a pass B root
+   (read its dry run first). Step 9 records both streams together in
+   `out/09-e1-agent-version.out` and refuses a failed command or a mismatch
+   with the configured version before asking you to confirm the install folder.
+   `canary-reset.sh --root ROOT` puts a pass B root
    back as it does a pass A one.
 
 Advice from the pre-mortem: answer the agent's approval prompts with a plain
@@ -656,8 +680,8 @@ path.
   "runtime_root": "/srv/canary/runtime",
   "holder": {
     "executable": "/srv/checkout/build/canary/ataniq-holder",
-    "cols": 120,
-    "rows": 40,
+    "cols": 80,
+    "rows": 24,
     "sandbox_inputs": "/srv/canary/conf/sandbox-inputs.json",
     "profile_digest": "0000000000000000000000000000000000000000000000000000000000000000"
   },
@@ -665,7 +689,7 @@ path.
     "kind": "stand-in",
     "runtime": "<a runtime key the registry accepts for a lead>",
     "runtime_version": "1.2.3",
-    "footer_mode": "manual",
+    "footer_mode": "acceptEdits",
     "argv": ["/ataniq/agent/ataniq-canary-standin"],
     "env": []
   },
@@ -705,7 +729,8 @@ path.
   strips that prefix and runs the file, and `check-inputs` refuses a name that
   is not a file there).
 - `agent.footer_mode` is the recogniser's name of the mode the footer must
-  show, `manual` or `auto` for claude 2.1.325, not the footer's text. A live
+  show, `manual` or `auto` for claude 2.1.325, not the footer's text. For the
+  stand-in it is the mode of the recorded screens it replays, `acceptEdits`. A live
   agent with `inject` true is refused at `show` and `check-inputs` with any
   other value.
 - `agent.env` is the agent's whole environment and is part of the profile
@@ -825,7 +850,7 @@ folder holds under the same name, in its manifest of step 15 or in the one read
 again at step 25 into `canary-config-now.txt` (the canary's own login, or a
 token it refreshed since), and so is any new or
 changed path under `projects/-work-*` (the sandbox's working folder). Any other
-difference is a question to the owner and the lead (a running session of his
+difference is a question to the owner and the lead (a running session of theirs
 may have refreshed its token): their `yes` is not a finding, and the result line
 names the files they explained. Only a credential-named file counts as proof
 that the canary wrote a login. When the canary's login wrote no credential file
@@ -837,8 +862,8 @@ prints names, numbers and paths, the names of the agent's environment (`agent_en
 records the config's hash. At step 26 the last screen kept in each copy of the
 holder's final record is replaced by its hash (`ataniq-canary scrub-screen`),
 and the evidence is searched for anything that looks like a login URL or code;
-the script lists files and line numbers only, and the owner removes what he
-finds.
+the script lists files and line numbers only, and the owner removes what they
+find.
 
 ## Undo by hand
 
@@ -883,8 +908,8 @@ listeners you stopped, and compare the live config folder with
   `unknown` in this feature, and the fence judges idle itself inside a
   delivery, so the script records the answer and does not judge it) and what
   the OSC 7501 counters (queries, reports, unreadable payloads) show, and the
-  script records what he reads; it says so plainly and shows no counter itself
-  there; he also reads `alt_screen_on` in the same status, the thing that says
+  script records what the lead reads; it says so plainly and shows no counter
+  itself there; the lead also reads `alt_screen_on` in the same status, the thing that says
   which renderer the agent drew with: above 0 means the fullscreen renderer
   (`CLAUDE_CODE_NO_FLICKER=1`), which the fence requires; 0 means the main
   screen, where every inject ends `not-now`.
@@ -895,7 +920,7 @@ listeners you stopped, and compare the live config folder with
   counters (`alt_screen_on`, `alt_screen_off`) from the same file with them.
 - That `hello` lists the canary operations (step 10) is the lead's reading.
 - That the console of the first epoch is closed before the second epoch's step
-  14. The script tells the owner to close it, and cannot see whether he did; a
+  14. The script tells the owner to close it, and cannot see whether they did; a
   console left open waits on the same ticket file and takes the second epoch's
   ticket for itself.
 - Step 12 waits for the holder's second write of `holder.json`. The holder
@@ -925,11 +950,11 @@ sh scripts/go-tool.sh test ./tests/ -run CanaryRunKit
 ```
 
 It reads the Makefile target and the `AGENTS.md` lines, runs `sh -n` on every
-script of the kit (the run script, the two helpers, the preflight and the
-library; it checks that each is plain POSIX shell, and `shellcheck -x -s sh
-canary-*.sh` from this folder is clean), and runs the run
-script with `--dry` or `--self-test` only, with a `PATH`
-that holds stubs which record being called: none may be. It starts nothing.
+script of the kit (the run script, the two helpers, the preflight and both
+libraries) and checks that each is plain POSIX shell. To lint the scripts
+from this folder, run `shellcheck -x -s sh canary-*.sh`. Tests invoke the run
+script with `--dry` or `--self-test` only. Dry runs use recording stubs and
+must call none of them. The version samples need only `tr`.
 The tests of the polling, of the asking again and of the hints give the script's
 own functions a stub `ataniqd` that counts its calls (it answers on the third
 call, or never), the keys on standard input and a short wait, through the test
@@ -966,6 +991,7 @@ test entry:
 | `--self-test fields-hold FIELDS PATH=VALUE...` | `yes` when the lines `FIELDS`, which are what `ataniq-canary fields` prints for one line of a record, hold every `PATH=VALUE` as a whole line, and `no` otherwise. Step 12 matches the lines of its epoch with it. |
 | `--self-test has-line FILE PATH=VALUE...` | `yes` when one line of `FILE`, which holds one JSON object in each line, holds every `PATH=VALUE` as a whole line of what `ataniq-canary fields` prints for it, and `no` otherwise; a line that is not a whole JSON object is passed over. Step 12 finds the lines of its epoch with it. |
 | `--self-test open-runs LIST REPO`, `unread-runs LIST`, `list-scan LIST`, `loaded-units FILE`, `tracked-changes FILE`, `unit-facts FIELDS`, `plan-facts FIELDS`, `holder-start FIELDS VERSION DIGEST`, `upstream-id FILE NAME`, `lead-id FILE ROLE BRANCH` | What steps 1, 2, 3, 8, 12 and 20 read in place of the lead's word: the open runs of the project in a `qargi local list` text and the open runs whose `repo.path` cannot be read, the loaded units without slices, the lines of `git status --porcelain` that are not untracked, `ok ...` or `bad ...` for a fact report or `holder.json`, and the commit a `branches` text names for the upstream branch and for the lead's branch. |
+| `canary-prepare.sh --self-test`, `canary-run.sh --self-test` | Check the pass B version rule with sample output and exit statuses. Neither runs claude. |
 | `canary-prepare.sh --self-test pasta-plan PATH` | `use PATH` for a regular executable file, `copy SOURCE` for a link (SOURCE is the regular file it leads to), or a refusal. |
 | `canary-reset.sh --self-test typed-word WORD` | `go` when WORD is exactly `reset`, and `stop` otherwise. The prompt of the reset decides with it. |
 | `canary-reset.sh --self-test same-dir ENTERED NAME` | It enters `ENTERED` with `cd -P`, as the reset enters the root, and prints `same` when the folder `NAME` leads to now is that folder, and `different` otherwise: a folder moved away with a new one at the name, a link to another folder or to the folder entered, and a name that leads nowhere are `different`. `ENTERED` that cannot be entered is a refusal (exit status 1). The reset makes that check after it enters the root, after the deletion and right before `ataniq-intake`, with this function. |

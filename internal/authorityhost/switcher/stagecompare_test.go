@@ -1,6 +1,7 @@
 package switcher
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -140,6 +141,60 @@ func TestStageSecondBuilderNeedsArchive(t *testing.T) {
 	}
 	if _, err := os.Lstat(e.stageParent()); err == nil {
 		t.Errorf("a usage error made the stage folder")
+	}
+}
+
+// swapWriter keeps what is written, and calls swap once, before the first
+// line that begins with before.
+type swapWriter struct {
+	bytes.Buffer
+	before string
+	swap   func()
+}
+
+func (w *swapWriter) Write(p []byte) (int, error) {
+	if w.swap != nil && strings.HasPrefix(string(p), w.before) {
+		w.swap()
+		w.swap = nil
+	}
+	return w.Buffer.Write(p)
+}
+
+// TestStageSecondBuilderFolderSwappedIn: a --from that was an archive when
+// the stage began and is a folder when it is opened fails a stage that was
+// given a second builder's digest, with file-changed: the digest cannot be
+// compared, so the folder is never staged in the archive's place. The folder
+// holds a release the stage would take without a digest (sameApp).
+func TestStageSecondBuilderFolderSwappedIn(t *testing.T) {
+	e := active(t)
+	in := e.incoming(rel3, "2026-11-01")
+	e.sameApp(in, rel2)
+	archive, data := e.archiveOf(in)
+	before := e.outside()
+	w := &swapWriter{before: "ah-switch: stage", swap: func() {
+		if err := os.Remove(archive); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Rename(in, archive); err != nil {
+			t.Fatal(err)
+		}
+	}}
+	code := e.stage(rel3, archive, func(c *Config) { c.SecondBuilderDigest, c.Out = sha256Hex(data), w })
+	out := w.String()
+	if w.swap != nil {
+		t.Fatalf("the archive was not swapped:\n%s", out)
+	}
+	if code != ExitFailed {
+		t.Errorf("exit %d\n%s", code, out)
+	}
+	if !strings.Contains(out, "stage: FAILED: "+CodeFileChanged+": --from "+archive+" is no longer the regular file") {
+		t.Errorf("output:\n%s", out)
+	}
+	if got := e.stages(); len(got) != 0 {
+		t.Errorf("stages %v", got)
+	}
+	if e.outside() != before {
+		t.Errorf("stage changed something outside its stage folder")
 	}
 }
 

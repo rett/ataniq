@@ -252,6 +252,22 @@ func fstatat(dirfd int, name string, st *unix.Stat_t) error {
 // lead can also make the walk fail on purpose, for example with a folder it
 // made unreadable: any error is a refusal.
 func (r *Root) TreeSize(rel string, lim SizeLimits) (Size, error) {
+	return r.treeSize(rel, lim, false)
+}
+
+// PlainTreeSize is [Root.TreeSize] for a tree that must hold regular files and
+// real folders only. The first entry of another kind (a symlink, FIFO, socket
+// or device), the starting name included, ends the walk with [ErrNotPlain]; it
+// is neither counted nor opened. So a size returned without an error is the
+// size of the entries that were checked, in the same walk. Everything else is
+// as in TreeSize, the limits and the error for a tree that changes during the
+// walk included.
+func (r *Root) PlainTreeSize(rel string, lim SizeLimits) (Size, error) {
+	return r.treeSize(rel, lim, true)
+}
+
+// treeSize is the one walk of TreeSize and, with plain set, PlainTreeSize.
+func (r *Root) treeSize(rel string, lim SizeLimits, plain bool) (Size, error) {
 	if lim.MaxBytes <= 0 || lim.MaxEntries <= 0 {
 		return Size{}, pathError("treesize", rel, errors.New("safefs: both size limits must be greater than zero"))
 	}
@@ -259,7 +275,7 @@ func (r *Root) TreeSize(rel string, lim SizeLimits) (Size, error) {
 	if err != nil {
 		return Size{}, err
 	}
-	w := &walker{lim: lim, rel: rel}
+	w := &walker{lim: lim, plain: plain, rel: rel}
 	err = r.withFd(func(fd int) error {
 		var root unix.Stat_t
 		if err := unix.Fstat(fd, &root); err != nil {
@@ -288,9 +304,10 @@ func (r *Root) TreeSize(rel string, lim SizeLimits) (Size, error) {
 	return w.size, err
 }
 
-// walker holds the state of one TreeSize walk.
+// walker holds the state of one treeSize walk.
 type walker struct {
 	lim   SizeLimits
+	plain bool // refuse an entry that is neither a regular file nor a folder
 	size  Size
 	dev   uint64
 	rel   string   // the name the walk started at
@@ -330,8 +347,12 @@ func (w *walker) visit(parent int, name string, st *unix.Stat_t, depth int) erro
 		return w.errAt(ErrCrossDevice)
 	}
 	kind := st.Mode & unix.S_IFMT
+	isPlain := kind == unix.S_IFREG || kind == unix.S_IFDIR
+	if w.plain && !isPlain {
+		return w.errAt(ErrNotPlain)
+	}
 	w.size.Entries++
-	if kind == unix.S_IFREG || kind == unix.S_IFDIR {
+	if isPlain {
 		w.size.Bytes += int64(st.Blocks) * 512
 	}
 	if w.size.Entries > w.lim.MaxEntries {

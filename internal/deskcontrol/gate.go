@@ -2,6 +2,8 @@ package deskcontrol
 
 import (
 	"context"
+	"math"
+	"time"
 
 	"ataniq/internal/clientapi"
 )
@@ -45,7 +47,32 @@ func (d *Desk) openControl(p Principal, id ConnID) error {
 		d.emit(Event{Kind: EventSecondConn, Principal: p, Conn: id, Reason: reason})
 		return ErrSecondControl
 	}
-	ps.conn = &controlConn{id: id, opened: d.now(), views: map[ConnID]struct{}{}, tokens: map[string]Target{}}
+	ps.conn = &controlConn{id: id, opened: d.now(), views: map[ConnID]struct{}{}, tokens: map[string]viewToken{}}
+	return nil
+}
+
+// pruneViewTokens runs under the desk lock on both issue and redemption.
+// If elapsed time is unreliable, discard the outstanding grants so they
+// cannot become valid again when the clock catches up.
+func (c *controlConn) pruneViewTokens(now time.Time) error {
+	// Sub falls back to wall time if either reading lacks a monotonic
+	// component. A fake clock may omit it consistently.
+	hasMonotonic := func(t time.Time) bool { return t != t.Round(0) }
+	elapsed := now.Sub(c.opened)
+	if c.opened.IsZero() || now.IsZero() || hasMonotonic(now) != hasMonotonic(c.opened) ||
+		elapsed < 0 || elapsed == math.MaxInt64 {
+		clear(c.tokens)
+		return errViewClock
+	}
+	for token, grant := range c.tokens {
+		if grant.issued.Before(c.opened) || grant.issued.After(now) {
+			clear(c.tokens)
+			return errViewClock
+		}
+		if now.Sub(grant.issued) >= viewTokenTTL {
+			delete(c.tokens, token)
+		}
+	}
 	return nil
 }
 
@@ -69,23 +96,26 @@ func (d *Desk) resolveView(p Principal, vid ConnID, token string) (clientapi.Vie
 	if ps == nil || ps.conn == nil {
 		return clientapi.ViewGrant{}, ErrUnknownToken
 	}
-	target, ok := ps.conn.tokens[token]
+	if err := ps.conn.pruneViewTokens(d.now()); err != nil {
+		return clientapi.ViewGrant{}, ErrUnknownToken
+	}
+	grant, ok := ps.conn.tokens[token]
 	if !ok {
 		return clientapi.ViewGrant{}, ErrUnknownToken
 	}
 	delete(ps.conn.tokens, token)
 	ps.conn.views[vid] = struct{}{}
-	return clientapi.ViewGrant{Parent: ps.conn.id, Target: string(target), GracefulEnd: true}, nil
+	ref := grant.ref
+	return clientapi.ViewGrant{Parent: ps.conn.id, Target: string(ref.Target), Launch: string(ref.Launch), GracefulEnd: true}, nil
 }
 
-// IssueView returns a view token for one target, bound to the control
+// IssueView returns a view token for one target and launch, bound to the control
 // connection conn of p. It is the view tier's "view.open": it needs no
-// window, only a live control connection and a target that is a current row of
-// the principal's directory. A token is used up by one view stream. A
-// connection holds at most [Limits].MaxViewTokens tokens that no stream has
-// used.
-func (d *Desk) IssueView(p Principal, conn ConnID, t Target) (string, error) {
-	if !validTarget(t) {
+// window. The selected launch must still match the principal's directory.
+// One stream consumes a token. Unused tokens expire after 30 seconds.
+// A connection holds at most [Limits].MaxViewTokens live tokens.
+func (d *Desk) IssueView(p Principal, conn ConnID, ref TargetRef) (string, error) {
+	if !validTarget(ref.Target) || !validLaunch(ref.Launch, false) {
 		return "", ErrBadRequest
 	}
 	d.lock()
@@ -94,8 +124,15 @@ func (d *Desk) IssueView(p Principal, conn ConnID, t Target) (string, error) {
 	if ps == nil || ps.conn == nil || ps.conn.id != conn {
 		return "", ErrNoConnection
 	}
-	if _, ok := d.dir.Launch(p, t); !ok {
+	if ps.locked {
+		return "", ErrLocked
+	}
+	if launch, ok := d.dir.Launch(p, ref.Target); !ok || launch != ref.Launch {
 		return "", ErrNoTarget
+	}
+	now := d.now()
+	if err := ps.conn.pruneViewTokens(now); err != nil {
+		return "", err
 	}
 	if len(ps.conn.tokens) >= d.lim.MaxViewTokens {
 		return "", ErrTooManyTokens
@@ -104,7 +141,10 @@ func (d *Desk) IssueView(p Principal, conn ConnID, t Target) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	ps.conn.tokens[token] = t
+	if _, exists := ps.conn.tokens[token]; exists {
+		return "", ErrRandomness
+	}
+	ps.conn.tokens[token] = viewToken{ref: ref, issued: now}
 	return token, nil
 }
 

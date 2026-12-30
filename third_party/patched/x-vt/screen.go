@@ -122,21 +122,43 @@ func (s *Screen) Clear() {
 // be preserved in history.
 func (s *Screen) ClearWithScrollback() {
 	// A scrollback that keeps nothing is not given the lines, and a line
-	// marked blank has no text: neither is read.
+	// marked blank has no text: neither is read. A line marked whole with
+	// another cell has text, and goes from its mark (saveLines).
 	if s.scrollback != nil && s.scrollback.maxLines > 0 {
 		// Save all lines that have content before clearing
 		for y := 0; y < s.buf.Height(); y++ {
 			if s.markedBlank(y) {
 				continue
 			}
-			s.flush(y)
-			line := s.buf.Line(y)
-			if line != nil && !s.isLineEmpty(line) {
-				s.scrollback.Push(line)
+			if s.markedWhole(y) || !s.isLineEmpty(s.buf.Lines[y]) {
+				s.saveLines(y, 1)
 			}
 		}
 	}
 	s.Clear()
+}
+
+// markedWhole reports whether the mark of line y says what every cell of the
+// line is.
+func (s *Screen) markedWhole(y int) bool {
+	return y < len(s.marks) && s.marks[y].cell != nil && !s.marks[y].part
+}
+
+// saveLines gives the n lines from line y on to the scrollback. A line that is
+// marked whole goes from its mark, and its cells are neither read nor
+// written: a stale line, which is always marked whole, stays stale. Any other
+// line is read. A scrollback that keeps nothing is not given the lines.
+func (s *Screen) saveLines(y, n int) {
+	if s.scrollback == nil || s.scrollback.maxLines <= 0 {
+		return
+	}
+	for i := y; i < min(y+n, len(s.buf.Lines)); i++ {
+		if s.markedWhole(i) {
+			s.scrollback.pushMarked(s.marks[i].cell, len(s.buf.Lines[i]))
+		} else {
+			s.scrollback.Push(s.buf.Lines[i])
+		}
+	}
 }
 
 // isLineEmpty returns true if the line contains only empty/space cells.
@@ -413,12 +435,7 @@ func (s *Screen) DeleteLine(n int) bool {
 	if s.scrollback != nil && y == scroll.Min.Y &&
 		scroll.Min.X == 0 && scroll.Max.X == s.buf.Width() {
 		// Save lines that will be deleted
-		linesToSave := min(n, scroll.Max.Y-y)
-		if s.scrollback.maxLines > 0 {
-			// A scrollback that keeps nothing reads no line.
-			s.flushRows(y, y+linesToSave)
-		}
-		s.scrollback.PushN(s.buf, y, linesToSave)
+		s.saveLines(y, min(n, scroll.Max.Y-y))
 	}
 
 	if scroll.Min.X == 0 && scroll.Max.X == s.buf.Width() {

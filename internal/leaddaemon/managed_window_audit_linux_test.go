@@ -65,7 +65,7 @@ func auditField(t *testing.T, line []byte, key string, want any) {
 
 type breakJournalOnCard struct {
 	ControlLeads
-	journal *controljournal.Journal
+	journal interface{ Break() }
 }
 
 func (l breakJournalOnCard) Lead(t deskcontrol.Target) (controlcard.Lead, bool) {

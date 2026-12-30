@@ -15,7 +15,6 @@ import (
 	"ataniq/internal/leadsandbox/mountpoints"
 	"ataniq/internal/leadsandbox/plan"
 	"ataniq/internal/leadsandbox/profile"
-	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/leadsandbox/startwire"
 	"ataniq/internal/managedprovision"
 	"ataniq/internal/unitid"
@@ -23,14 +22,14 @@ import (
 
 // WorkloadHost is the methods of System the starter's steps need, with the
 // same signatures: none prepares, opens a report channel, makes a canary or
-// asks a role lock or lingering.
+// asks a role lock or lingering, and none reads the host's resolv.conf. The
+// starter has no way to the host's servers: it writes the policy's own line.
 type WorkloadHost interface {
 	IDs() (uid, gid uint32)
 	CheckHost(in Inputs) ([]ExeRecord, error)
 	ToolVersions(ctx context.Context, tools ToolPaths) ToolVersions
 	CheckOwnClone(in profile.Inputs, uid uint32) (mountpoints.Report, error)
 	CheckMountPoints(in profile.Inputs) (mountpoints.Report, error)
-	DeriveResolv() (sandboxnet.Result, error)
 	MakeBound(runtimeRoot, layoutRole string) (Bound, error)
 	ResolveSources(in profile.Inputs) (mountpoints.Resolution, error)
 	HostHas(path string) bool
@@ -59,8 +58,8 @@ type WorkloadChild interface {
 	Close() error
 }
 
-// WorkloadConfig is what the probe gives RunWorkload: HookDir and InputsPath
-// from its command line (nothing comes from the holder), the dialed start.sock
+// WorkloadConfig is what the probe gives RunWorkload: HookDir, InputsPath and
+// RecordingsDir from its command line (nothing comes from the holder), the dialed start.sock
 // and the identity it pinned, the identities of the working folder and of its
 // own executable, its group (the lock's), the read rule (RootRule in
 // production), the host, the launcher and the clock (nil is time.After).
@@ -74,6 +73,22 @@ type WorkloadConfig struct {
 	Host                WorkloadHost
 	Launcher            WorkloadLauncher
 	After               func(time.Duration) <-chan time.Time
+	// RecordingsDir is the host layout's folder of the leads' recordings
+	// (hostlayout RecordingsDir), the root above every project's folder, which
+	// the probe's command line gives: this package cannot import the layout,
+	// because the probe imports it, and the probe is the one build every
+	// layout shares. Set, it must be an absolute, clean path other than "/",
+	// or the start is refused before the first frame, and it is a holder path
+	// of the spec and of the starter's own outside check. The holder compares
+	// the spec's holder paths with its own (HolderConfig.RecordingsDir), so
+	// the two halves must name the same folder or both none. Empty, the holder
+	// paths are the ones without it. The path is compared as written, never
+	// resolved: the caller must give a folder whose real path is itself. The
+	// managed holder refuses the start before the workload runs when the
+	// folder, or the deepest of its ancestors that exists, is a symbolic link
+	// or is not its own real path, or cannot be looked up for any reason but
+	// its absence; a missing folder below plain folders is not refused.
+	RecordingsDir string
 
 	build managedPlanFunc // nil is buildManagedPlan
 }
@@ -115,6 +130,7 @@ type workload struct {
 	pin       profile.Inputs
 	versions  ToolVersions
 	notes     []string
+	machineID string
 	lock      *managedprovision.Lock
 	bound     Bound
 	walk      assert.StartWalk
@@ -150,7 +166,7 @@ func RunWorkload(ctx context.Context, cfg WorkloadConfig) WorkloadResult {
 		w.cfg.build = buildManagedPlan
 	}
 	defer w.closeAll()
-	if w.conn == nil || w.host == nil || w.cfg.Launcher == nil {
+	if w.conn == nil || w.host == nil || w.cfg.Launcher == nil || checkRecordingsDir(w.cfg.RecordingsDir) != nil {
 		return WorkloadResult{Code: startwire.CodeCheckFailed, Step: stepHello}
 	}
 	w.rd = startwire.NewStarterReader(w.conn)
@@ -259,7 +275,8 @@ func (w *workload) readStart() error {
 	return nil
 }
 
-// inputs opens root's file by the read rule, from the command line's path only.
+// inputs opens root's file by the read rule, from the command line's path only,
+// and makes the lead's machine id.
 func (w *workload) inputs() error {
 	m, raw, err := managedprovision.Read(w.cfg.Rule, w.cfg.InputsPath)
 	if err != nil {
@@ -282,7 +299,10 @@ func (w *workload) inputs() error {
 	if ok, err := managedprovision.CheckStamp(w.cfg.Rule, stamp); err != nil || !ok {
 		return errors.Join(err, errors.New("the workspace is not stamped as provisioned"))
 	}
-	w.mi, err = JudgeManaged(m, raw, w.tup)
+	if w.mi, err = JudgeManaged(m, raw, w.tup); err != nil {
+		return err
+	}
+	w.machineID, err = w.mi.Inputs.leadMachineID(m.Workspace, w.host.Assert())
 	return err
 }
 
@@ -363,15 +383,24 @@ func (w *workload) checkWalk() error {
 	return err
 }
 
+// resolv writes the fixed resolv.conf of the network policy into the bound
+// folder, with the files and the empty covers of the identity mode "user". A
+// policy without one refuses the start: the starter derives none.
 func (w *workload) resolv() error {
-	res, err := w.host.DeriveResolv()
+	network, err := w.pin.NetworkPolicy()
+	if err == nil && network.ResolvConf() == "" {
+		err = errors.New("the network policy has no fixed resolv.conf")
+	}
 	if err == nil {
 		w.bound, err = w.host.MakeBound(w.mi.Inputs.RuntimeRoot, w.mi.Inputs.LayoutRole)
 	}
 	if err != nil {
 		return err
 	}
-	return w.bound.WriteResolv(res.Content)
+	if err := w.bound.WriteResolv([]byte(network.ResolvConf())); err != nil {
+		return err
+	}
+	return writeIdentityFiles(w.bound, w.pin, w.machineID)
 }
 
 func (w *workload) resolve() (err error) {
@@ -434,18 +463,25 @@ func (w *workload) facts() error {
 		return errors.New("the ptrace floor is below 2 or cannot be read")
 	case assert.CheckTIOCSTIOutside(sys, w.pin.SeccompEnabled()).Status != assert.StatusOK:
 		return errors.New("TIOCSTI is not blocked")
-	case err == nil && assert.CheckHolderBinds(binds, []string{w.launchDir, w.cfg.HookDir}).Status != assert.StatusOK:
-		return errors.New("the plan binds a holder path")
+	case err == nil:
+		err = checkHolderPaths(binds, w.pl, w.holderPaths())
 	}
 	return err
+}
+
+// holderPaths are the holder paths of the starter's spec and of its own outside
+// check: the same list the holder builds from its own command.
+func (w *workload) holderPaths() []string {
+	return managedHolderPaths(w.launchDir, w.cfg.HookDir, w.cfg.RecordingsDir, w.pin)
 }
 
 func (w *workload) writeSpec() error {
 	in, c := w.mi.Inputs, w.start.HolderFacts.Canary
 	facts := assert.HostFacts{
-		HolderPaths: managedHolderPaths(w.launchDir, w.cfg.HookDir, w.pin),
+		HolderPaths: w.holderPaths(),
 		LoopbackTCP: c.TCP, LoopbackTCP2: c.TCP2, AbstractSocket: c.Abstract,
 		ProviderHost: in.ProviderHost, ManagedMarker: in.Sources.ManagedMarker,
+		MachineID: w.machineID,
 	}
 	data, err := specBytes(w.pin, w.pl, facts, idsFromWire(w.start.HolderFacts.Identities), w.host.Assert())
 	if err == nil {

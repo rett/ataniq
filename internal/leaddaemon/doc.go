@@ -263,6 +263,11 @@
 // closes the service after the server has ended. A daemon without the hook
 // registers none of them, whatever the tag.
 //
+// [OwnerChannel].SeatOnly closes the desk's decision route. owner.decide is
+// refused to every connection with the code "seat-only", before its params are
+// read and before the service is asked. The reads, the beat, the limit and the
+// pairing and key operations stay. No command sets it yet.
+//
 // The extension seam does not tell an operation which connection it came from,
 // and the owner channel needs to know (the decider is one connection, and the
 // session of owner.decider belongs to it). The daemon therefore wraps the
@@ -344,20 +349,44 @@
 // plans a start card (managed_plan_linux.go) from the registry, the ledger row
 // and root's version 2 inputs file: the provider, sandbox, egress, definition
 // revision and budget are root's words, bound by the file's digest (the card's
-// definition digest), not checked values; every other build refuses to plan
-// before it reads anything (start-facts-unchecked).
+// definition digest). At define, at the card and at each recheck the daemon
+// holds a provider lead's name, build and permission mode to the rest of the
+// file and to the lead's record, and takes only the classes ask, plan and
+// accept-edits; for the class stand-in it checks the stand-in's shape instead.
+// The holder and the starter refuse a start whose egress text or egress revision
+// differs from the network policy. The other card values stay root's statement
+// (managed_plan_linux.go names them). Every other build refuses to plan before
+// it reads anything (start-facts-unchecked).
 //
 // A root desk's grant goes to the drive (managed_start_linux.go): the ptrace
-// floor, the bound start, the holder dialled only through root's ctl/ folder
-// with its peer (ctl/'s owner, the recorded control group) checked before a
-// byte, the secret's proof, one workload start and the authenticated status
-// until judged and released. It writes no journal record and no holder text; a
-// failure closes the launch and zeroes its secret; a restarted daemon stops
-// every managed launch it finds open, refusing its role a start till then.
+// floor and the host's vsock mode for new network namespaces, the bound start,
+// the holder dialled only through root's ctl/ folder with its peer (ctl/'s
+// owner, the recorded control group) checked before a byte, the secret's proof,
+// one workload start and the authenticated status until judged and released. It
+// writes no journal record and no holder text; a failure closes the launch and
+// zeroes its secret; a restarted daemon stops every managed launch it finds
+// open, refusing its role a start till then. The dev launch build makes one
+// exception, described next.
+//
+// In the dev launch build, a daemon that stops for a planned restart, one for
+// which root has already installed the next activation record, writes the secrets
+// of its running leads to a file in its runtime folder
+// (devlaunch_handover_linux.go). A start takes that file as soon as it holds both
+// locks, and one that is refused or ended before then removes it, so that no file
+// is left for a later one. After the composition and
+// before Ready it takes back each lead that every check shows to run on as it did
+// (devlaunch_reattach_linux.go), and logs what became of each lead. The closer
+// stops the others once the daemon serves. A lead that was taken back needs no
+// new start grant, and is stopped at the end of the waiver that it was started
+// under, however many daemons it outlives (devlaunch_expiry_linux.go).
 //
 // In the dev launch build, root's admin define records a single provisioned
 // lead from a fresh, admitted home snapshot. A repeat writes only on change.
-// The registry entry carries no window, start grant or launch.
+// The registry entry carries no window, start grant or launch. Root's admin
+// retire asks the launcher to retire the closed launches of every role of a
+// project at rest, since a removed project gets no next start that would, and
+// reads the project's removal mark again. It starts and stops nothing and writes
+// no registry record.
 //
 // The root admin socket is off unless the admin service is made, and it is
 // made only with the control journal open, a desk (an entry of the desk map,

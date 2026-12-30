@@ -1,0 +1,2 @@
+- pwclass ataniq-render-egress bang
++ pwclass ataniq-render-egress hash

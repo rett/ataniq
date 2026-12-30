@@ -1,22 +1,28 @@
 {{define "content"}}
 <h1>Project brief kept</h1>
-{{if .Note}}<p class="note-line" role="status">{{.Note}}</p>
-{{end}}<p>Your answers are saved at the desk. Brief reference: <span class="mono">{{short .View.Digest}}</span>.</p>
+{{if .Note}}<p class="panel ended" role="status">{{.Note}}</p>
+{{end}}<section class="panel ended" aria-label="What was kept">
+<p>Your answers are saved at the desk. Brief reference: <span class="mono">{{short .View.Digest}}</span>.</p>
 <p>Nothing has started, and no agent was given the brief yet.</p>
+</section>
+<section class="fact-group" aria-labelledby="plan-h">
+<h2 id="plan-h">The plan</h2>
+<div class="panel">
 {{if .View.PlanReady}}<p>You can read the plan here. The next step is at the desk.</p>
-<p><a id="see-plan" href="{{mount}}{{projectHref .View.Thread "plan"}}">See the plan</a></p>
+<p class="ends"><a id="see-plan" href="{{mount}}{{projectHref .View.Thread "plan"}}">See the plan</a></p>
 {{else if ne .View.Filled .View.Total}}<p>No plan was drawn because some required answers were missing when you finished.</p>
 {{else}}<p>No plan was drawn because there is no template for this kind of project yet.</p>
-{{end}}
-{{range .Groups}}<section>
+{{end}}</div>
+</section>
+{{range .Groups}}<section class="fact-group">
 <h2>{{.Heading}}</h2>
 {{with .Rows}}<dl class="facts">
 {{range .}}<dt>{{text .Label maxLine}}</dt>
 <dd>{{if .OwnersWords}}<q class="owners">{{text .Value maxLine}}</q> <span class="meta">(your own words)</span>{{else}}{{text .Value maxLine}}{{end}}</dd>
 {{end}}</dl>
-{{else}}<p>{{.Empty}}</p>
+{{else}}<p class="panel">{{.Empty}}</p>
 {{end}}</section>
-{{end}}<nav aria-label="Project">
+{{end}}<nav class="ends" aria-label="Project">
 <p><a id="project-list" href="{{mount}}/projects/">Back to the project list</a></p>
 </nav>
 {{template "leave"}}

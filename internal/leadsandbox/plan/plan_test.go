@@ -42,6 +42,14 @@ func TestGolden(t *testing.T) {
 			in := fixture(profile.Claude)
 			return mustBuild(t, in, options(in, without(allPresent(t, in), absent...)))
 		}},
+		{"claude-root-drop-local", func(t *testing.T) *Plan {
+			in := dropLocal(fixture(profile.Claude))
+			return mustBuild(t, in, options(in, allPresent(t, in)))
+		}},
+		{"claude-user-drop-local", func(t *testing.T) *Plan {
+			in := dropLocal(userMode(fixture(profile.Claude)))
+			return mustBuild(t, in, options(in, allPresent(t, in)))
+		}},
 		{"claude-owner-seccomp", func(t *testing.T) *Plan {
 			in := withSeccomp(ownerMode(fixture(profile.Claude)))
 			return mustBuild(t, in, options(in, allPresent(t, in)))
@@ -88,12 +96,9 @@ func TestGolden(t *testing.T) {
 
 func TestEveryPlanVerifiesAndHasNoForbiddenFlag(t *testing.T) {
 	for _, rt := range profile.Runtimes() {
-		for _, owner := range []bool{false, true} {
+		for _, mode := range []func(profile.Inputs) profile.Inputs{rootMode, ownerMode, userMode} {
 			for _, sec := range []bool{false, true} {
-				in := fixture(rt)
-				if owner {
-					in = ownerMode(in)
-				}
+				in := mode(fixture(rt))
 				if sec {
 					in = withSeccomp(in)
 				}
@@ -101,7 +106,7 @@ func TestEveryPlanVerifiesAndHasNoForbiddenFlag(t *testing.T) {
 					o := options(in, present)
 					p := mustBuild(t, in, o)
 					if probs := Verify(p, in, o); len(probs) > 0 {
-						t.Errorf("%s owner=%v seccomp=%v: %v", rt, owner, sec, probs)
+						t.Errorf("%s identity=%s seccomp=%v: %v", rt, in.Identity, sec, probs)
 					}
 					for _, a := range p.Argv {
 						for _, f := range profile.ForbiddenFlags() {
@@ -193,6 +198,64 @@ func TestIdentityModes(t *testing.T) {
 	i = indexOf(p.Bwrap, "--uid")
 	if p.Bwrap[i+1] != "1000" || p.Bwrap[i+3] != "1001" || p.Bwrap[i+2] != "--gid" {
 		t.Errorf("owner mode ids = %q", p.Bwrap[i:i+4])
+	}
+	in = userMode(fixture(profile.Claude))
+	p = mustBuild(t, in, options(in, nil))
+	i = indexOf(p.Bwrap, "--uid")
+	if !equal(p.Bwrap[i:i+4], []string{"--uid", "1000", "--gid", "1000"}) {
+		t.Errorf("user mode ids = %q", p.Bwrap[i:i+4])
+	}
+}
+
+// A plan of the user mode with another id, or with the host's passwd file, is
+// refused, and so is a root plan checked against inputs of the user mode.
+func TestVerifyHoldsTheUserMode(t *testing.T) {
+	in := userMode(fixture(profile.Claude))
+	o := options(in, allPresent(t, in))
+	for _, c := range []struct {
+		name   string
+		kind   ProblemKind
+		mutate func(*Plan)
+	}{
+		{"uid 0", ProbFlags, func(p *Plan) { p.Bwrap[find(t, p, "--uid", "")+1] = "0" }},
+		{"another uid", ProbFlags, func(p *Plan) { p.Bwrap[find(t, p, "--uid", "")+1] = "1001" }},
+		{"another gid", ProbFlags, func(p *Plan) { p.Bwrap[find(t, p, "--gid", "")+1] = "0" }},
+		{"another name", ProbEnv, func(p *Plan) { p.Bwrap[find(t, p, "--setenv", "USER")+2] = "root" }},
+		{"the host's passwd file", ProbBindByPath, func(p *Plan) {
+			i := findBind(t, p, in.PasswdFile)
+			p.Bwrap[i], p.Bwrap[i+1] = "--ro-bind", "/etc/passwd"
+		}},
+		{"the instruction file and its empty cover changed places", ProbMountDiffers, func(p *Plan) {
+			i, j := findBind(t, p, in.InstructionFile), findBind(t, p, in.EmptyInstruction)
+			p.Bwrap[i+1], p.Bwrap[j+1] = p.Bwrap[j+1], p.Bwrap[i+1]
+		}},
+		{"the host's machine id", ProbBindByPath, func(p *Plan) {
+			i := findBind(t, p, in.MachineIDFile)
+			p.Bwrap[i], p.Bwrap[i+1] = "--ro-bind", "/etc/machine-id"
+		}},
+		{"a writable mnt", ProbMountDiffers, func(p *Plan) {
+			p.Bwrap[findBind(t, p, in.EmptyMnt)] = "--bind-fd"
+		}},
+		{"no tmpfs at the lock folder", ProbMountMissing, func(p *Plan) {
+			cut(p, find(t, p, "--tmpfs", "/run/lock"))
+		}},
+		{"the skills writable on the root", ProbMountDiffers, func(p *Plan) {
+			p.Bwrap[findBind(t, p, in.LeadSkills)] = "--bind-fd"
+		}},
+	} {
+		p := mustBuild(t, in, o)
+		if probs := Verify(p, in, o); len(probs) != 0 {
+			t.Fatalf("the plan does not verify: %v", probs)
+		}
+		c.mutate(p)
+		p.Argv = join(p.Pasta, p.PassFDs, p.Bwrap, p.Inner)
+		if probs := Verify(p, in, o); !hasKind(probs, c.kind) {
+			t.Errorf("%s: %v, want a problem of kind %s", c.name, probs, c.kind)
+		}
+	}
+	root := fixture(profile.Claude)
+	if probs := Verify(mustBuild(t, root, options(root, allPresent(t, root))), in, o); len(probs) == 0 {
+		t.Error("a root plan verifies against inputs of the user mode")
 	}
 }
 

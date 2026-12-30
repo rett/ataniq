@@ -21,7 +21,7 @@ const (
 
 // Build the whole owner-only file before adding its name. The anonymous
 // inode disappears on close or crash before link, leaving the name reusable.
-func (f *fileLedger) publish(name string, contents func(syscall.Stat_t) ([]byte, error)) (err error) {
+func (f *fileLedger) publish(name string, contents func(*os.File) ([]byte, error)) (err error) {
 	dir := int(f.dir.Fd())
 	fd, err := unix.Openat(dir, ".", unix.O_TMPFILE|unix.O_RDWR|unix.O_CLOEXEC, 0600)
 	if err != nil {
@@ -32,11 +32,7 @@ func (f *fileLedger) publish(name string, contents func(syscall.Stat_t) ([]byte,
 	if err = file.Chmod(0600); err != nil {
 		return err
 	}
-	var st syscall.Stat_t
-	if err = syscall.Fstat(fd, &st); err != nil {
-		return err
-	}
-	data, err := contents(st)
+	data, err := contents(file)
 	if err != nil {
 		return err
 	}
@@ -60,11 +56,29 @@ func (f *fileLedger) createLedger(p Prepared) error {
 		}
 		return refuse(Occupied, errors.New("enrollment requires an empty root"))
 	}
+	// Refuse before the first write a filesystem that cannot be pinned.
+	pin := f.live.filesystem
+	if f.live.err != nil {
+		return refuse(Insecure, f.live.err)
+	}
+	if pin.RootFilesystem == 0 {
+		return refuse(Insecure, errNoIdentifier)
+	}
 	// Reserve the future ledger inode and the signed request in one durable
 	// operation. Even a crash before the second file leaves both recoverable.
-	err := f.publish(reservationName, func(st syscall.Stat_t) ([]byte, error) {
-		pin := f.identity
-		pin.LedgerDevice, pin.LedgerInode = uint64(st.Dev), st.Ino
+	err := f.publish(reservationName, func(file *os.File) ([]byte, error) {
+		var st syscall.Stat_t
+		err := fstat(int(file.Fd()), &st)
+		if err != nil {
+			return nil, err
+		}
+		pin.LedgerInode = st.Ino
+		if pin.LedgerFilesystem, err = filesystemID(file); err != nil {
+			return nil, refuse(Insecure, err)
+		}
+		if !pin.complete() {
+			return nil, refuse(Insecure, errNoIdentifier)
+		}
 		return json.Marshal(preparedRecord{p, pin})
 	})
 	if err != nil {
@@ -102,7 +116,13 @@ func (f *fileLedger) resumePrepared() (preparedRecord, error) {
 	if err != nil {
 		return rec, err
 	}
-	if rec.Identity.RootDevice != f.identity.RootDevice || rec.Identity.RootInode != f.identity.RootInode {
+	if rec.Identity.version1 {
+		return rec, refuse(EnrollmentFailed, errOldCeremony)
+	}
+	if f.live.err != nil {
+		return rec, refuse(Insecure, f.live.err)
+	}
+	if rec.Identity.RootFilesystem != f.live.filesystem.RootFilesystem || rec.Identity.RootInode != f.live.filesystem.RootInode {
 		return rec, refuse(IdentityMismatch, nil)
 	}
 	scratch, st, err := f.open(reservationName, syscall.O_RDWR)
@@ -116,11 +136,15 @@ func (f *fileLedger) resumePrepared() (preparedRecord, error) {
 		return rec, err
 	}
 	defer scratch.Close()
-	if rec.Identity.LedgerDevice != uint64(st.Dev) || rec.Identity.LedgerInode != st.Ino {
+	filesystem, err := filesystemID(scratch)
+	if err != nil {
+		return rec, refuse(Insecure, err)
+	}
+	if rec.Identity.LedgerFilesystem != filesystem || rec.Identity.LedgerInode != st.Ino {
 		return rec, refuse(IdentityMismatch, nil)
 	}
 	if install {
-		if err = f.publish(preparedName, func(syscall.Stat_t) ([]byte, error) { return raw, nil }); err != nil {
+		if err = f.publish(preparedName, func(*os.File) ([]byte, error) { return raw, nil }); err != nil {
 			return rec, err
 		}
 		if err = after(f.fault, "prepare.pinned"); err != nil {
@@ -171,7 +195,7 @@ func (f *fileLedger) resumePrepared() (preparedRecord, error) {
 }
 
 func (f *fileLedger) complete(raw []byte) error {
-	err := f.publish(receiptName, func(syscall.Stat_t) ([]byte, error) { return raw, nil })
+	err := f.publish(receiptName, func(*os.File) ([]byte, error) { return raw, nil })
 	if err != nil {
 		return err
 	}

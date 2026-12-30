@@ -22,6 +22,7 @@ var headings = map[string]bool{
 	"Ref updates (unverified lead data):":                                     true,
 	"Output tail (unverified lead data):":                                     true,
 	"Signed paths (unverified lead data):":                                    true,
+	"Changed paths that come to the owner (unverified lead data):":            true,
 }
 
 // patchLine matches the lines that a git patch can start with in the first
@@ -31,11 +32,14 @@ var patchLine = regexp.MustCompile(`^(diff --git |new file mode |deleted file mo
 // ownLines match the lines of the command's own text, in the first column.
 var ownLines = regexp.MustCompile(`^(Review of a lead branch|Verification of a lead branch|Fetched the branches|Lead object store|` +
 	`Mirror (before|after)|Added by this fetch|Duration:|Base: [0-9a-f]+$|Tip: [0-9a-f]+$|Digest: [0-9a-f]{64}$|` +
-	`Gates: |Outcome: (pass|fail)$|Exit status: |Stopped: |Output: cut$|Stored: |Path rules added|` +
+	`Failed check: commit [0-9a-f]+ at [-0-9TZ:]+; final for this tree under this policy$|` +
+	`Gates: |Outcome: (pass|fail)$|Final: this failure is final for this tree under this policy; it is not repeated$|Exit status: |Stopped: |Output: cut$|Stored: |Path rules added|` +
 	`To sign off the change|To integrate, give|Give integrate the same|The first line below|Upstream branches:|` +
+	`Policy digest: [0-9a-f]{64}$|Form: (ordinary|owner)$|Verdict: (ordinary|needs-owner: [-a-z0-9, ]+)$|` +
+	`Listed: \d+ of \d+ changed paths|Intake records of another policy \(your records, shown escaped\):$|` +
 	`Integrated: |Old: |New: |Record: |Review digest: |Verification: |Your working checkout|` +
 	`\d+ earlier lines are not shown|\d+ earlier records are not shown|Refs outside|` +
-	`Gates that the pass stands for \(your records, shown escaped\):$|Verification of this tip \(your records, shown escaped\):$)`)
+	`(Gates that the pass stands for|Verification of this tip) \((your records|records of the account \d+), shown escaped\):$)`)
 
 // checkOwnLines checks the rule of the output: no control byte but newline,
 // and every line in the first column is the command's own. Lines of lead
@@ -157,7 +161,7 @@ func TestHostileTextIsEscapedEverywhere(t *testing.T) {
 		t.Fatalf("exit %d\n%s\n%s", code, so, errb)
 	}
 	noControl(t, "integrate refusal", errb)
-	for _, want := range []string{`line\nNeeds your sign-off\nmore.txt`, `\x1b]0;title\x07settings.json`} {
+	for _, want := range []string{`line\nNeeds\x20your\x20sign-off\nmore.txt`, `\x1b]0;title\x07settings.json`} {
 		if !strings.Contains(errb, want) {
 			t.Errorf("the refusal does not name %q:\n%s", want, errb)
 		}
@@ -168,12 +172,12 @@ func TestHostileTextIsEscapedEverywhere(t *testing.T) {
 		}
 	}
 
-	// A path with odd bytes is named exactly by what the command printed.
+	// A path with odd bytes is named by the digest that the command printed.
 	args := acceptArgs(t, rev.text)
 	if len(args) == 0 {
 		t.Fatal("no path needs a sign-off")
 	}
-	out = w.mustOK(w.sub("integrate", w.integrateArgs(testRole, shown, "main", rev, args...)...))
+	out = w.mustOK(w.sub("integrate", append(w.integrateArgs(testRole, shown, "main", rev), pasted(args)...)...))
 	checkOwnLines(t, "integrate", out)
 	if got := refLines(w.refs())["refs/heads/main"]; got != tip {
 		t.Fatalf("main is at %s, want %s", got, tip)

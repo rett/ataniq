@@ -43,7 +43,10 @@
 //     256 bytes of printable ASCII, spaces inside included, without a quote,
 //     a backslash, "<", ">" or "&" and without a space at either end
 //     ([ValidRootReason]). It is the one field of free text, its name says
-//     whose, and no other kind takes it.
+//     whose, and no other kind takes it. A new record holds exactly the
+//     operation stop, because a break-glass window holds stop only; the journal
+//     refuses any other list and writes nothing. An older line that names send
+//     or interrupt is still read, so every journal opens as before.
 //   - admitted: command_id, admission_id, desk_seq, issuer, client_id,
 //     conn_hash, window_epoch, target, launch_id (empty only for a start of a
 //     target never launched), op, payload_digest, and optionally

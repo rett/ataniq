@@ -129,6 +129,9 @@ func writeStatus(w io.Writer, version string, res clientapi.StatusResult) {
 	}
 	fmt.Fprintf(w, "daemon version=%s pid=%d started=%s revision=%d boot=%s reconcile=%s reconcile_at=%s\n",
 		tok(version), d.PID, d.StartedAt.UTC().Format(time.RFC3339), d.RegistryRevision, tok(d.BootID), reconcile, at)
+	if c := res.ManagedControls; c != nil {
+		fmt.Fprintln(w, controlLine(*c))
+	}
 	for _, l := range res.Leads {
 		fmt.Fprintf(w, "role=%s kind=%s state=%s reason=%s epoch=%d desired=%s manager=%s",
 			tok(l.Role), tok(l.Kind), tok(l.State), tok(l.ReasonCode), l.Epoch, tok(l.Desired), tok(l.Manager))
@@ -143,6 +146,11 @@ func writeStatus(w io.Writer, version string, res clientapi.StatusResult) {
 		}
 		fmt.Fprintln(w)
 	}
+}
+
+func controlLine(c clientapi.ManagedControls) string {
+	return fmt.Sprintf("managed-controls journal=%s desk=%s admin=%s seat_gate=%s",
+		tok(c.Journal), tok(c.Desk), tok(c.Admin), tok(c.SeatGate))
 }
 
 // asciiJSON encodes v as indented JSON with DEL and every non-ASCII character

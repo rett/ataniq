@@ -17,16 +17,25 @@ import (
 
 // Bounds on the files that are hashed.
 const (
+	// maxExecutableBytes bounds pasta, bwrap and the probe.
 	maxExecutableBytes = 256 << 20
-	maxSeccompBytes    = 64 << 10
-	maxManagedBytes    = 1 << 20
+	// maxAgentBytes bounds the agent's executable alone. A provider ships its
+	// agent as one large executable (the one the first provider lead uses is
+	// about 317 MB), so the agent has twice the bound of the tools. It is the
+	// bound the launcher uses for any executable it hashes.
+	maxAgentBytes   = 512 << 20
+	maxSeccompBytes = 64 << 10
+	maxManagedBytes = 1 << 20
+	// maxExcludeBytes bounds the exclude file of sources.git_info_dir.
+	maxExcludeBytes = 4 << 10
 )
 
 // CheckHost implements System. It looks at the host for what the inputs name,
 // before anything is made: the state root as a real folder, the records folder
 // of the layout and the runtime folder of the role as 0700 folders of the
 // caller with no link in their path, the git identity file in its folder and
-// that the folder holds nothing else (it is bound whole), the three executables
+// that the folder holds nothing else (it is bound whole), the same of the folder
+// of sources.git_info_dir with its file's digest, the three executables
 // (regular, not group- or other-writable, hashed from the open descriptor), the
 // seccomp file and its digest, and the digest of the managed-settings file. The
 // folders of the lead are checked by the mountpoints package; nothing here
@@ -54,6 +63,18 @@ func (*realSystem) CheckHost(in Inputs) ([]ExeRecord, error) {
 	}
 	if err := onlyEntry("sources.git_identity_dir", in.Sources.GitIdentityDir, profile.GitIdentityFileName); err != nil {
 		return nil, err
+	}
+	if d := in.Sources.GitInfoDir; d != "" {
+		if err := onlyEntry("sources.git_info_dir", d, profile.GitExcludeFileName); err != nil {
+			return nil, err
+		}
+		sum, _, err := digestFile("sources.git_info_dir", filepath.Join(d, profile.GitExcludeFileName), maxExcludeBytes, true)
+		if err != nil {
+			return nil, err
+		}
+		if sum != in.Sources.GitExcludeSHA256 {
+			return nil, inputsErr("sources.git_exclude_sha256", "the file's SHA-256 is %s, not the one given", sum)
+		}
 	}
 	var exes []ExeRecord
 	for _, e := range []struct{ name, p string }{

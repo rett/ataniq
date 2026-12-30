@@ -61,7 +61,8 @@ type System interface {
 	CheckMountPoints(in profile.Inputs) (mountpoints.Report, error)
 
 	// DeriveResolv derives the resolv.conf the sandbox gets from the host's
-	// (step resolv-conf).
+	// (step resolv-conf). Only Run asks it: a managed start writes the fixed
+	// line of its network policy, and WorkloadHost has no such method.
 	DeriveResolv() (sandboxnet.Result, error)
 	// MakeBound makes the folder of the files the plan binds, "bound" in the
 	// runtime folder of the role, with the folder "spec" in it, both 0700 and
@@ -104,10 +105,25 @@ type System interface {
 }
 
 // Bound is the folder of the files the plan binds read-only into the sandbox:
-// resolv.conf and the folder with the spec. Close removes what was made.
+// resolv.conf, the passwd and the group file of the identity mode "user", its
+// machine id and its empty folder for /mnt, the empty covers of the config
+// folder's places, and the folder with the spec. Close
+// removes what was made.
 type Bound interface {
 	// WriteResolv creates resolv.conf (mode 0644), exclusively.
 	WriteResolv(content []byte) error
+	// WriteUserFiles creates passwd and group (mode 0444), exclusively: the
+	// sandbox's own two files of the identity mode "user", and of no other.
+	WriteUserFiles(passwd, group []byte) error
+	// MakeEmptyCovers creates the empty file empty-instructions (mode 0444) and
+	// the empty folder empty-skills (mode 0555), exclusively: the covers of the
+	// config folder's places when the lead's own instruction file and skills lie
+	// on the read-only root (profile.ManagedPlaces), and in no other start.
+	MakeEmptyCovers() error
+	// MakeUserPlaces creates the file machine-id (mode 0444) with the content
+	// and the empty folder empty-mnt (mode 0555), exclusively: what the
+	// identity mode "user" shows at /etc/machine-id and /mnt, and no other.
+	MakeUserPlaces(machineID []byte) error
 	// WriteSpec creates spec.json in the spec folder (mode 0600), exclusively.
 	WriteSpec(content []byte) error
 	// Close removes the files and the folders. It is safe to call twice.

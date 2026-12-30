@@ -24,6 +24,13 @@
 // bounded by the broker's absolute deadline. The key header goes on submit
 // and poll only, never on a fetch.
 // Polls of one job are paced (pace.go).
+//
+// PinnedDialer (pinned.go) is the pinned dial on its own: the resolve,
+// address checks and dial above for a fixed list of exact host names on port
+// 443. It holds no key, ignores the proxy environment and takes its bound
+// from the caller's context. It is the dial of both the broker (the
+// Transport dials through the same code) and the egress proxy (ataniq-render
+// egress, a later task).
 package transport
 
 import (
@@ -427,25 +434,34 @@ func (t *Transport) pinned(host string) bool {
 	return slices.Contains(t.api, host) || slices.Contains(t.download, host)
 }
 
-// dial connects to a pinned host: it resolves the name through resolved,
-// refuses the whole name if any of its addresses is refused, and dials the
-// addresses in order with the dial-time check.
+// dial connects to a pinned host through dialPinned, on t.h as it is at the
+// moment of the call.
 func (t *Transport) dial(ctx context.Context, network, address string) (net.Conn, error) {
+	return dialPinned(ctx, &t.h, t.pinned, network, address)
+}
+
+// dialPinned connects to a listed host: it refuses an address whose port is
+// not 443 or whose host is not listed before any resolve, resolves the name
+// through resolved, refuses the whole name if any of its addresses is
+// refused, and dials the addresses in order with the dial-time check. It has
+// no bound of its own: ctx bounds it. It is the one dial of the Transport and
+// the PinnedDialer.
+func dialPinned(ctx context.Context, h *hooks, listed func(string) bool, network, address string) (net.Conn, error) {
 	host, port, err := net.SplitHostPort(address)
-	if err != nil || port != "443" || !t.pinned(host) {
+	if err != nil || port != "443" || !listed(host) {
 		return nil, fmt.Errorf("%w: %s", ErrHostNotPinned, address)
 	}
-	addrs, err := resolve(ctx, t.h.resolverSocket, host)
+	addrs, err := resolve(ctx, h.resolverSocket, host)
 	if err != nil {
 		return nil, err
 	}
 	for _, a := range addrs {
-		if err := t.destination(a); err != nil {
+		if err := h.destination(a); err != nil {
 			return nil, err
 		}
 	}
-	d := net.Dialer{Control: t.control}
-	return dialAddresses(ctx, addrs, t.h.port, d.DialContext)
+	d := net.Dialer{Control: h.control}
+	return dialAddresses(ctx, addrs, h.port, d.DialContext)
 }
 
 func dialAddresses(ctx context.Context, addrs []netip.Addr, port uint16, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {

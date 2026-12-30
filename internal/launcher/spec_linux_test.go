@@ -2,6 +2,7 @@ package launcher
 
 import (
 	"errors"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -10,6 +11,7 @@ import (
 
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadrole"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/leadunit"
 	"ataniq/internal/managedprovision"
 	"ataniq/internal/unitid"
@@ -39,6 +41,7 @@ func workloadGolden(tr *tree, holder, workload string, epoch uint64, intent byte
 	return leadunit.Spec{
 		Unit: workload, Epoch: epoch, Intent: hexOf(intent, 32),
 		Argv: []string{filepath.Join(tr.root, g.libDir, "ataniq-probe"), "--managed-start", "--hook-dir", filepath.Join(tr.root, g.instRun, tInst16, "hook", stem),
+			"--recordings", filepath.Join(tr.root, g.recordings),
 			"--inputs", filepath.Join(tr.root, g.cfg, "sandbox-inputs/p/lead.json")},
 		WorkDir: filepath.Join(tr.root, "work/p"), Env: []string{"LANG=C", "PATH=/usr/bin:/bin"}, Parent: holder,
 		Limits: &leadunit.Limits{MemoryMax: 1073741824, SwapMax: 0, TasksMax: 512},
@@ -96,6 +99,11 @@ func TestBuildSpec(t *testing.T) {
 	}
 	w := build(coord, unitid.Workload)
 	w.Stdio = &leadunit.Stdio{Input: pipe, Output: pipe, Error: pipe}
+	// A workload's spec without a network limit is for a comparison only.
+	if err := w.Validate(); !errors.Is(err, leadunit.ErrInvalidSpec) {
+		t.Errorf("the workload's spec without a network limit: %v", err)
+	}
+	w.Network = networkGolden()
 	if err := w.Validate(); err != nil {
 		t.Errorf("the workload's spec does not validate: %v", err)
 	}
@@ -110,7 +118,53 @@ func TestBuildSpec(t *testing.T) {
 	if _, err := buildSpec(specInput{Tuple: lead, Purpose: "other", Inst: inst, Proj: proj, Layout: tr.lay, Root: tr.root}); err == nil {
 		t.Error("a purpose that is neither holder nor workload")
 	}
+	// The network limit goes into a workload's spec as a copy, and a holder's
+	// never has one.
+	for _, tp := range []unitid.Tuple{lead, coord} {
+		n := networkGolden("203.0.113.7/32")
+		in := specInput{Tuple: tp, Purpose: unitid.Workload, Inst: inst, Proj: proj, Layout: tr.lay, Root: tr.root,
+			GoFile: tr.goFile(name(tp, unitid.Workload)), Network: n}
+		s, err := buildSpec(in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		n.Deny[0], n.Allow[0] = n.Deny[1], n.Deny[1]
+		if !reflect.DeepEqual(s.Network, networkGolden("203.0.113.7/32")) {
+			t.Errorf("the workload of %s has the limit %+v", tp.Role, s.Network)
+		}
+		in.Purpose, in.GoFile = unitid.Holder, tr.goFile(name(tp, unitid.Holder))
+		if _, err := buildSpec(in); err == nil {
+			t.Errorf("the holder of %s was given a network limit", tp.Role)
+		}
+	}
 }
+
+// lookupPolicy is the network policy of that name.
+func lookupPolicy(name sandboxnet.PolicyName) sandboxnet.Policy {
+	p, err := sandboxnet.LookupPolicy(name)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+// launcherPolicy is the network policy of the launcher, whatever it names. The
+// tests take every prefix from it: sandboxnet holds the values of each policy.
+func launcherPolicy() sandboxnet.Policy { return lookupPolicy(networkPolicy) }
+
+// networkOf is a workload's network limit under p, written out: the policy's
+// denied IPv4 and then IPv6 prefixes, then the given prefixes of the host's own
+// addresses, and the policy's allowed prefixes.
+func networkOf(p sandboxnet.Policy, host ...string) *leadunit.Network {
+	n := &leadunit.Network{Deny: append(p.DenyIPv4(), p.DenyIPv6()...), Allow: p.Allow()}
+	for _, h := range host {
+		n.Deny = append(n.Deny, netip.MustParsePrefix(h))
+	}
+	return n
+}
+
+// networkGolden is networkOf the launcher's policy.
+func networkGolden(host ...string) *leadunit.Network { return networkOf(launcherPolicy(), host...) }
 
 // testBuildSpecInputs checks the workload's last two arguments: the flag, and
 // the path of root's inputs file, which only the layout and the verified role
@@ -151,19 +205,22 @@ func testBuildSpecInputs(t *testing.T, tr *tree, inst *instanceConf, proj *proje
 		t.Fatalf("the golden is not LF-terminated lines without an empty line: %q", text)
 	}
 	lines := strings.Split(strings.TrimSuffix(text, "\n"), "\n")
-	if len(lines) != 6 {
+	if len(lines) != 8 {
 		t.Fatalf("the golden has %d lines", len(lines))
 	}
-	for _, ph := range []string{"@PROBE@", "@HOOKDIR@", "@SANDBOX_INPUTS@", "@ROLE@"} {
+	for _, ph := range []string{"@PROBE@", "@HOOKDIR@", "@RECORDINGS@", "@SANDBOX_INPUTS@", "@ROLE@"} {
 		if n := strings.Count(text, ph); n != 1 {
 			t.Errorf("%s occurs %d times in the golden", ph, n)
 		}
 	}
-	if lines[1] != "--managed-start" || lines[2] != "--hook-dir" || lines[4] != managedprovision.InputsFlag {
+	if lines[1] != "--managed-start" || lines[2] != "--hook-dir" || lines[4] != "--recordings" || lines[6] != managedprovision.InputsFlag {
 		t.Errorf("the golden's flags %q", lines)
 	}
+	// The recordings folder is the layout's below the root, as every other
+	// path of the vector.
+	recordings := filepath.Join(tr.root, tr.lay.RecordingsDir)
 	repl := strings.NewReplacer("@PROBE@", filepath.Join(tr.root, tr.lay.LibDir, tr.lay.ProbeExe), "@HOOKDIR@", hook,
-		"@SANDBOX_INPUTS@", folder, "@ROLE@", "p/lead")
+		"@RECORDINGS@", recordings, "@SANDBOX_INPUTS@", folder, "@ROLE@", "p/lead")
 	var want []string
 	for _, l := range lines {
 		want = append(want, repl.Replace(l))
@@ -213,29 +270,56 @@ func testBuildSpecInputs(t *testing.T, tr *tree, inst *instanceConf, proj *proje
 		t.Errorf("the holder's spec follows the field:\n %+v\n %+v", h1, h2)
 	}
 
+	// The recordings folder follows the layout too: only its argument moves,
+	// and the holder's spec does not.
+	other = tr.lay
+	other.RecordingsDir = "/srv/other-recordings"
+	w3 := must(other, lead, unitid.Workload)
+	if got := w3.Argv[5]; w3.Argv[4] != "--recordings" || got != filepath.Join(tr.root, "srv/other-recordings") {
+		t.Errorf("the recordings argument under another folder %q", w3.Argv[4:6])
+	}
+	w3.Argv[5], w3.Bound = w.Argv[5], w.Bound
+	if !reflect.DeepEqual(w3, w) {
+		t.Errorf("more than the recordings folder changed:\n got  %+v\n want %+v", w3, w)
+	}
+	if h1, h2 := must(tr.lay, lead, unitid.Holder), must(other, lead, unitid.Holder); !reflect.DeepEqual(h1, h2) {
+		t.Errorf("the holder's spec follows the recordings field:\n %+v\n %+v", h1, h2)
+	}
+
 	// Fail closed: a broken field refuses the workload, names no value, and the
 	// holder still builds.
-	for _, bad := range []string{"", "etc/x", "/etc/../x", "/etc/x/", "/"} {
-		lay := tr.lay
-		lay.SandboxInputs = bad
-		_, err := buildWith(lay, lead, unitid.Workload)
-		if err == nil {
-			t.Errorf("%q: the workload's spec was built", bad)
-			continue
-		}
-		for _, v := range []string{"etc/x", "/etc/../x", "/etc/x/"} {
-			if strings.Contains(err.Error(), v) {
-				t.Errorf("%q: the error holds %q: %v", bad, v, err)
+	for _, field := range []struct {
+		name string
+		set  func(*hostlayout.Layout, string)
+	}{
+		{"SandboxInputs", func(l *hostlayout.Layout, v string) { l.SandboxInputs = v }},
+		{"RecordingsDir", func(l *hostlayout.Layout, v string) { l.RecordingsDir = v }},
+	} {
+		for _, bad := range []string{"", "etc/x", "/etc/../x", "/etc/x/", "/"} {
+			lay := tr.lay
+			field.set(&lay, bad)
+			_, err := buildWith(lay, lead, unitid.Workload)
+			if err == nil {
+				t.Errorf("%s %q: the workload's spec was built", field.name, bad)
+				continue
 			}
-		}
-		h, err := buildWith(lay, lead, unitid.Holder)
-		if err != nil {
-			t.Errorf("%q: the holder's spec: %v", bad, err)
-			continue
-		}
-		h.Bound = nil
-		if want := holderGolden(tr, holderName, "", 1, 'a'); !reflect.DeepEqual(h, want) {
-			t.Errorf("%q: the holder's spec %+v", bad, h)
+			if !strings.Contains(err.Error(), field.name) {
+				t.Errorf("%s %q: the error does not name the field: %v", field.name, bad, err)
+			}
+			for _, v := range []string{"etc/x", "/etc/../x", "/etc/x/"} {
+				if strings.Contains(err.Error(), v) {
+					t.Errorf("%s %q: the error holds %q: %v", field.name, bad, v, err)
+				}
+			}
+			h, err := buildWith(lay, lead, unitid.Holder)
+			if err != nil {
+				t.Errorf("%s %q: the holder's spec: %v", field.name, bad, err)
+				continue
+			}
+			h.Bound = nil
+			if want := holderGolden(tr, holderName, "", 1, 'a'); !reflect.DeepEqual(h, want) {
+				t.Errorf("%s %q: the holder's spec %+v", field.name, bad, h)
+			}
 		}
 	}
 }

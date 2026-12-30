@@ -803,9 +803,10 @@ func (r *Registry) existing(role leadrole.Role) (Entry, error) {
 // desired state, the shown state, the intent and the evidence alone.
 //
 // For a coordinator the runtime (Provider) and the model of requested are
-// DefaultCoordinatorProvider and DefaultCoordinatorModel when empty, and the
-// version, effort, permission mode and access mode are optional; the profile
-// is journaled with the defaults filled in.
+// required, and the version, effort, permission mode and access mode are
+// optional. Core names no default for either: a coordinator without a runtime
+// or without a model is refused with ErrInvalid, writing nothing, and the
+// message names the field. The profile is journaled as given.
 //
 // A profile that sets Pack is refused with ErrInvalid, writing nothing:
 // provider packs are not wired in this build. (A define record that a later
@@ -832,9 +833,6 @@ func (r *Registry) define(role leadrole.Role, manager Manager, requested Request
 	}
 	if !requested.Pack.IsZero() {
 		return Entry{}, invalid("a pack reference in the requested profile: provider packs are not wired in this build")
-	}
-	if role.Kind() == leadrole.KindCoordinator {
-		requested = requested.withCoordinatorDefaults()
 	}
 	return r.mutate(kindDefine, role, &definePayload{Manager: manager, Requested: requested, Assignment: version.recorded()})
 }

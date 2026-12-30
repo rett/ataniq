@@ -173,21 +173,38 @@ func TestManagedKeyAddRollback(t *testing.T) {
 	for _, name := range []string{"clean", "legacy-clean", "legacy-record", "marker", "record", "unreadable", "missing", "torn", "running", "no-lock", "linked-marker", "linked-journal"} {
 		t.Run(name, func(t *testing.T) {
 			tc, legacy := strings.CutPrefix(name, "legacy-")
-			r := newRunRig(t)
+			var r *runRig
+			var j *controljournal.Journal
+			if legacy {
+				r = unsealedRunRig(t)
+				j = addJournalWithHistory(t, r.cfg.StateDir, true)
+			} else {
+				r = newRunRig(t)
+			}
 			dir := filepath.Join(r.cfg.StateDir, managedControlDirName)
-			j := addJournalWithHistory(t, r.cfg.StateDir, legacy)
 			if tc == "record" {
+				if j == nil {
+					var err error
+					j, err = controljournal.Open(dir, controljournal.Options{Now: time.Now, Rand: rand.Reader})
+					if err != nil {
+						t.Fatal(err)
+					}
+				}
 				addTestEvent(t, j, testAddCard, "raised")
 				addTestEvent(t, j, testAddCard, "withdrawn")
 			}
-			if err := j.Close(); err != nil {
-				t.Fatal(err)
-			}
-			lock := leadlock.DaemonPath(r.cfg.StateDir)
-			if tc != "no-lock" {
-				if err := os.WriteFile(lock, []byte("42\n"), 0600); err != nil {
+			if j != nil {
+				if err := j.Close(); err != nil {
 					t.Fatal(err)
 				}
+			}
+			lock := leadlock.DaemonPath(r.cfg.StateDir)
+			if tc == "no-lock" {
+				if err := os.Remove(lock); err != nil {
+					t.Fatal(err)
+				}
+			} else if err := os.WriteFile(lock, []byte("42\n"), 0600); err != nil {
+				t.Fatal(err)
 			}
 			marker := filepath.Join(dir, "key-add.used")
 			file := filepath.Join(dir, controljournal.FileName)
@@ -225,7 +242,7 @@ func TestManagedKeyAddRollback(t *testing.T) {
 				t.Fatal(err)
 			}
 			want := leaddaemon.ExitConfig
-			if tc == "clean" {
+			if tc == "clean" && !legacy {
 				want = leaddaemon.ExitOK
 			}
 			if rc := r.run(args); rc != want {

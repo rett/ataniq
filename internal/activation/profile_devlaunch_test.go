@@ -75,6 +75,56 @@ func hexOf(s string) string {
 	return hex.EncodeToString(sum[:])
 }
 
+// TestDevWaiverPhase holds the waiver's phase: 1 or 2, as a release record's.
+// Phase 2 is what the phase check needs for send and interrupt; 0, 3, a missing
+// phase and every other value or form stay refused.
+func TestDevWaiverPhase(t *testing.T) {
+	for _, phase := range []int{1, 2} {
+		file := devMutate(t, func(root any) { set(root, loc{"phase"}, phase, false) })
+		r := mustDecode(t, file)
+		if r.Phase != phase {
+			t.Fatalf("phase %d decoded as %d", phase, r.Phase)
+		}
+		if again, err := Encode(r); err != nil || !bytes.Equal(again, file) {
+			t.Fatalf("phase %d: decoding then encoding changed the bytes (%v)", phase, err)
+		}
+		for _, op := range []Op{OpView, OpStart, OpStop, OpBrake} {
+			if err := r.CheckPhase(op); err != nil {
+				t.Fatalf("phase %d, %s: %v", phase, op, err)
+			}
+		}
+		for _, op := range []Op{OpSend, OpInterrupt} {
+			err := r.CheckPhase(op)
+			if phase == 1 {
+				wantRefused(t, err, ReasonPhase)
+			} else if err != nil {
+				t.Fatalf("phase 2, %s: %v", op, err)
+			}
+		}
+	}
+	for _, bad := range []any{0, 3, -1, 4, 12, "1", "2", true, nil, []any{2}, map[string]any{}} {
+		wantInvalid(t, devMutate(t, func(root any) { set(root, loc{"phase"}, bad, false) }), "phase", "")
+	}
+	wantInvalid(t, devMutate(t, func(root any) { set(root, loc{"phase"}, nil, true) }), "phase", "")
+	// A number in another form than its canonical one: the file is not the
+	// canonical bytes of its tree, whatever its value.
+	file := devFile(t)
+	if bytes.Count(file, []byte(`"phase":1,`)) != 1 {
+		t.Fatal("the dev fixture has not exactly one phase member of 1")
+	}
+	for _, form := range []string{`2.0`, `2e0`, `02`, `+2`, `-0`, `1.5`} {
+		wantInvalid(t, bytes.Replace(file, []byte(`"phase":1,`), []byte(`"phase":`+form+`,`), 1), "", "")
+	}
+	// Encode refuses what Decode refuses.
+	for _, phase := range []int{0, 3} {
+		r := devRecord()
+		r.Phase = phase
+		if _, err := Encode(r); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("Encode of phase %d: %v", phase, err)
+		}
+	}
+}
+
 func init() {
 	registerDev("Golden", func(t *testing.T) {
 		pending := make(pendingGoldens)
@@ -216,20 +266,6 @@ func init() {
 		}
 		for _, d := range []time.Duration{week + time.Second, 2 * week, 0, -time.Second, -week} {
 			wantInvalid(t, devMutate(t, func(root any) { set(root, loc{"not_after"}, form(d), false) }), "not_after", "")
-		}
-	})
-
-	registerDev("PhaseTwoRefused", func(t *testing.T) {
-		wantInvalid(t, devMutate(t, func(root any) { set(root, loc{"phase"}, 2, false) }), "phase", "")
-		wantInvalid(t, devMutate(t, func(root any) { set(root, loc{"phase"}, 0, false) }), "phase", "")
-		r := mustDecode(t, devFile(t))
-		for _, op := range []Op{OpView, OpStart, OpStop, OpBrake} {
-			if err := r.CheckPhase(op); err != nil {
-				t.Fatalf("%s: %v", op, err)
-			}
-		}
-		for _, op := range []Op{OpSend, OpInterrupt} {
-			wantRefused(t, r.CheckPhase(op), ReasonPhase)
 		}
 	})
 

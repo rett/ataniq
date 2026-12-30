@@ -27,7 +27,7 @@ func fakePath(t *testing.T, goScript string) string {
 func fakePathWithout(t *testing.T, goScript string, omit ...string) string {
 	t.Helper()
 	dir := t.TempDir()
-	for _, name := range []string{"git", "make", "sh", "dirname", "cat", "grep", "wc"} {
+	for _, name := range []string{"git", "make", "sh", "dirname", "cat", "grep", "wc", "flock", "python3"} {
 		if slices.Contains(omit, name) {
 			continue
 		}
@@ -262,6 +262,35 @@ func TestDoctorMissingGrep(t *testing.T) {
 	}
 }
 
+func TestDoctorMissingFlock(t *testing.T) {
+	checkMissingTestTool(t, "flock")
+}
+
+func TestDoctorMissingPython3(t *testing.T) {
+	checkMissingTestTool(t, "python3")
+}
+
+// Doctor can still check Go without these tools. Bootstrap must stop before running Go.
+func checkMissingTestTool(t *testing.T, tool string) {
+	t.Helper()
+	dir, pin := fixture(t)
+	path := fakePathWithout(t, "printf x > invoked\nprintf 'go version go"+pin+" linux/amd64\\n'\n", tool)
+	missing := "missing: " + tool + "\n"
+	if out, err := runHelper(t, dir, path, "bootstrap"); err == nil || out != missing {
+		t.Fatalf("bootstrap without %s: %s %v", tool, out, err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "invoked")); err == nil {
+		t.Fatalf("bootstrap ran Go without %s", tool)
+	}
+	out, err := runHelper(t, dir, path, "doctor")
+	if err == nil || strings.Count(out, "\n"+missing) != 1 || !strings.Contains(out, "\nok: go version go"+pin+" ") || !strings.Contains(out, "\nok: module dependencies available") {
+		t.Fatalf("doctor without %s: %s %v", tool, out, err)
+	}
+	if !strings.Contains(agentInstructions(t), " grep, flock, python3 and a Go driver") {
+		t.Error("the prerequisite list must name flock and python3")
+	}
+}
+
 func TestBootstrapPreview(t *testing.T) {
 	dir := fakePath(t, "exit 99\n")
 	cmd := exec.Command(filepath.Join(dir, "make"), "-n", "bootstrap")
@@ -418,6 +447,36 @@ func TestMakefileTestTimeout(t *testing.T) {
 	}
 }
 
+// The first run of make test names ./tests/ before ./...: go starts the
+// packages in the order of the patterns and runs a package named twice once,
+// so the slowest package starts first. The run still ends with ./... .
+func TestMakefileTestOrder(t *testing.T) {
+	cmd := exec.Command("make", "-n", "test")
+	cmd.Dir = root(t)
+	// Keep the caller's TEST_TIMEOUT and MAKEFLAGS out of the check.
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH")}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("make -n test: %v\n%s", err, out)
+	}
+	var runs []string
+	for _, line := range strings.Split(string(out), "\n") {
+		if strings.HasPrefix(line, "sh scripts/go-tool.sh test ") && strings.Contains(line, " -timeout=") {
+			runs = append(runs, line)
+		}
+	}
+	if len(runs) != 2 {
+		t.Fatalf("make -n test: want 2 runs, got %d\n%s", len(runs), out)
+	}
+	fields := strings.Fields(runs[0])
+	if len(fields) < 2 || fields[len(fields)-1] != "./..." || fields[len(fields)-2] != "./tests/" {
+		t.Errorf("make -n test: the first run must end with ./tests/ ./... in that order\n%s", runs[0])
+	}
+	if strings.Count(runs[0], "./tests/") != 1 || strings.Count(runs[0], "./...") != 1 {
+		t.Errorf("make -n test: the first run names ./tests/ and ./... once each\n%s", runs[0])
+	}
+}
+
 // Build the Linux home command only after the offline toolchain check.
 // Keep the dry run in a fixture with a failing Go driver.
 func TestHomeBuild(t *testing.T) {
@@ -450,6 +509,6 @@ func TestHomeBuild(t *testing.T) {
 	if !phony {
 		t.Error("home-build must be phony")
 	}
-	requireInstructionImport(t, "CLAUDE.md")
+	requireInstructionImport(t, instructionEntry)
 	requirePhrases(t, instructionRow(t, "make home-build"), "`build/home/`")
 }

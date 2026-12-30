@@ -12,6 +12,7 @@ func (e *env) cmdBranches(args []string) int {
 	fs := flagSet("branches")
 	var c common
 	c.bind(fs)
+	c.bindOwner(fs)
 	var role string
 	fs.StringVar(&role, "role", "", "")
 	if code, done := e.parse("branches", fs, args); done {

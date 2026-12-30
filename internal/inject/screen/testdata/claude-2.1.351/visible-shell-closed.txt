@@ -1,0 +1,24 @@
+❯ Continue from your handoff note in the work tree. End your turn with your
+  question in plain text when you need an answer.
+
+  Searched for 1 pattern
+
+● Part two begins.
+
+  Read 1 file, ran 2 shell commands
+
+● notes.txt has 5 lines. Now I'll wait for the background check to end.
+
+  Ran 1 shell command
+
+● Background command "./check.sh" completed (exit code 0)
+
+● The background check printed 23:45:17. Next I'll start the background agent.
+
+* Manifesting… (30s · ↓ 644 tokens)
+  ⎿  Tip: Use /btw to ask a side question without interrupting Claude
+
+────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt

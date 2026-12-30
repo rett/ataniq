@@ -91,10 +91,17 @@ What the slice does not do, so that nobody reads it into the pieces:
 **The build tag.** Canary mode exists only in a build with the Go build tag
 `ataniq_canary`. Every file of canary mode starts with
 `//go:build linux && ataniq_canary`, and four library packages
-(`internal/leadcanary` with its sub-packages,
-`internal/leadholder/injectbridge`, `internal/leadholder/canaryroot` and
-`internal/leadcontrol`, the command table of scratch mode) have no untagged
-file, so an untagged build cannot import them. The sandbox start core,
+(`internal/leadcanary` with its sub-packages, `internal/leadholder/canaryroot`,
+`internal/leadcontrol`, the command table of scratch mode, and
+`internal/leadchat`, the outbox reader and chat store of scratch leads) have no
+untagged file, so an untagged build cannot import them. The bridge
+`internal/leadholder/injectbridge`, the screen recorder
+`internal/leadholder/screenrec` and the holder's inject handler build with the
+canary tag or the dev launch tag, never in a build without a tag. Canary mode
+uses them, and so does the managed holder of the dev launch build, for its
+capture and its desk messages
+([the lead holder guide](lead-holder.md#in-a-dev-launch-build)). The sandbox
+start core,
 `internal/leadholder/sandboxstart`, is untagged so that the managed path can
 use it; only its `canary_linux.go` holds canary mode, and its untagged
 `canary_off_linux.go` refuses canary inputs and excuses nothing. **Release builds do not contain canary mode.** Without the
@@ -307,8 +314,8 @@ here is a real path.
   "runtime_root": "/srv/canary/runtime",
   "holder": {
     "executable": "/srv/checkout/build/canary/ataniq-holder",
-    "cols": 120,
-    "rows": 40,
+    "cols": 80,
+    "rows": 24,
     "sandbox_inputs": "/srv/canary/conf/sandbox-inputs.json",
     "profile_digest": "0000000000000000000000000000000000000000000000000000000000000000"
   },
@@ -316,7 +323,7 @@ here is a real path.
     "kind": "stand-in",
     "runtime": "<a runtime key the registry accepts for a lead>",
     "runtime_version": "1.2.3",
-    "footer_mode": "manual",
+    "footer_mode": "acceptEdits",
     "argv": ["/ataniq/agent/ataniq-canary-standin"],
     "env": []
   },
@@ -346,12 +353,12 @@ here is a real path.
 | `role` | The one role of the run: the lead of a throwaway project. |
 | `state_root`, `runtime_root` | The two roots. Neither may be a default root, and they must differ and not nest. The daemon's roots are these. |
 | `holder.executable` | The holder binary of `build/canary/`. |
-| `holder.cols`, `holder.rows` | The holder's screen: 20 to 500 columns and 5 to 200 rows. |
+| `holder.cols`, `holder.rows` | The holder's screen: 20 to 500 columns and 5 to 200 rows. For the stand-in it is the size of the recorded screens it replays, 80 by 24: at another width the fence does not recognise them. The run kit gives the live agent 120 by 40. |
 | `holder.sandbox_inputs` | The path of the sandbox inputs file (below). The daemon never reads it; it names it to the holder. |
 | `holder.profile_digest` | The pinned digest of the sandbox profile, 64 lower-case hex digits. The holder refuses a plan whose digest differs. Compute it with `ataniq-canary profile-digest --config CONFIG --inputs FILE`; a wrong pin otherwise fails the real start at step 12. |
 | `agent.kind` | `stand-in` or `live`. It goes into every line of the evidence. |
 | `agent.runtime`, `agent.runtime_version` | Given to the holder as `--runtime` and `--runtime-version`: plain text of 1 to 64 bytes. The runtime must be a key the registry accepts for a lead. |
-| `agent.footer_mode` | The recogniser's short name of the permission mode the fence expects in the agent's footer (`--expected-mode`), 1 to 128 bytes: `manual` or `auto` for claude 2.1.325, never the footer's own text ("manual mode on" is the text of the `manual` footer, and every inject then ends `not-now`). A `live` agent with `inject` true is refused at `show` and `check-inputs` unless it is `manual` or `auto`; the stand-in's value is free. The fence's rule for codex does not read the mode, so for codex the value changes nothing, and a `live` codex agent with `inject` true writes `manual`. |
+| `agent.footer_mode` | The recogniser's short name of the permission mode the fence expects in the agent's footer (`--expected-mode`), 1 to 128 bytes: `manual` or `auto` for claude 2.1.325, never the footer's own text ("manual mode on" is the text of the `manual` footer, and every inject then ends `not-now`). A `live` agent with `inject` true is refused at `show` and `check-inputs` unless it is `manual` or `auto`; the stand-in's value is free, and the run kit gives it `acceptEdits`, the mode of the claude 2.1.351 screens it replays. The fence's rule for codex does not read the mode, so for codex the value changes nothing, and a `live` codex agent with `inject` true writes `manual`. |
 | `agent.argv` | The agent's command as seen inside the sandbox, an absolute executable first, at most 64 elements. For a `live` agent the first element is `/ataniq/agent/NAME`, the executable itself and no wrapper: step 9 runs the file `NAME` of the inputs file's `sources.agent_install` (the install folder is that key of the inputs file, not a field of the config), and `check-inputs` refuses a first element that is not such a file there. |
 | `agent.env` | The agent's whole environment as `KEY=VALUE`, at most 64; one `--env` flag each. The holder inherits nothing for it. It is part of the profile digest, so the pin is taken after it is final; a live claude needs two names here: `DISABLE_AUTOUPDATER=1`, or it may draw an update notice on the screen the fence reads, and `CLAUDE_CODE_NO_FLICKER=1`, which selects the fullscreen (alternate-screen) renderer, the only one the recogniser reads (without it claude chooses the renderer per process and may draw on the main screen, where every inject ends `not-now`). A root prepared before `CLAUDE_CODE_NO_FLICKER=1` was added has another environment and so another digest: prepare a new root and take a new pin. `ataniq-canary show` prints the names (`agent_env_names`), never a value. |
 | `inject` | `true` opens the injection gate: the holder gets `--inject`. With `false` the daemon refuses `canary.inject` at once and spends nothing. |
@@ -552,6 +559,7 @@ maps the fence's result to the words of the wire:
 | Fence outcome | Wire outcome | Reason | Written |
 | --- | --- | --- | --- |
 | not idle | `not-now` | `not-ready` | `nothing` |
+| not idle, with text in the composer that a removal leaves | `not-now` | `composer` | `nothing` |
 | blocked | `not-now` | `blocked` | `nothing` |
 | untested version | `refused` | `untested` | `nothing` |
 | refused text | `refused` | `text` | `nothing` |
@@ -560,7 +568,9 @@ maps the fence's result to the words of the wire:
 | died | `uncertain` | `died` | `nothing`, `partial`, `whole` or `unknown` |
 
 `detail` is the fence's own words and readings, printable ASCII, at most 512
-bytes, and nothing branches on it. The slice never answers `delivered`.
+bytes, and nothing branches on it. The slice never answers `delivered`. It never
+answers `composer` either: its deliverer does not ask the fence to remove text, so
+a composer that holds text is `not-ready` and stays as it is.
 
 **Once the `inject-sent` line is in the evidence the message is spent for the
 epoch, and only an ok answer whose result decodes is a result.** The daemon
@@ -671,7 +681,12 @@ snapshots in the injection library's JSON form, each with its text beside it as
 start, writes an idle report once the support query is answered, draws the
 second screen after it receives a paste, and commits after the Enter. An
 optional `report.txt` gives the payload of the idle report. It holds no screen
-of its own. It writes two files in that folder:
+of its own. The run kit gives it `offline-idle-empty` and
+`offline-paste-collapsed`, recorded from claude 2.1.351: an empty composer, then
+one marker for a pasted text that stands alone. The fence presses Enter only on
+that or on the message itself, so pass A's config declares that version, its
+mode `acceptEdits` and the recorded size, 80 by 24. Pass B's config keeps the
+version of the live agent. The stand-in writes two files in that folder:
 
 - `order.txt`: `7501-first`, `da1-first` or `no-7501-reply`, the order in which
   the terminal's two replies reached it;
@@ -719,13 +734,13 @@ Pass B (one live agent, one run) gave these facts:
   next pass got. The owner's paste is the path that works until then.
 - The agent needed one turn to commit.
 - The unit's memory peak was 450 MB of the 4 GiB ceiling.
-- Revocation is unverified. In run 1 the account page listed Claude Code logins
+- The pass did not show a revocation. The account page listed Claude Code logins
   as rows named Unknown and none matched the login made in the pass. The owner
-  believes the login was already revoked in the provider's console when he
-  revoked it, so no row was left (not checked; whether the page revokes one
-  login is not known). Steps 5 and 23 are a before/after check: the rows before
-  the login, the new row after it, its absence and a dead session after the
-  revoke; `cannot-identify: <what you see>` is still accepted as a finding.
+  believes it was already revoked when they revoked it (not checked). Later one
+  login of a managed lead was ended alone there. How soon the provider refuses
+  it is not known. Steps 5 and 23 are a before/after check: the rows before the
+  login, the new row after it, its absence and a dead session after the revoke;
+  `cannot-identify: <what you see>` is still accepted as a finding.
 
 ## Undo
 
@@ -750,7 +765,7 @@ Stated plainly, because the slice proves none of these:
    limits, is what checks it.
 2. **The holder** is provisional and was built for a scratch agent. Its
    control-group proof has only run against a fake tree.
-3. **The sandbox profile, version 4,** is a candidate the owner has approved to
+3. **The sandbox profile, version 5,** is a candidate the owner has approved to
    qualify, not a qualified profile. Its descriptor binds, the status pasta
    passes on, tools as UID 0 and the device-number comparison are open
    qualification items.

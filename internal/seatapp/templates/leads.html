@@ -3,9 +3,11 @@
 <h1>Leads</h1>
 {{if .Sample}}{{template "standin-chat"}}{{end}}
 {{template "chat-rule"}}
+<div class="fact-group">
 <section class="chat-directory" aria-labelledby="directory-h">
 {{template "chat-directory" .}}
 </section>
+</div>
 <p class="chat-links"><a id="chat-refresh" href="{{mount}}/leads/">Refresh</a></p>
 {{template "watch-leads" .Watch}}
 {{end}}

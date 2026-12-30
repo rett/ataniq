@@ -44,9 +44,9 @@ type Rules struct {
 }
 
 // For returns the rules for a runtime and version. It knows the runtimes and
-// versions of the table in package versions (claude 2.1.325, and codex 0.169
-// or 0.169.0 today); for anything else, and for a runtime that has no rules
-// here, it returns false.
+// versions of the table in package versions (claude 2.1.325 and 2.1.351, and
+// codex 0.169 or 0.169.0 today); for anything else, and for a runtime that has
+// no rules here, it returns false.
 func For(runtime, version string) (Rules, bool) {
 	e, ok := versions.Lookup(runtime, version)
 	if !ok {
@@ -109,9 +109,10 @@ func readCodex(title string) Reading {
 	return rd
 }
 
-// readClaude reads a claude 2.1.325 title. The recorded spinner glyphs are
-// U+25D0 and U+25D1; the title is the glyph, a space and a topic. The glyph
-// U+2733 shows when idle and at an approval prompt, so it sets nothing.
+// readClaude reads a claude title. The spinner glyphs are U+25D0 and U+25D1,
+// recorded with 2.1.325; the title is the glyph, a space and a topic. 2.1.351
+// was recorded with no spinner glyph, also while it worked. The glyph U+2733
+// shows when idle and at an approval prompt, so it sets nothing.
 // ActionRequired is never set: claude gives no title signal for a prompt.
 func readClaude(title string) Reading {
 	var rd Reading

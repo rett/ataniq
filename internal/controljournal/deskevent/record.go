@@ -59,6 +59,10 @@ func Record(ev deskcontrol.Event) (controljournal.Record, error) {
 		Reason:      ev.Reason, Actor: ev.Actor,
 		DecisionDigest: ev.Decision.DecisionDigest, AssertionDigest: ev.Decision.AssertionDigest, SeatKeyID: ev.Decision.SeatKeyID,
 	}
+	// The generic brake-off record has a reason field but no actor field.
+	if ev.Kind == deskcontrol.EventBrakeOff && ev.Actor != "" {
+		r.Reason, r.Actor = ev.Actor, ""
+	}
 	if a := ev.WindowRequest; a != nil {
 		for _, ref := range a.Targets {
 			r.Targets = append(r.Targets, controljournal.TargetLaunch{Target: ref.Target.JournalID(), LaunchID: string(ref.Launch)})

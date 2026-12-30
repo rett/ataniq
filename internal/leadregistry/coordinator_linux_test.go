@@ -29,7 +29,7 @@ func newCoordRig(t *testing.T) *coordRig {
 	if e := liveLead(t, r, g.lead); e != 1 {
 		t.Fatalf("lead epoch %d", e)
 	}
-	if _, err := r.Define(g.coord, ManagerAtaniq, Requested{}); err != nil {
+	if _, err := r.Define(g.coord, ManagerAtaniq, coordProfile()); err != nil {
 		t.Fatal(err)
 	}
 	return g
@@ -95,11 +95,11 @@ func TestCoordinatorDefine(t *testing.T) {
 	ok := okf(t)
 	r := openReg(t, regDir(t))
 	c := coord(t, "proj", "feat")
-	// A coordinator needs no parent defined to be defined, and defaults the
-	// runtime and the model.
-	e := ok(r.Define(c, ManagerAtaniq, Requested{}))
-	if e.Requested != (Requested{Provider: ProviderClaude, Model: "fable"}) {
-		t.Fatalf("defaults: %+v", e.Requested)
+	// A coordinator needs no parent defined to be defined. Core names no
+	// default: the profile is the runtime and the model given, and nothing else.
+	e := ok(r.Define(c, ManagerAtaniq, coordProfile()))
+	if e.Requested != coordProfile() {
+		t.Fatalf("given: %+v", e.Requested)
 	}
 	if e.Epoch != 0 || e.Shown.State != StateStopped || e.Desired != DesiredStopped || e.Intent != nil || e.Role != c {
 		t.Fatalf("defined entry: %+v", e)
@@ -109,11 +109,11 @@ func TestCoordinatorDefine(t *testing.T) {
 	if e.Requested != (Requested{Provider: ProviderCodex, Model: "m", Effort: "low"}) {
 		t.Fatalf("given: %+v", e.Requested)
 	}
-	e = ok(r.Define(c, ManagerAtaniq, Requested{Model: "m2", PermissionMode: "plan", AccessMode: "ro", Version: "1"}))
-	if e.Requested.Provider != ProviderClaude || e.Requested.Model != "m2" || e.Requested.Version != "1" {
-		t.Fatalf("partial: %+v", e.Requested)
+	e = ok(r.Define(c, ManagerAtaniq, Requested{Provider: ProviderClaude, Model: "m2", PermissionMode: "plan", AccessMode: "ro", Version: "1"}))
+	if e.Requested != (Requested{Provider: ProviderClaude, Model: "m2", PermissionMode: "plan", AccessMode: "ro", Version: "1"}) {
+		t.Fatalf("optional fields: %+v", e.Requested)
 	}
-	// A lead still needs every field: the defaults are for coordinators.
+	// A lead needs every field; a coordinator needs the runtime and the model.
 	if _, err := r.Define(lead(t, "proj"), ManagerAtaniq, Requested{}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("lead with an empty profile: %v", err)
 	}
@@ -123,35 +123,108 @@ func TestCoordinatorDefine(t *testing.T) {
 	dir := regDir(t)
 	r2 := openReg(t, dir)
 	size := journalSize(t, dir)
+	// Every row has a valid runtime and model but for the field it tests.
+	with := func(mod func(*Requested)) Requested {
+		p := coordProfile()
+		mod(&p)
+		return p
+	}
 	for name, req := range map[string]Requested{
-		"unknown provider": {Provider: "gpt"},
-		"long model":       {Model: strings.Repeat("m", MaxFieldBytes+1)},
-		"model control":    {Model: "a\nb"},
-		"effort control":   {Effort: "a\tb"},
-		"long version":     {Version: strings.Repeat("v", MaxFieldBytes+1)},
-		"access control":   {AccessMode: "a\x00"},
-		"invalid UTF-8":    {PermissionMode: "\xff"},
+		"unknown provider": with(func(p *Requested) { p.Provider = "gpt" }),
+		"long model":       with(func(p *Requested) { p.Model = strings.Repeat("m", MaxFieldBytes+1) }),
+		"model control":    with(func(p *Requested) { p.Model = "a\nb" }),
+		"effort control":   with(func(p *Requested) { p.Effort = "a\tb" }),
+		"long version":     with(func(p *Requested) { p.Version = strings.Repeat("v", MaxFieldBytes+1) }),
+		"access control":   with(func(p *Requested) { p.AccessMode = "a\x00" }),
+		"invalid UTF-8":    with(func(p *Requested) { p.PermissionMode = "\xff" }),
 	} {
 		if _, err := r2.Define(c, ManagerAtaniq, req); !errors.Is(err, ErrInvalid) {
 			t.Errorf("%s: err = %v", name, err)
 		}
 	}
-	if _, err := r2.Define(c, "other", Requested{}); !errors.Is(err, ErrInvalid) {
+	if _, err := r2.Define(c, "other", coordProfile()); !errors.Is(err, ErrInvalid) {
 		t.Errorf("manager: %v", err)
 	}
 	if journalSize(t, dir) != size {
 		t.Fatal("a refused Define wrote")
 	}
-	// The defaults are journaled, and replay gives the same entry.
-	ok(r2.Define(c, ManagerTmux, Requested{}))
+	// A profile that holds the runtime and the model and nothing else is
+	// journaled as given, and replay gives the same entry.
+	ok(r2.Define(c, ManagerTmux, coordProfile()))
 	b, _ := os.ReadFile(filepath.Join(dir, FileName))
-	if !strings.Contains(string(b), `"provider":"claude"`) || !strings.Contains(string(b), `"model":"fable"`) {
-		t.Fatalf("defaults not in the journal: %s", b)
+	if !strings.Contains(string(b), `"provider":"claude"`) || !strings.Contains(string(b), `"model":"model-c"`) {
+		t.Fatalf("the profile is not in the journal: %s", b)
 	}
 	want, _ := r2.Get(c)
 	r2.Close()
-	if got, _ := openReg(t, dir).Get(c); !sameEntries([]Entry{got}, []Entry{want}) {
+	if got, _ := openReg(t, dir).Get(c); got.Requested != coordProfile() || !sameEntries([]Entry{got}, []Entry{want}) {
 		t.Fatalf("replay: %+v want %+v", got, want)
+	}
+}
+
+// TestCoordinatorNeedsProviderAndModel holds that core names no default: a
+// coordinator without a runtime or without a model is refused with ErrInvalid
+// by Define and by DefineBound, for a new coordinator and for an update of a
+// defined one, the message names the field, and nothing is written.
+func TestCoordinatorNeedsProviderAndModel(t *testing.T) {
+	noProvider, noModel := coordProfile(), coordProfile()
+	noProvider.Provider, noModel.Model = "", ""
+	profiles := []struct {
+		name  string
+		p     Requested
+		field string
+	}{
+		{"empty profile", Requested{}, "provider"},
+		{"no provider", noProvider, "provider"},
+		{"no model", noModel, "model"},
+	}
+	check := func(what string, err error) {
+		t.Helper()
+		if err != nil && !strings.Contains(err.Error(), what) {
+			t.Errorf("the message does not name the field %q: %v", what, err)
+		}
+	}
+
+	g := newCoordRig(t)
+	fresh := coord(t, "proj", "fresh")
+	for _, c := range profiles {
+		for _, role := range []leadrole.Role{fresh, g.coord} {
+			g.refused("Define, "+c.name+", "+role.String(), func() error {
+				_, err := g.r.Define(role, ManagerAtaniq, c.p)
+				check(c.field, err)
+				return err
+			}, ErrInvalid)
+		}
+	}
+	if _, err := g.r.Get(fresh); !errors.Is(err, ErrNoRole) {
+		t.Errorf("a refused Define left a role: %v", err)
+	}
+	if e, _ := g.r.Get(g.coord); e.Requested != coordProfile() {
+		t.Errorf("a refused update changed the profile: %+v", e.Requested)
+	}
+
+	m := newV3Rig(t)
+	bound := coord(t, "alpha", "feat")
+	if e := m.define(bound); e.Requested != v3Profile(bound) {
+		t.Fatalf("the profile of a managed coordinator: %+v", e.Requested)
+	}
+	freshBound := coord(t, "alpha", "fresh")
+	for _, c := range profiles {
+		for _, role := range []leadrole.Role{freshBound, bound} {
+			journal, entries := m.journal(), snapshot(t, m.r)
+			_, err := m.r.DefineBound(role, ManagerAtaniq, c.p, m.assignment("alpha", 5, 1))
+			what := "DefineBound, " + c.name + ", " + role.String()
+			if !errors.Is(err, ErrInvalid) {
+				t.Errorf("%s: err = %v, want ErrInvalid", what, err)
+			}
+			check(c.field, err)
+			if !bytes.Equal(m.journal(), journal) || !sameEntries(entries, snapshot(t, m.r)) {
+				t.Errorf("%s: a refused call wrote or changed state", what)
+			}
+		}
+	}
+	if _, err := m.r.Get(freshBound); !errors.Is(err, ErrNoRole) {
+		t.Errorf("a refused DefineBound left a role: %v", err)
 	}
 }
 
@@ -163,7 +236,7 @@ func TestCoordinatorLaunchIntent(t *testing.T) {
 		t.Fatalf("identity %q", id)
 	}
 	if in.Epoch != 1 || in.ParentEpoch != 1 || in.Identity != id || in.UnitName != "ataniq-coord-proj_feat.service" ||
-		in.Outcome != OutcomePending || in.ProfileDigest != (Requested{Provider: ProviderClaude, Model: "fable"}).Digest() {
+		in.Outcome != OutcomePending || in.ProfileDigest != coordProfile().Digest() {
 		t.Fatalf("intent %+v", in)
 	}
 	e, _ := g.r.Get(g.coord)
@@ -231,7 +304,7 @@ func TestCoordinatorNeedsALiveParent(t *testing.T) {
 				continue
 			}
 			what := ic.name + ", parent " + string(st)
-			if _, err := r.Define(c, ManagerAtaniq, Requested{}); err != nil {
+			if _, err := r.Define(c, ManagerAtaniq, coordProfile()); err != nil {
 				t.Fatal(err)
 			}
 			size := journalSize(t, dir)
@@ -262,7 +335,7 @@ func TestCoordinatorNeedsALiveParent(t *testing.T) {
 func TestCoordinatorParentRules(t *testing.T) {
 	g := newCoordRig(t)
 	other := coord(t, "ghost", "feat")
-	if _, err := g.r.Define(other, ManagerAtaniq, Requested{}); err != nil {
+	if _, err := g.r.Define(other, ManagerAtaniq, coordProfile()); err != nil {
 		t.Fatal(err)
 	}
 	g.refused("parent not defined", func() error { _, err := g.r.BeginLaunch(other); return err }, ErrLaunchNoParent, ErrLaunchRefused)
@@ -272,13 +345,13 @@ func TestCoordinatorParentRules(t *testing.T) {
 	}
 	g.set(tm, StateReady) // a tmux-run lead may be shown ready; ataniq still does not launch under it
 	otm := coord(t, "tm", "feat")
-	if _, err := g.r.Define(otm, ManagerAtaniq, Requested{}); err != nil {
+	if _, err := g.r.Define(otm, ManagerAtaniq, coordProfile()); err != nil {
 		t.Fatal(err)
 	}
 	g.refused("parent run by tmux-manager", func() error { _, err := g.r.BeginLaunch(otm); return err }, ErrLaunchParentManager, ErrLaunchRefused)
 	// The coordinator itself must be run by ataniq, and have no pending intent.
 	ctm := coord(t, "proj", "tmuxed")
-	if _, err := g.r.Define(ctm, ManagerTmux, Requested{}); err != nil {
+	if _, err := g.r.Define(ctm, ManagerTmux, coordProfile()); err != nil {
 		t.Fatal(err)
 	}
 	g.refused("coordinator run by tmux-manager", func() error { _, err := g.r.BeginLaunch(ctm); return err }, ErrLaunchManager, ErrLaunchRefused)
@@ -380,7 +453,7 @@ func TestLeadLaunchIgnoresOtherCoordinators(t *testing.T) {
 	// A coordinator of another lead, live, does not hold this lead.
 	liveLead(t, g.r, lead(t, "other"))
 	oc := coord(t, "other", "feat")
-	if _, err := g.r.Define(oc, ManagerAtaniq, Requested{}); err != nil {
+	if _, err := g.r.Define(oc, ManagerAtaniq, coordProfile()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.r.BeginLaunch(oc); err != nil {
@@ -392,7 +465,7 @@ func TestLeadLaunchIgnoresOtherCoordinators(t *testing.T) {
 		l := lead(t, p)
 		liveLead(t, g.r, l)
 		cc := coord(t, p, "feat")
-		if _, err := g.r.Define(cc, ManagerAtaniq, Requested{}); err != nil {
+		if _, err := g.r.Define(cc, ManagerAtaniq, coordProfile()); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := g.r.BeginLaunch(cc); err != nil {
@@ -406,7 +479,7 @@ func TestLeadLaunchIgnoresOtherCoordinators(t *testing.T) {
 	// With two coordinators of the lead, one unproven holds it.
 	g2 := newCoordRig(t)
 	second := coord(t, "proj", "second")
-	if _, err := g2.r.Define(second, ManagerAtaniq, Requested{}); err != nil {
+	if _, err := g2.r.Define(second, ManagerAtaniq, coordProfile()); err != nil {
 		t.Fatal(err)
 	}
 	g2.launch()
@@ -597,12 +670,12 @@ func TestCoordinatorStopped(t *testing.T) {
 func TestCoordinatorsListing(t *testing.T) {
 	g := newCoordRig(t)
 	for _, f := range []string{"zeta", "alpha", "mid"} {
-		if _, err := g.r.Define(coord(t, "proj", f), ManagerAtaniq, Requested{}); err != nil {
+		if _, err := g.r.Define(coord(t, "proj", f), ManagerAtaniq, coordProfile()); err != nil {
 			t.Fatal(err)
 		}
 	}
 	liveLead(t, g.r, lead(t, "other"))
-	if _, err := g.r.Define(coord(t, "other", "feat"), ManagerAtaniq, Requested{}); err != nil {
+	if _, err := g.r.Define(coord(t, "other", "feat"), ManagerAtaniq, coordProfile()); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := g.r.Define(lead(t, "pro"), ManagerAtaniq, goodProfile()); err != nil {
@@ -667,7 +740,7 @@ func TestCoordinatorJournalCorruption(t *testing.T) {
 	}
 	c, l := g.coord, g.lead
 	prefix := func(n int) []byte { return bytes.Join(lines[:n], nil) }
-	digest := Requested{Provider: ProviderClaude, Model: "fable"}.Digest()
+	digest := coordProfile().Digest()
 	begin := func(role leadrole.Role, epoch, parentEpoch uint64, identity string) *beginPayload {
 		d := digest
 		if role.Kind() == leadrole.KindLead {
@@ -687,7 +760,7 @@ func TestCoordinatorJournalCorruption(t *testing.T) {
 	bothStopped := appendRecord(t, leadStopped, kindState, c, st(1, StateStopped, "p"))
 	// The journal of a lead alone, then a coordinator defined.
 	leadOnly := prefix(5)
-	orphan := appendRecord(t, prefix(1), kindDefine, c, define(Requested{Provider: ProviderClaude, Model: "fable"}))
+	orphan := appendRecord(t, prefix(1), kindDefine, c, define(coordProfile()))
 
 	// The journals of a lead whose launch has the given outcome while it is
 	// still shown starting, with the coordinator defined: a launch of the
@@ -706,7 +779,7 @@ func TestCoordinatorJournalCorruption(t *testing.T) {
 		if _, err := r.RecordOutcome(l, in.ID, in.Epoch, outcome, UnitEvidence{InvocationID: "i"}); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := r.Define(c, ManagerAtaniq, Requested{}); err != nil {
+		if _, err := r.Define(c, ManagerAtaniq, coordProfile()); err != nil {
 			t.Fatal(err)
 		}
 		if e, err := r.Get(l); err != nil || e.Shown.State != StateStarting {

@@ -112,13 +112,24 @@ func interfaceAddrs() ([]netip.Addr, error) {
 
 // destination refuses an address that is not global unicast, and an address
 // of this host's own interfaces; it fails closed when the interfaces cannot
-// be read.
-func (t *Transport) destination(a netip.Addr) error {
+// be read. It reads t.h at the moment of the call.
+func (t *Transport) destination(a netip.Addr) error { return t.h.destination(a) }
+
+// control is the dialer's Control: the check made on the very address the
+// socket is about to connect to. It reads t.h at the moment of the call.
+func (t *Transport) control(network, address string, raw syscall.RawConn) error {
+	return t.h.control(network, address, raw)
+}
+
+// destination is the check of one destination address on the hooks'
+// predicates: the one implementation behind the Transport and the
+// PinnedDialer.
+func (h *hooks) destination(a netip.Addr) error {
 	a = a.Unmap()
-	if !t.h.global(a) {
+	if !h.global(a) {
 		return fmt.Errorf("%w: %s is not global unicast", ErrAddressRefused, a)
 	}
-	own, err := t.h.ownAddrs()
+	own, err := h.ownAddrs()
 	if err != nil {
 		return fmt.Errorf("%w: the host's own addresses cannot be read: %v", ErrOwnAddress, err)
 	}
@@ -128,9 +139,9 @@ func (t *Transport) destination(a netip.Addr) error {
 	return nil
 }
 
-// control is the dialer's Control: the check made on the very address the
-// socket is about to connect to.
-func (t *Transport) control(network, address string, _ syscall.RawConn) error {
+// control is a dialer's Control on the hooks: tcp4 and tcp6 only, and the
+// destination check on the very address the socket is about to connect to.
+func (h *hooks) control(network, address string, _ syscall.RawConn) error {
 	switch network {
 	case "tcp4", "tcp6":
 	default:
@@ -140,5 +151,5 @@ func (t *Transport) control(network, address string, _ syscall.RawConn) error {
 	if err != nil {
 		return fmt.Errorf("%w: %s: %v", ErrAddressRefused, address, err)
 	}
-	return t.destination(ap.Addr())
+	return h.destination(ap.Addr())
 }

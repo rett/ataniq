@@ -81,13 +81,20 @@ func TestResolverFailingFailsClosed(t *testing.T) {
 	r.resolved.silent = true
 	r.resolved.mu.Unlock()
 	s := submitTo("https://" + apiHost + "/v1/flux")
-	s.Deadline = time.Now().Add(200 * time.Millisecond)
+	// A second: the resolver must be asked before the deadline, and a busy host
+	// can hold the client up for longer than a few hundred milliseconds.
+	s.Deadline = time.Now().Add(time.Second)
 	start := time.Now()
 	// The client answers the spent deadline itself, whichever error the
 	// resolver call ended with.
 	asked := len(r.resolved.asked())
 	if _, err := r.t.Send(s); err == nil {
 		t.Error("silent resolver: an answer")
+	}
+	// The resolver records a question on its own goroutine, which may lag a
+	// moment behind the client's return.
+	for end := time.Now().Add(5 * time.Second); len(r.resolved.asked()) < asked+1 && time.Now().Before(end); {
+		time.Sleep(5 * time.Millisecond)
 	}
 	if len(r.resolved.asked()) != asked+1 {
 		t.Error("silent resolver: not asked")

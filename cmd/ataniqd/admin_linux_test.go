@@ -375,11 +375,31 @@ seat: up
 				t.Fatalf("--ops %s: %d reads %d %q", ops, code, w.reads, errText)
 			}
 		}
+		for ops, line := range map[string]string{
+			"send":           "ataniqd admin: --ops takes only stop: break-glass never sends to a lead or interrupts one\n",
+			"interrupt":      "ataniqd admin: --ops takes only stop: break-glass never sends to a lead or interrupts one\n",
+			"stop,send":      "ataniqd admin: --ops takes only stop: break-glass never sends to a lead or interrupts one\n",
+			"interrupt,stop": "ataniqd admin: --ops takes only stop: break-glass never sends to a lead or interrupts one\n",
+			"send,stop,send": "ataniqd admin: --ops takes only stop: break-glass never sends to a lead or interrupts one\n",
+			"restart,send":   "ataniqd admin: --ops takes only stop: break-glass never sends to a lead or interrupts one\n",
+			"restart":        "ataniqd admin: --ops takes only stop\n",
+			"stop,stop":      "ataniqd admin: --ops takes only stop\n",
+			"stop,":          "ataniqd admin: --ops takes only stop\n",
+			"Stop":           "ataniqd admin: --ops takes only stop\n",
+			"sends":          "ataniqd admin: --ops takes only stop\n",
+		} {
+			w := admSetup(t)
+			code, _, errText := w.run(t, append(base, "--minutes", "5", "--ops", ops)...)
+			first, _, _ := strings.Cut(errText, "\n")
+			if code != 2 || w.reads != 0 || len(w.dials) != 0 || first+"\n" != line {
+				t.Fatalf("--ops %s: %d reads %d %q", ops, code, w.reads, errText)
+			}
+		}
 		for _, bad := range [][]string{
 			{"--minutes", "0", "--ops", "stop"}, {"--minutes", "31", "--ops", "stop"}, {"--minutes", "05", "--ops", "stop"},
 			{"--minutes", "+5", "--ops", "stop"}, {"--minutes", "", "--ops", "stop"}, {"--minutes", " 5", "--ops", "stop"},
 			{"--minutes", "5"}, {"--minutes", "5", "--ops", "stop,"}, {"--minutes", "5", "--ops", "restart"},
-			{"--minutes", "5", "--ops", "stop,stop"}, {"--minutes", "5", "--ops", "send,stop,send"},
+			{"--minutes", "5", "--ops", "stop,stop"},
 			{"--minutes", "5", "--ops", "stop", "--reason", " x"}, {"--minutes", "5", "--ops", "stop", "--reason", "a<b"},
 			{"--minutes", "5", "--ops", "stop", "--reason", ""}, {"--minutes", "5", "--ops", "stop", "--reason", strings.Repeat("r", 257)},
 			{"--minutes", "5", "--ops", "stop", "--leads", "tools"}, {"--minutes", "5", "--ops", "stop", "extra"},
@@ -404,16 +424,16 @@ seat: up
 			Principal: "desk:owner", Account: "ataniq-desk-owner", Conn: "0123456789abcdef",
 			ConnHash: "0123456789abcdef" + strings.Repeat("ab", 24), WindowEpoch: 7,
 			Targets: []leaddaemon.AdminTarget{{Target: "tools", Launch: "L1"}, {Target: "a,b", Launch: "L9"}},
-			Ops:     []string{"stop", "send"}, OpenedAt: "2026-11-28T10:40:00Z", ClosesAt: "2026-11-28T10:47:00Z",
+			Ops:     []string{"stop"}, OpenedAt: "2026-11-28T10:40:00Z", ClosesAt: "2026-11-28T10:47:00Z",
 			Reason: "seat away", SeatUp: true, NoticeQueued: true,
 		})
 		code, out, errText := w.run(t, "break-glass", "open", "--conn", "0123456789abcdef", "--lead", "tools", "--lead", "a,b",
-			"--minutes", "7", "--ops", "stop,send", "--reason", "seat away")
+			"--minutes", "7", "--ops", "stop", "--reason", "seat away")
 		if code != 0 || errText != "" {
 			t.Fatalf("open: %d %q", code, errText)
 		}
 		reqs := w.daemon.requests()
-		wantReq := "\x11" + `{"conn":"0123456789abcdef","minutes":7,"ops":["stop","send"],"reason":"seat away","targets":["tools","a,b"]}`
+		wantReq := "\x11" + `{"conn":"0123456789abcdef","minutes":7,"ops":["stop"],"reason":"seat away","targets":["tools","a,b"]}`
 		if len(reqs) != 1 || string(reqs[0].raw) != wantReq {
 			t.Fatalf("request %q, want %q", reqs, wantReq)
 		}
@@ -424,7 +444,7 @@ conn_hash: 0123456789abcdef` + strings.Repeat("ab", 24) + `
 window_epoch: 7
 lead: tools at L1
 lead: a,b at L9
-ops: stop,send
+ops: stop
 opened_at: 2026-11-28T10:40:00Z
 closes_at: 2026-11-28T10:47:00Z
 reason: seat away
@@ -443,6 +463,13 @@ notice queued for the seat
 		}
 		if reqs := w.daemon.requests(); len(reqs) != 1 || !strings.Contains(string(reqs[0].raw), `"minutes":30,"ops":["stop"],"reason":"",`) {
 			t.Fatalf("request %q", reqs)
+		}
+		// The daemon's own stop-only refusal is explained.
+		w = admSetup(t)
+		w.daemon.reply[leaddaemon.AdminBreakGlassOpen] = admRefuse(leaddaemon.AdminStopOnly)
+		code, out, errText = w.run(t, "break-glass", "open", "--conn", "0123456789abcdef", "--lead", "tools", "--minutes", "5", "--ops", "stop")
+		if code != 3 || out != "" || errText != "ataniqd admin: refused: stop-only\nbreak-glass only stops a lead; it never sends to one or interrupts it\n" {
+			t.Fatalf("stop-only: %d %q", code, errText)
 		}
 	})
 

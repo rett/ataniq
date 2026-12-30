@@ -210,7 +210,7 @@ func (r *ViewRelay) Serve(ctx context.Context, v *clientapi.ViewStream) {
 			reason = viewwire.EndClosing
 		}
 		if line, err := enc.End(reason); err == nil {
-			_ = v.Send(line)
+			_ = v.SendEnd(line)
 		}
 		v.Close()
 	}
@@ -225,13 +225,16 @@ func (r *ViewRelay) Serve(ctx context.Context, v *clientapi.ViewStream) {
 		return
 	}
 	h, err := r.cfg.Holders.ViewHolder(ctx, v.Principal(), v.Target())
-	if err != nil || h.Launch.Validate() != nil || h.Lead == "" || h.Ticket == nil || h.Dial == nil {
+	// Resolution rechecks the current row. Never redirect an older token
+	// to its replacement, even if the role epoch stayed the same.
+	if err != nil || h.Launch.Validate() != nil || v.Launch() != string(deskLaunchOf(h.Launch.Epoch, h.Launch.Intent)) ||
+		h.Lead == "" || h.Ticket == nil || h.Dial == nil {
 		end(viewwire.EndNoLaunch)
 		return
 	}
 	ticket, err := r.newTicket()
 	if err != nil {
-		end(viewwire.EndClosing)
+		end(viewwire.EndHolderUnreachable)
 		return
 	}
 	// The binding names the view stream's own connection: one stream is one

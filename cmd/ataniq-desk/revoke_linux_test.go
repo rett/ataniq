@@ -614,6 +614,7 @@ func TestDeskConfirmationsFitSixtyColumns(t *testing.T) {
 		if page := string(w.screen.paint(testRows, 60, time.Now())); line == "" || !w.screen.fits(testRows, 60) || !strings.Contains(page, "y confirm") || strings.Contains(page, "Enlarge terminal") {
 			t.Fatalf("%s prompt %q (%d bytes) on 60 columns: %s", what, line, len(line), page)
 		}
+		checkMissedFooter(t, w.screen)
 		w.press('n')
 	}
 	for _, first := range []bool{false, true} {
@@ -627,6 +628,7 @@ func TestDeskConfirmationsFitSixtyColumns(t *testing.T) {
 				if first {
 					f.row.Launch = nil
 				}
+				f.interruptOffered, f.interruptGranted = true, true
 				w := f.worker()
 				w.press('w')
 				f.approveWorkerWindow(w)
@@ -635,6 +637,8 @@ func TestDeskConfirmationsFitSixtyColumns(t *testing.T) {
 					fits(t, w, "stop")
 					w.press('b')
 					fits(t, w, "brake-stop")
+					w.press('i')
+					fits(t, w, "interrupt")
 				}
 				w.press('s')
 				f.mu.Lock()

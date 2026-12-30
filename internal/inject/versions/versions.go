@@ -7,8 +7,9 @@
 // The packages that read an agent (screen, title, idle) look a version up
 // here instead of naming it, so a new version of a runtime is one entry in
 // this table, the fixtures recorded for it and a review, and not an edit of
-// each package. An entry is added only together with its fixtures, and the
-// rules of a package are never edited for a version that has none (see
+// each package. Only the reader of claude's screens holds a value for each
+// version, its grammar. An entry is added only together with its fixtures, and
+// the rules of a package are never edited for a version that has none (see
 // "Adding a version" in docs/lead-injection.md).
 //
 // The package is a leaf: it imports nothing of the repository, so any package
@@ -36,6 +37,27 @@ type Entry struct {
 	// the recordings of the other versions of the runtime, one row per
 	// recording.
 	Recordings []string
+	// IdleWithoutReport is true when the screen of this version is enough for
+	// idle while its session has sent no report. Left out, idle needs an idle
+	// or done report. The rules of codex ask for the report in any case.
+	IdleWithoutReport bool
+	// ClearKey is the bytes that remove the row left of the cursor in the
+	// composer of this version. Empty means that the fence never removes text
+	// there, and it is empty for every version today. It may be set only
+	// together with recorded screens of the removal on this version, and a
+	// review. The one value it can have is one Ctrl+U, for claude: Lookup does
+	// not find an entry with any other (see clearKeyOK).
+	ClearKey string
+}
+
+// ctrlU is the one key that ClearKey may hold.
+const ctrlU = "\x15"
+
+// clearKeyOK is the table's check of ClearKey: empty, or one Ctrl+U for claude.
+// Another key, a second one behind it, or a key for another runtime is refused,
+// so that a new one is a deliberate change of this check.
+func (e Entry) clearKeyOK() bool {
+	return e.ClearKey == "" || e.Runtime == "claude" && e.ClearKey == ctrlU
 }
 
 // recordings are the files that hold the recorded window titles and OSC 7501
@@ -47,8 +69,9 @@ var recordings = []string{
 
 // table is the one table of tested runtimes and versions.
 var table = []Entry{
-	{Runtime: "claude", Version: "2.1.325", App: "claude-code", Fixtures: "claude-2.1.325", Recordings: recordings},
+	{Runtime: "claude", Version: "2.1.325", App: "claude-code", Fixtures: "claude-2.1.325", Recordings: recordings, IdleWithoutReport: true},
 	{Runtime: "codex", Version: "0.169", Aliases: []string{"0.169.0"}, App: "codex", Fixtures: "codex-0.169", Recordings: recordings},
+	{Runtime: "claude", Version: "2.1.351", App: "claude-code", Fixtures: "claude-2.1.351", Recordings: recordings},
 }
 
 // Tested returns the table: every runtime and version that is tested, in a
@@ -63,13 +86,14 @@ func Tested() []Entry {
 
 // Lookup returns the entry for a runtime and version, matching the version
 // exactly against the entry's version and its aliases. Anything that is not
-// in the table, and any empty value, is not found.
+// in the table, and any empty value, is not found, and neither is an entry
+// whose ClearKey the table's check refuses.
 func Lookup(runtime, version string) (Entry, bool) {
 	if runtime == "" || version == "" {
 		return Entry{}, false
 	}
 	for _, e := range table {
-		if e.Runtime == runtime && e.has(version) {
+		if e.Runtime == runtime && e.has(version) && e.clearKeyOK() {
 			return e.clone(), true
 		}
 	}

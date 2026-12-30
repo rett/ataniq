@@ -1,0 +1,25 @@
+#!/bin/sh
+# The sample's stand-in of chown, which --self-test tree copies to ROOT/tools:
+# "chown -R -h -P root:GROUP FOLDER", no other form. In a sample a name that
+# starts with oUID_GID_ is the owner of its file, so each such name below FOLDER
+# becomes o0_NUMBER_, NUMBER the group's in ROOT/etc/group. A link is renamed
+# itself and never followed; no byte and no mode changes. Exit 1 on another form
+# or an unknown group. It appends its arguments to ROOT/tools/calls.
+set -eu
+set -f
+r=${0%/tools/*}
+printf '%s\n' "chown $*" >> "$r/tools/calls"
+[ "$#" -eq 5 ] && [ "$1 $2 $3" = '-R -h -P' ] || exit 1
+group=${4#root:}
+[ "root:$group" = "$4" ] || exit 1
+number=$(awk -F: -v name="$group" '$1 == name { print $3; exit }' "$r/etc/group")
+[ -n "$number" ] || exit 1
+[ -d "$5" ] && [ ! -L "$5" ] || exit 1
+list=$(find -P "$5" -mindepth 1 -depth -name 'o[0-9]*_[0-9]*_*' -print)
+[ -n "$list" ] || exit 0
+printf '%s\n' "$list" | while IFS= read -r f; do
+  b=${f##*/}
+  b=${b#*_}
+  new=${f%/*}/o0_${number}_${b#*_}
+  [ "$f" = "$new" ] || mv -T -- "$f" "$new" || exit 1
+done

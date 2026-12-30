@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"ataniq/internal/managedprovision"
@@ -187,6 +188,54 @@ func TestSkillDirectories(t *testing.T) {
 	}
 	skillCheck(t, os.Mkdir(filepath.Join(f.path(f.in.Sources.LeadSkills), "empty"), 0755))
 	skillCheck(t, f.verify())
+}
+
+// TestSkillDepth holds the accepted depth of a skill's path, 32 segments in its
+// pack, at both guards: the manifest refuses 33, and so does the folder rule of
+// the walk, which no tree reaches through VerifySkills.
+func TestSkillDepth(t *testing.T) {
+	const limit = 32
+	row := func(segments int) []managedprovision.SkillFile {
+		name := strings.Repeat("d/", segments-1) + "file"
+		return []managedprovision.SkillFile{{Path: name, SHA256: managedprovision.Digest(nil)}}
+	}
+	f := newSkillFixture(t, []managedprovision.ManifestPack{{Name: "pack", Files: row(limit)}})
+	file := filepath.Join(f.path(f.in.Sources.LeadSkills), "pack", row(limit)[0].Path)
+	skillCheck(t, os.MkdirAll(filepath.Dir(file), 0755))
+	skillCheck(t, os.WriteFile(file, nil, 0644))
+	skillCheck(t, f.verify())
+
+	tooDeep := managedprovision.SkillManifest{Packs: []managedprovision.ManifestPack{{Name: "pack", Files: row(limit + 1)}}}
+	if _, err := managedprovision.EncodeManifest(tooDeep); err == nil {
+		t.Errorf("the manifest accepted a path of %d segments", limit+1)
+	}
+
+	var folder, regular unix.Stat_t
+	skillCheck(t, unix.Stat(filepath.Dir(file), &folder))
+	skillCheck(t, unix.Stat(file, &regular))
+	// An unprivileged test cannot chown. Change only the copy of the stat.
+	foreign, group, other := folder, folder, folder
+	foreign.Uid++
+	group.Mode |= 0020
+	other.Mode |= 0002
+	for _, tc := range []struct {
+		name  string
+		st    unix.Stat_t
+		depth int
+		want  bool
+	}{
+		{"the packs folder", folder, 0, true},
+		{"depth 32", folder, limit, true},
+		{"depth 33", folder, limit + 1, false},
+		{"a foreign owner", foreign, limit, false},
+		{"a folder its group can write", group, limit, false},
+		{"a folder others can write", other, limit, false},
+		{"a file", regular, limit, false},
+	} {
+		if got := skillFolderAllowed(tc.st, f.rule.Owner, tc.depth); got != tc.want {
+			t.Errorf("%s: allowed %v, want %v", tc.name, got, tc.want)
+		}
+	}
 }
 
 func TestSkillFileBudgetAndOwner(t *testing.T) {

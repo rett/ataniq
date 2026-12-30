@@ -11,8 +11,8 @@
 #
 # Pass B is the live agent: --claude names the tested claude executable (one
 # regular file: not a link, not the version manager's shim), which is copied to
-# ROOT/agent-install/claude after `env -i HOME=<a new empty folder> COPY
-# --version` names the tested version the config declares (this is the one
+# ROOT/agent-install/claude. `env -i HOME=<a new empty folder> COPY --version`
+# must succeed and print exactly one tested version line (this is the one
 # program prepare runs besides ataniq-intake and ataniq-canary, and it runs it
 # only for pass B and only without --dry). The config is a live one (agent.kind
 # live, the executable as argv[0], DISABLE_AUTOUPDATER=1 and CLAUDE_CODE_NO_FLICKER=1 in agent.env,
@@ -62,14 +62,26 @@ _d=$(cd -P -- "$_d" && pwd -P)
 REPO=$(cd -P -- "$_d/../../.." && pwd -P)
 # shellcheck source=canary-lib.sh
 . "$_d/canary-lib.sh"
+# shellcheck source=canary-version.sh
+. "$_d/canary-version.sh"
 
 ROOT=
 PASS=A
 CLAUDE_SRC=
 MODEL=
-# The tested version of the runtime, the one the config and the inputs file
-# declare; pass B holds the claude copy to it.
+# The tested version of the live runtime of pass B, the one its config and its
+# inputs file declare; prepare holds the claude copy to it.
 RUNTIME_VERSION=2.1.325
+# What the stand-in of pass A replays in the second epoch: two recorded screens
+# of a tested version, an empty composer and then a marker for a pasted text
+# that stands alone. Besides the message itself that is the only composer on
+# which the fence presses Enter, and no recording of RUNTIME_VERSION shows it:
+# they have text or a second marker beside the marker. The version, the footer
+# mode and the size belong to the recordings, and pass A's config declares them.
+REPLAY_VERSION=2.1.351
+REPLAY_MODE=acceptEdits
+REPLAY_COLS=80
+REPLAY_ROWS=24
 BIN=$REPO/build/canary
 PASTA=
 BWRAP=
@@ -115,7 +127,7 @@ usage() {
     '                     folder); it must be new or empty, outside /tmp and outside the checkout' \
     '       --pass A|B    the pass: A the stand-in (default), B the live agent (needs --claude)' \
     '       --claude PATH pass B: the tested claude executable, one regular file (a link is refused);' \
-    '                     it is copied to ROOT/agent-install/claude after its --version is checked' \
+    '                     prepare checks --version on the copy in ROOT/agent-install/claude' \
     '       --model NAME  pass B: add --model NAME to the agent command (default: no model flag; you pick)' \
     '       --bin DIR     the built binaries (default: build/canary of the checkout)' \
     '       --pasta PATH  a regular file to use as pasta (default: /usr/bin/pasta; a link is copied)' \
@@ -124,15 +136,18 @@ usage() {
     '       --template-review PATH, --unit-report PATH, --plan-summary PATH' \
     '                     an existing file the run script suggests at its path prompt (a hint)' \
     '       --dry         print what would be made and write nothing' \
+    '       canary-prepare.sh --self-test' \
+    '                     check the pass B version rule on samples (no claude needed)' \
     '       canary-prepare.sh --self-test pasta-plan PATH' \
     '                     what the pasta choice does with PATH as the default (computes only)' >&2
   exit 2
 }
 
-# --self-test NAME VALUE...: the test entry. It computes and prints only.
+# --self-test [NAME VALUE...]: the test entry. It computes and prints only.
 #   pasta-plan PATH   what the pasta choice does with PATH as the default:
 #                     "use PATH", "copy SOURCE", or a refusal
 if [ "${1:-}" = --self-test ]; then
+  if [ "$#" -eq 1 ]; then cc_version_self_test "$RUNTIME_VERSION"; exit 0; fi
   case ${2:-} in
     pasta-plan)
       [ "$#" -eq 3 ] || usage
@@ -166,9 +181,18 @@ case $PASS in
   A | B) ;;
   *) cc_die "--pass is A or B: $PASS" ;;
 esac
+# Each pass declares its own agent version, footer mode and screen size.
 if [ "$PASS" = A ]; then
   [ -z "$CLAUDE_SRC$MODEL" ] || cc_die "--claude and --model are for --pass B; pass A runs the stand-in"
+  AGENT_VERSION=$REPLAY_VERSION
+  FOOTER_MODE=$REPLAY_MODE
+  COLS=$REPLAY_COLS
+  ROWS=$REPLAY_ROWS
 else
+  AGENT_VERSION=$RUNTIME_VERSION
+  FOOTER_MODE=manual
+  COLS=120
+  ROWS=40
   [ -n "$CLAUDE_SRC" ] || cc_die "--pass B needs --claude PATH, the tested claude executable (README.md, The set-up of pass B)"
   if [ -n "$MODEL" ]; then
     case $MODEL in
@@ -269,17 +293,17 @@ if [ "$DRY" -eq 1 ]; then
   if [ "$PASS" = B ]; then
     _argv='["/ataniq/agent/claude"]'
     if [ -n "$MODEL" ]; then _argv="[\"/ataniq/agent/claude\", \"--model\", \"$MODEL\"]"; fi
-    cc_say "[dry]   $CONFIG (0600): pass B, live agent, runtime claude $RUNTIME_VERSION, argv $_argv, env [\"DISABLE_AUTOUPDATER=1\", \"CLAUDE_CODE_NO_FLICKER=1\"], footer_mode manual, inject true, limits 4 GiB, no swap, 512 tasks, 1 GiB floor, 50 percent"
+    cc_say "[dry]   $CONFIG (0600): pass B, live agent, runtime claude $AGENT_VERSION, argv $_argv, env [\"DISABLE_AUTOUPDATER=1\", \"CLAUDE_CODE_NO_FLICKER=1\"], footer_mode $FOOTER_MODE, screen $COLS by $ROWS, inject true, limits 4 GiB, no swap, 512 tasks, 1 GiB floor, 50 percent"
     if [ -z "$MODEL" ]; then cc_say "[dry]   no --model flag in the agent command: you pick the model (the run's step 15 prints the arguments and asks you)"; fi
     cc_say "[dry]   $INPUTS (0600), provider_host api.anthropic.com, sources.managed_marker guard-hook, sources.agent_install $ROOT/agent-install, terminal xterm-256color, truecolor, C.UTF-8"
   else
-    cc_say "[dry]   $CONFIG (0600): pass A, stand-in agent, runtime claude $RUNTIME_VERSION, footer_mode manual, inject true, limits 4 GiB, no swap, 512 tasks, 1 GiB floor, 50 percent"
+    cc_say "[dry]   $CONFIG (0600): pass A, stand-in agent, runtime claude $AGENT_VERSION, footer_mode $FOOTER_MODE, screen $COLS by $ROWS, inject true, limits 4 GiB, no swap, 512 tasks, 1 GiB floor, 50 percent"
     cc_say "[dry]   $INPUTS (0600), provider_host api.anthropic.com, sources.managed_marker guard-hook"
   fi
-  cc_say "[dry]   $ROOT/conf/replay-screens (idle-before-paste as 1, collapsed-paste-footer-c as 2, report.txt)"
+  cc_say "[dry]   $ROOT/conf/replay-screens (offline-idle-empty as 1, offline-paste-collapsed as 2, report.txt), recorded from claude $REPLAY_VERSION"
   cc_say "[dry]   $ROOT/conf/managed-settings.json (valid JSON, naming the PreToolUse hook /ataniq/qargi/guard-hook, the text of the marker) and a no-op $ROOT/conf/guard-hook"
   if [ "$PASS" = B ]; then
-    cc_say "[dry]   run: env -i HOME=<a new empty folder> $ROOT/agent-install/claude --version, on the copy of $CLAUDE_SRC (the output must name $RUNTIME_VERSION); then $ROOT/agent-install/claude (0700) is the agent executable the sandbox binds"
+    cc_say "[dry]   run: env -i HOME=<a new empty folder> $ROOT/agent-install/claude --version, on the copy of $CLAUDE_SRC (exit 0, exactly one line: '$RUNTIME_VERSION' or '$RUNTIME_VERSION (Claude Code)'); then $ROOT/agent-install/claude (0700) is the agent executable the sandbox binds"
   else
     cc_say "[dry]   $ROOT/agent-install/ataniq-canary-standin, a copy of the built stand-in"
   fi
@@ -344,13 +368,13 @@ if [ "$PASS" = B ]; then
   cp -- "$CLAUDE_SRC" "$CLAUDE_COPY"
   chmod 0700 -- "$CLAUDE_COPY"
   _vh=$(mktemp -d) || cc_die 'mktemp -d failed: no home for the version check'
-  _vrc=0
-  _vout=$(env -i HOME="$_vh" "$CLAUDE_COPY" --version 2>&1) || _vrc=$?
+  _version_ok=0
+  if cc_version_ok "$RUNTIME_VERSION" env -i HOME="$_vh" "$CLAUDE_COPY" --version; then _version_ok=1; fi
   rmdir -- "$_vh" 2>/dev/null || cc_say "note: the version check left files in $_vh; look at them and remove the folder yourself"
-  if [ "$_vrc" -ne 0 ] || ! printf '%s\n' "$_vout" | grep -qwF -- "$RUNTIME_VERSION"; then
+  if [ "$_version_ok" -ne 1 ]; then
     cc_say "claude --version (the copy $CLAUDE_COPY, exit status $_vrc) printed:"
     printf '%s\n' "$_vout" | head -n 20 | sed 's/^/    /'
-    cc_die "the copy does not name the tested version $RUNTIME_VERSION: give the executable of that version (the config and the inputs declare it)"
+    cc_die "the copy does not name the tested version $RUNTIME_VERSION: expected exit 0 and exactly one line, '$RUNTIME_VERSION' or '$RUNTIME_VERSION (Claude Code)'"
   fi
   cc_say "claude copy: $CLAUDE_COPY names $RUNTIME_VERSION in its --version"
 fi
@@ -369,13 +393,14 @@ env GIT_AUTHOR_NAME='Sample Author' GIT_AUTHOR_EMAIL=author@example.invalid \
 # The roots and the mirror, as canary-reset.sh makes them again.
 cc_make_state "$ROOT" "$BIN"
 
-# The replay screens, as the worked example took them from the recorded set.
-SCREENS=$REPO/internal/inject/screen/testdata/claude-2.1.325
+# The replay screens, from the recorded set. Provisioning wants the folder in
+# both passes; only the stand-in of pass A draws them.
+SCREENS=$REPO/internal/inject/screen/testdata/claude-$REPLAY_VERSION
 mkdir -m 0700 -- "$ROOT/conf/replay-screens"
 for _x in json txt; do
-  [ -f "$SCREENS/idle-before-paste.$_x" ] || cc_die "the recorded screens are missing in the checkout: $SCREENS"
-  cp -- "$SCREENS/idle-before-paste.$_x" "$ROOT/conf/replay-screens/1.$_x"
-  cp -- "$SCREENS/collapsed-paste-footer-c.$_x" "$ROOT/conf/replay-screens/2.$_x"
+  [ -f "$SCREENS/offline-idle-empty.$_x" ] || cc_die "the recorded screens are missing in the checkout: $SCREENS"
+  cp -- "$SCREENS/offline-idle-empty.$_x" "$ROOT/conf/replay-screens/1.$_x"
+  cp -- "$SCREENS/offline-paste-collapsed.$_x" "$ROOT/conf/replay-screens/2.$_x"
 done
 printf '%s\n' 'state=idle:app=claude-code' >"$ROOT/conf/replay-screens/report.txt"
 chmod 0600 -- "$ROOT/conf/replay-screens/"*
@@ -450,16 +475,16 @@ write_config() {
   "runtime_root": "$ROOT/runtime",
   "holder": {
     "executable": "$BIN/ataniq-holder",
-    "cols": 120,
-    "rows": 40,
+    "cols": $COLS,
+    "rows": $ROWS,
     "sandbox_inputs": "$INPUTS",
     "profile_digest": "$1"
   },
   "agent": {
     "kind": "$AGENT_KIND",
     "runtime": "claude",
-    "runtime_version": "$RUNTIME_VERSION",
-    "footer_mode": "manual",
+    "runtime_version": "$AGENT_VERSION",
+    "footer_mode": "$FOOTER_MODE",
     "argv": $AGENT_ARGV,
     "env": $AGENT_ENV
   },
@@ -483,7 +508,7 @@ cat >"$INPUTS" <<EOF
 {
   "version": 1, "canary": true, "project": "$CC_PROJECT", "layout_role": "${CC_PROJECT}-lead",
   "state_root": "$ROOT/state", "runtime_root": "$ROOT/runtime",
-  "runtime": "claude", "runtime_version": "$RUNTIME_VERSION",
+  "runtime": "claude", "runtime_version": "$AGENT_VERSION",
   "executables": {"pasta": "$PASTA_USE", "bwrap": "$BWRAP", "probe": "$PROBE_USE"},
   "sources": {
     "agent_install": "$ROOT/agent-install",
@@ -543,17 +568,17 @@ chmod 0600 -- "$HINTFILE"
 
 # netcheck.sh, pass B only: the owner's hand-run check of the network and of
 # the executable in the shape of the sandbox. Prepare writes it and never runs
-# it. Its first lines carry the real values, single-quoted; the body is the
-# template netcheck.sh.in beside this file.
+# it. Embed the version check so the script needs no checkout.
 sq() { printf '%s' "$1" | sed "s/'/'\\\\''/g"; }
 NETCHECK=$ROOT/netcheck.sh
 if [ "$PASS" = B ]; then
   [ -f "$_d/netcheck.sh.in" ] || cc_die "the netcheck template is missing: $_d/netcheck.sh.in"
+  _netcheck_path=$(sq "$NETCHECK")
   {
     printf '%s\n' '#!/bin/sh' '# Written by canary-prepare.sh. Run it by hand, once, before pass B (README.md).' \
-      "SELF='$(sq "$NETCHECK")'" "PASTA='$(sq "$PASTA_USE")'" "BWRAP='$(sq "$BWRAP")'" \
+      "SELF='$_netcheck_path'" "PASTA='$(sq "$PASTA_USE")'" "BWRAP='$(sq "$BWRAP")'" \
       "INSTALL='$(sq "$ROOT/agent-install")'" "VERSION='$RUNTIME_VERSION'"
-    cat "$_d/netcheck.sh.in"
+    cat "$_d/canary-version.sh" "$_d/netcheck.sh.in"
   } >"$NETCHECK"
   chmod 0700 -- "$NETCHECK"
   sh -n "$NETCHECK" || cc_die "the netcheck script written does not parse: $NETCHECK"
@@ -585,7 +610,7 @@ sed \
   -e "s|@RESET@|$(sed_value "$_d/canary-reset.sh")|g" \
   -e "s|@NETCHECK@|$(sed_value "$NETCHECK")|g" \
   -e "s|@MODELNOTE@|$(sed_value "$MODELNOTE")|g" \
-  -e "s|@FOOTER@|manual|g" \
+  -e "s|@FOOTER@|$FOOTER_MODE|g" \
   "$_d/$CHECKLIST_TEMPLATE" >"$CHECKLIST"
 chmod 0600 -- "$CHECKLIST"
 if grep -q '@[A-Z_]*@' "$CHECKLIST"; then cc_die "the checklist template holds a placeholder that was not filled: $CHECKLIST"; fi

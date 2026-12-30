@@ -439,7 +439,7 @@ func TestRecoveryOnlyOpensStopBreakGlass(t *testing.T) {
 	if err := r.keys.RevokeKeys([]string{r.cred}, cgStart); err != nil {
 		t.Fatal(err)
 	}
-	if _, word := adOpen(t, s, conn, []string{"send"}, 5, "", "tools"); word != AdminOwnerRecovery {
+	if _, word := adOpen(t, s, conn, []string{"send"}, 5, "", "tools"); word != AdminStopOnly {
 		t.Fatalf("send: %s", word)
 	}
 	if _, word := adOpen(t, s, conn, []string{"stop"}, 5, "owner recovery", "tools"); word != "" {

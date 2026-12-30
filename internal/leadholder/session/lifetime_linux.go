@@ -4,6 +4,7 @@ package session
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -154,9 +155,9 @@ func (s *Session) streamFact() Tri {
 	return No
 }
 
-// Final returns the final record once the session is over. The error is
-// ErrNotOver before that, and otherwise the error that stopped the record from
-// being written to disk (the record is returned anyway).
+// Final returns ErrNotOver until Done closes. Then it returns the record and
+// any errors writing it or syncing the event log. A directory error after
+// rename leaves final.json visible but its durability uncertain.
 func (s *Session) Final() (FinalRecord, error) {
 	select {
 	case <-s.done:
@@ -260,12 +261,7 @@ func (s *Session) lifecycle() {
 		Started: s.started, Ended: end, Facts: facts,
 		Screen: screen, Counters: counters,
 	}
-	werr := writeFinal(s.cfg.StateDir, &rec)
-
-	s.fmu.Lock()
-	s.facts, s.concl = facts, true
-	s.final, s.finalErr = rec, werr
-	s.fmu.Unlock()
+	werr := writeFinal(s.cfg.StateDir, &rec, s.cfg.openFinalDir)
 
 	f := eventlog.Fields{Role: s.cfg.Role, Epoch: s.cfg.Epoch, Counters: counters}
 	if !adopted {
@@ -288,7 +284,16 @@ func (s *Session) lifecycle() {
 		f.Reason = "final-record-failed"
 	}
 	s.event(eventlog.EventExit, f)
-	_ = s.log.Sync()
+	if err := s.cfg.syncEvents(); err != nil {
+		// The record and exit event already have their counter snapshot.
+		s.cnt.logErrors.Add(1)
+		werr = errors.Join(werr, fmt.Errorf("session: sync the event log after exit: %w", err))
+	}
+
+	s.fmu.Lock()
+	s.facts, s.concl = facts, true
+	s.final, s.finalErr = rec, werr
+	s.fmu.Unlock()
 }
 
 func ptr[T any](v T) *T { return &v }
@@ -351,12 +356,19 @@ func (s *Session) finalScreen() FinalScreen {
 	return fs
 }
 
+type syncCloser interface {
+	Sync() error
+	Close() error
+}
+
+func openFinalDir(dir string) (syncCloser, error) { return os.Open(dir) }
+
 // writeFinal writes the record to dir/final.json (mode 0600) through a
 // temporary file, syncs it and renames it into place, then syncs the folder.
 // The temporary file is created exclusively, under a random name
 // (os.CreateTemp), so that a name the lead planted in the folder is never
-// written through; it is removed when anything fails.
-func writeFinal(dir string, rec *FinalRecord) error {
+// written through. Only failures before rename remove the temporary file.
+func writeFinal(dir string, rec *FinalRecord, openDir func(string) (syncCloser, error)) error {
 	data, err := json.MarshalIndent(rec, "", "  ")
 	if err != nil {
 		return fmt.Errorf("session: encode the final record: %w", err)
@@ -384,9 +396,18 @@ func writeFinal(dir string, rec *FinalRecord) error {
 		_ = os.Remove(tmp)
 		return fmt.Errorf("session: write the final record: %w", werr)
 	}
-	if d, err := os.Open(dir); err == nil {
-		_ = d.Sync()
-		d.Close()
+	d, err := openDir(dir)
+	if err != nil {
+		return finalDirError("open", err)
 	}
-	return nil
+	syncErr := d.Sync()
+	closeErr := d.Close()
+	return errors.Join(finalDirError("sync", syncErr), finalDirError("close", closeErr))
+}
+
+func finalDirError(op string, err error) error {
+	if err == nil {
+		return nil
+	}
+	return fmt.Errorf("session: %s renamed, durability uncertain: %s directory: %w", FinalName, op, err)
 }

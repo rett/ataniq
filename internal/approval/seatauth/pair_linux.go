@@ -280,8 +280,10 @@ const FirstCredentialRecovery = ownerwire.FirstCredentialRecovery
 // and [ErrPairingExpired] when its ten minutes are over. A list that cannot be
 // used, or that is full, is found before the pairing is touched, so the
 // credential stays pending; a list that fails while the credential is put on it
-// ends the pairing, and the operator is told (NoticeAbout, with the principal
-// the credential was presented for). The caller has checked who may confirm.
+// ends the pairing, and the operator is told: through NoticeAbout, with the
+// principal the credential was presented for, or, when the caller set none,
+// through Notice, without the principal. The caller has checked who may
+// confirm.
 func (a *Auth) PairConfirm(pendingID string) (seatkeys.StoredKey, error) {
 	a.pmu.Lock()
 	defer a.pmu.Unlock()

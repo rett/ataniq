@@ -27,15 +27,18 @@ import (
 const fixtureRoot = "../../internal/inject/screen/testdata"
 
 // The recorded screens the replay uses: the idle screen before a paste, and
-// the screen after a collapsed paste. Of the three recordings of a collapsed
-// paste the third is the one: the first two carry a window title that the
-// capture damaged (the injection library's own tests say so, and give them a
-// repaired title in their replay), and that title reads as a busy agent, so the
-// fence answers "not submitted, state working" on them. The third has its real
-// title. A fixture is never edited to make it pass.
+// the screen after a collapsed paste. The fence presses Enter only when the
+// composer was empty before its paste and then holds the message, or one marker
+// for pasted text, and nothing else. A recorded screen cannot hold the message
+// of a later run, so the second screen must show a marker that stands alone.
+// This pair is the one that does: an empty composer, then one marker, both
+// recorded with the cursor visible, in one mode and at one size. The recordings
+// of a collapsed paste of the older version all have text or a second marker
+// beside the marker, and the fence refuses them rightly. A fixture is never
+// edited to make it pass.
 const (
-	idleScreenName   = "idle-before-paste"
-	pastedScreenName = "collapsed-paste-footer-c"
+	idleScreenName   = "offline-idle-empty"
+	pastedScreenName = "offline-paste-collapsed"
 )
 
 // testedPair is a runtime and version of the injection library's tested table
@@ -110,13 +113,22 @@ func (p testedPair) copyScreens(t testing.TB, replayDir string) {
 	}
 }
 
-// pastedText returns the text of the screen after the paste, for a test that
-// looks at what the holder's pane shows at the end.
-func (p testedPair) pastedText(t testing.TB) string {
+// lastLines returns the last line of the recorded idle screen and of the
+// recorded screen after the paste, for a test that looks at what the holder's
+// pane shows. They are the footers, and they differ.
+func (p testedPair) lastLines(t testing.TB) (idle, pasted string) {
 	t.Helper()
-	b, err := os.ReadFile(filepath.Join(p.dir, pastedScreenName+".txt"))
-	if err != nil {
-		t.Fatal(err)
+	last := func(name string) string {
+		b, err := os.ReadFile(filepath.Join(p.dir, name+".txt"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		text := strings.TrimRight(string(b), " \n")
+		return strings.TrimSpace(text[strings.LastIndex(text, "\n")+1:])
 	}
-	return strings.TrimRight(string(b), "\n")
+	idle, pasted = last(idleScreenName), last(pastedScreenName)
+	if idle == "" || pasted == "" || idle == pasted {
+		t.Fatalf("the last lines do not tell the recorded screens apart: %q and %q", idle, pasted)
+	}
+	return idle, pasted
 }

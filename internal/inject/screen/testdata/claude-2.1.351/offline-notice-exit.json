@@ -1,0 +1,17 @@
+{
+ "source": "offline/notice-ctrl-c",
+ "description": "empty composer while a notice to press the exit key again replaces the footer; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 2,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [],
+ "want": {
+  "notes": [
+   "footer is not one of the recorded footers"
+  ]
+ }
+}

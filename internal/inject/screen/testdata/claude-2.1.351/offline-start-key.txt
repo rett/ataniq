@@ -1,0 +1,24 @@
+
+────────────────────────────────────────────────────────────────────────────────
+  Detected a custom API key in your environment
+
+  ANTHROPIC_API_KEY: sk-ant-...is-is-not-a-real-key
+
+  Do you want to use this API key?
+
+    Yes
+  ❯ No (recommended)
+
+  enter to confirm · esc to cancel
+
+
+
+
+
+
+
+
+
+
+
+

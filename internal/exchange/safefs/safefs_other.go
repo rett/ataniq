@@ -31,3 +31,8 @@ func (r *Root) Lstat(rel string) (fs.FileInfo, error) {
 func (r *Root) TreeSize(rel string, lim SizeLimits) (Size, error) {
 	return Size{}, pathError("treesize", rel, ErrUnsupported)
 }
+
+// PlainTreeSize returns [ErrUnsupported] on this system.
+func (r *Root) PlainTreeSize(rel string, lim SizeLimits) (Size, error) {
+	return Size{}, pathError("treesize", rel, ErrUnsupported)
+}

@@ -41,7 +41,8 @@ type navView struct {
 	Leads    bool
 	// Control says the "Desk" link is shown: the gate offers the desk's
 	// control cards. Banner is the banner of an open control window, which
-	// every page behind a session shows under the navigation, or nil.
+	// every page behind a session but a problem page shows under the
+	// navigation, or nil.
 	Control bool
 	Banner  *controlBanner
 }
@@ -83,7 +84,7 @@ var pageTitles = map[string]string{
 	"leads": "Leads", "conversation": "Lead conversation",
 	"pair":    "Pair this phone",
 	"login":   "Log in",
-	"cards":   "Cards",
+	"cards":   "Now",
 	"card":    "Card",
 	"control": "Desk control", "controlcard": "Control card",
 	"paths": "Changed paths",
@@ -193,6 +194,7 @@ var funcs = template.FuncMap{
 	"span":        span,
 	"hhmm":        hhmm,
 	"opsLine":     opsLine,
+	"codeParts":   codeParts,
 	// The project pages' own addresses and the names and ids of a
 	// question's controls, made of the app's own words and of ids the app
 	// checked.

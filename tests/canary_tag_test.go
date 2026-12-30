@@ -9,6 +9,7 @@ package tests
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"go/ast"
@@ -55,13 +56,19 @@ var canaryAllowedPaths = []string{
 	"internal/hostlayout/devlaunch_conflict.go",
 }
 
-// Task 44 exercises the tagged renderer against the registered packs. Retire
-// this exact test-file entry when the renderer no longer needs the tag.
-var canaryAllowedTestFiles = []string{"packs/all/hookrender_test.go"}
+var canaryAllowedTestFiles = []string{
+	// Task 44 exercises the tagged renderer against the registered packs.
+	// Retire this entry when the renderer no longer needs the tag.
+	"packs/all/hookrender_test.go",
+	// The Linux policy delivery test uses canary provisioning to compare
+	// the previewed policy with the proposed sandbox bind. Retire this
+	// entry when the test no longer needs canary-only code.
+	"packs/all/policy_delivery_linux_test.go",
+}
 
 // canaryWholePaths hold packages that have no file outside the tag: an untagged
 // build cannot import them, and every Go file in them, tests included, carries
-// the tag.
+// the tag (or, in canarySharedPaths, the constraint shared with the dev build).
 var canaryWholePaths = []string{
 	"internal/leadcanary/",
 	"internal/leadholder/injectbridge/",
@@ -71,6 +78,14 @@ var canaryWholePaths = []string{
 	"internal/leadchat/",
 	"cmd/ataniq-canary/",
 	"cmd/ataniq-canary-standin/",
+}
+
+// canarySharedPaths are the packages of canaryWholePaths that the dev launch
+// build may hold too. Every Go file in them has exactly the constraint
+// devLaunchSharedExpr, so no build without either tag holds them.
+var canarySharedPaths = []string{
+	"internal/leadholder/injectbridge/",
+	"internal/leadholder/screenrec/",
 }
 
 // canaryRequiredFiles are single files outside the wholly tagged packages that
@@ -218,9 +233,13 @@ func exprNamesTag(e constraint.Expr) bool {
 
 // buildsWithoutTag reports whether the file would be built with every other
 // tag set and the canary tag not.
-func buildsWithoutTag(exprs []constraint.Expr) bool {
+func buildsWithoutTag(exprs []constraint.Expr) bool { return buildsWithout(exprs, canaryTag) }
+
+// buildsWithout reports whether the file would be built with every other tag
+// set and none of tags.
+func buildsWithout(exprs []constraint.Expr, tags ...string) bool {
 	for _, e := range exprs {
-		if !e.Eval(func(tag string) bool { return tag != canaryTag }) {
+		if !e.Eval(func(tag string) bool { return !slices.Contains(tags, tag) }) {
 			return false
 		}
 	}
@@ -269,7 +288,8 @@ func inGoSkippedDir(p string) bool {
 // Go file of a wholly tagged package, and each file of canaryRequiredFiles
 // that is in the tree, carries a go:build line that needs the tag, that is, is
 // not built without it. A plus build line alone does not satisfy the second
-// rule.
+// rule. A file of canarySharedPaths has the constraint shared with the dev
+// launch build, to the letter.
 func checkCanaryPlacement(fsys fs.FS) []string {
 	var problems []string
 	err := fs.WalkDir(fsys, ".", func(p string, d fs.DirEntry, err error) error {
@@ -307,6 +327,10 @@ func checkCanaryPlacement(fsys fs.FS) []string {
 			problems = append(problems, fmt.Sprintf("%s: the build constraint names %s outside the allowed paths", p, canaryTag))
 		case named && !(hasGoBuild && slices.ContainsFunc(applied, exprNamesTag)):
 			problems = append(problems, fmt.Sprintf("%s: %s is named, but not in a go:build line that the go command applies", p, canaryTag))
+		case underAnyPath(p, canarySharedPaths):
+			if rule := devLaunchExactRule(applied, hasGoBuild, devLaunchSharedExpr); rule != "" {
+				problems = append(problems, fmt.Sprintf("%s: a file of a package shared with the dev launch build %s", p, rule))
+			}
 		case underAnyPath(p, canaryWholePaths) && (!hasGoBuild || !named || buildsWithoutTag(applied)):
 			problems = append(problems, fmt.Sprintf("%s: a file of a wholly tagged package does not require %s", p, canaryTag))
 		case slices.Contains(canaryRequiredFiles, p) && (!hasGoBuild || !named || buildsWithoutTag(applied)):
@@ -478,6 +502,9 @@ var makePhony = regexp.MustCompile(`^\.PHONY\s*:`)
 // managed-build, continuations included, that names a build tag in any form is
 // a problem of its own, whichever tag it names. The limit of a text check is
 // a name that is assembled at run time or by make's own expansion.
+// A script that a recipe runs is not read here either: scripts/suite.sh, the
+// runner of make suite, runs test-canary and test-ownerchannel by name, as
+// CI's jobs do, and checkNoCanaryTagUnder keeps the tag out of it.
 func checkMakefileTag(text string) []string {
 	var problems []string
 	var targets []string
@@ -657,12 +684,35 @@ func canaryLibraryOnly() []string {
 // namesCanaryOnly reports whether the import path is, or is below, one of the
 // packages of canaryLibraryOnly.
 func namesCanaryOnly(module, importPath string) bool {
-	for _, p := range canaryLibraryOnly() {
-		if pathIsOrUnder(importPath, module+"/"+p) {
-			return true
-		}
+	return namesPackageOf(module, importPath, canaryLibraryOnly())
+}
+
+// namesPackageOf reports whether the import path is, or is below, one of pkgs,
+// which are paths below the module.
+func namesPackageOf(module, importPath string, pkgs []string) bool {
+	return slices.ContainsFunc(pkgs, func(p string) bool { return pathIsOrUnder(importPath, module+"/"+p) })
+}
+
+// canarySharedImporters are the folders, besides those of canarySharedPaths,
+// whose files may import the packages of canarySharedPaths when they need the
+// canary or the dev launch tag: the holder's own. Each is exact: a subfolder is
+// another package and is not allowed.
+var canarySharedImporters = []string{"cmd/ataniq-holder"}
+
+// canaryRefusedImports returns the packages of canaryLibraryOnly that the file
+// at path p with these constraints may not import: all of them, but the ones of
+// canarySharedPaths when the file needs the canary or the dev launch tag, as
+// those packages do, and lies in a folder of canarySharedImporters or of
+// canarySharedPaths. A dev file of the daemon, the launcher or any other
+// command or library is refused the bridge and the recorder.
+func canaryRefusedImports(p string, applied []constraint.Expr) []string {
+	refused := canaryLibraryOnly()
+	dir := path.Dir(p)
+	if buildsWithout(applied, canaryTag, devLaunchTag) ||
+		!slices.Contains(canarySharedImporters, dir) && !slices.Contains(canarySharedPaths, dir+"/") {
+		return refused
 	}
-	return false
+	return slices.DeleteFunc(refused, func(p string) bool { return slices.Contains(canarySharedPaths, p+"/") })
 }
 
 // canaryWaiverIdents are the names that carry the canary slice's waiver of
@@ -688,7 +738,10 @@ const canaryWaiverText = "assertion 10 waived"
 // set, as buildsWithoutTag reads them, so a file that needs only the owner
 // channel's tag is read too) in every folder ./... reaches, and refuses:
 //
-//   - an import of a package of canaryLibraryOnly, in any file, tests included.
+//   - an import of a package of canaryLibraryOnly, in any file, tests included
+//     (a file of the holder or of the shared packages that needs the dev
+//     launch tag may import the packages that build shares:
+//     canaryRefusedImports).
 //     Check (3) reads the dependencies of the commands, and a library that no
 //     command reaches would pass it; this reads every file.
 //   - a go:linkname line that names such a package: the symbol is reached with
@@ -723,10 +776,11 @@ func checkCanaryUntaggedSource(fsys fs.FS, module string) []string {
 		if err != nil {
 			return err
 		}
-		if _, applied, _, _ := headerConstraintsGo(string(data)); !buildsWithoutTag(applied) {
+		_, applied, _, _ := headerConstraintsGo(string(data))
+		if !buildsWithoutTag(applied) {
 			return nil
 		}
-		problems = append(problems, canaryUntaggedFileProblems(p, data, module)...)
+		problems = append(problems, canaryUntaggedFileProblems(p, data, module, canaryRefusedImports(p, applied))...)
 		return nil
 	})
 	if err != nil {
@@ -736,8 +790,8 @@ func checkCanaryUntaggedSource(fsys fs.FS, module string) []string {
 }
 
 // canaryUntaggedFileProblems reads one file that a build without the tag
-// compiles, for checkCanaryUntaggedSource.
-func canaryUntaggedFileProblems(p string, data []byte, module string) []string {
+// compiles, for checkCanaryUntaggedSource. The file may not reach refused.
+func canaryUntaggedFileProblems(p string, data []byte, module string, refused []string) []string {
 	file, err := parser.ParseFile(token.NewFileSet(), p, data, parser.ParseComments|parser.SkipObjectResolution)
 	if err != nil {
 		return []string{fmt.Sprintf("%s: not read, so not checked: %v", p, err)}
@@ -745,13 +799,13 @@ func canaryUntaggedFileProblems(p string, data []byte, module string) []string {
 	var problems []string
 	for _, imp := range file.Imports {
 		ip, err := strconv.Unquote(imp.Path.Value)
-		if err == nil && namesCanaryOnly(module, ip) {
+		if err == nil && namesPackageOf(module, ip, refused) {
 			problems = append(problems, fmt.Sprintf("%s: imports %s, which needs %s, in a build without it", p, ip, canaryTag))
 		}
 	}
 	for _, group := range file.Comments {
 		for _, c := range group.List {
-			if strings.HasPrefix(c.Text, "//go:linkname ") && slices.ContainsFunc(canaryLibraryOnly(), func(only string) bool {
+			if strings.HasPrefix(c.Text, "//go:linkname ") && slices.ContainsFunc(refused, func(only string) bool {
 				return strings.Contains(c.Text, module+"/"+only)
 			}) {
 				problems = append(problems, fmt.Sprintf("%s: a go:linkname reaches a package that needs %s: %s", p, canaryTag, c.Text))
@@ -863,6 +917,57 @@ func checkCanaryImportGraph(module, listing string) []string {
 			}
 			problems = append(problems, fmt.Sprintf("%s imports %s, which needs %s (%s): %s", pkg, imp, canaryTag, where, strings.Join(chain, " -> ")))
 		}
+	}
+	return problems
+}
+
+// canaryClosureFormat is the listing of check (9): an import path, "|", and the
+// Go files the build selects, space separated.
+const canaryClosureFormat = `{{.ImportPath}}|{{join .GoFiles " "}}`
+
+// The files of the control server's inject handler: the one of the canary and
+// the dev launch build, and the one of every other build, which has no
+// deliverer.
+const (
+	injectOnFile  = "inject_canary_linux.go"
+	injectOffFile = "inject_off_linux.go"
+)
+
+// injectFiles returns the names of a list of Go files that start with inject_.
+func injectFiles(goFiles string) []string {
+	return slices.DeleteFunc(strings.Fields(goFiles), func(name string) bool { return !strings.HasPrefix(name, "inject_") })
+}
+
+// checkCanaryHolderRelease is check (9): the release holder holds none of the
+// injection code. Its listing (go list -deps of cmd/ataniq-holder with no tag,
+// canaryClosureFormat) names no package of canaryLibraryOnly and none of the
+// injection library, and the control server is built with injectOffFile as its
+// one inject file. Check (3) reads the packages of every command; this reads
+// the files too, as the handler shares its package with release code.
+func checkCanaryHolderRelease(module, listing string) []string {
+	var problems []string
+	served := false
+	for _, line := range strings.Split(listing, "\n") {
+		if strings.TrimSpace(line) == "" {
+			continue
+		}
+		pkg, files, ok := strings.Cut(line, "|")
+		if !ok {
+			problems = append(problems, fmt.Sprintf("unreadable listing line %q", line))
+			continue
+		}
+		if namesCanaryOnly(module, pkg) || pathIsOrUnder(pkg, module+"/internal/inject") {
+			problems = append(problems, fmt.Sprintf("the release holder holds %s", pkg))
+		}
+		if pkg == module+"/internal/leadholder/serve" {
+			served = true
+			if got := injectFiles(files); !slices.Equal(got, []string{injectOffFile}) {
+				problems = append(problems, fmt.Sprintf("the release holder's control server is built with the inject files %q, want only %s", got, injectOffFile))
+			}
+		}
+	}
+	if !served {
+		problems = append(problems, "the release holder's listing does not name the control server")
 	}
 	return problems
 }
@@ -1113,7 +1218,9 @@ func workflowLines(lines []string) []workflowLine {
 // canaryJobKeys are the only keys the test-canary job, its steps and their
 // with blocks may hold, and canaryWorkflowKeys the only top-level keys of
 // test.yml, which apply to that job too. Only the workflow may set env, and
-// only for the test timeout. Any other key (defaults, shell,
+// only for the test timeout, and it may set run-name, once and only to
+// releaseRunNameLine, the name the release tool reads from the run of a release
+// pull request (a sample workflow may omit it). Any other key (defaults, shell,
 // working-directory, container, services, strategy and the like) could change
 // what make test-canary does or whether it runs: make reads MAKEFLAGS from the
 // environment, a custom shell need not run the script, and another working
@@ -1122,18 +1229,30 @@ func workflowLines(lines []string) []workflowLine {
 var (
 	canaryJobKeys = []string{"test-canary", "runs-on", "timeout-minutes", "permissions", "contents", "steps", "name",
 		"uses", "with", "run", "persist-credentials", "fetch-depth", "fetch-tags", "go-version-file"}
-	canaryWorkflowKeys = []string{"name", "on", "permissions", "concurrency", "env", "jobs"}
+	canaryWorkflowKeys = []string{"name", "run-name", "on", "permissions", "concurrency", "env", "jobs"}
 )
 
+// releaseRunNameLine is the one top-level run-name line of test.yml. It records
+// the event, the pull request's base branch and its head commit in the name of
+// a run that a pull request starts, and the branch name for any other event.
+const releaseRunNameLine = `run-name: ${{ github.event_name == 'pull_request' && format('qargi release PR {0} into {1} at {2}', github.event.number, github.base_ref, github.event.pull_request.head.sha) || github.ref_name }}`
+
 // checkWorkflowKeys checks the top-level keys shared by all jobs. A sample
-// workflow may omit env. TestWorkflowTestTimeout requires it in test.yml.
+// workflow may omit env and run-name. TestWorkflowTestTimeout requires env in
+// test.yml and TestWorkflowDeclaresReleaseChecks requires run-name.
 func checkWorkflowKeys(text string) (timeout string, problems []string) {
 	lines := workflowLines(strings.Split(text, "\n"))
+	runNames := 0
 	for i, line := range lines {
 		switch {
 		case line.indent != 0:
 		case line.key == "":
 			problems = append(problems, fmt.Sprintf("test.yml: the workflow has the top-level line %q, which does not start with a key this check reads", line.text))
+		case line.key == "run-name":
+			runNames++
+			if runNames > 1 || line.text != releaseRunNameLine {
+				problems = append(problems, "test.yml: the top-level key run-name may only be the one line "+releaseRunNameLine+" once")
+			}
 		case line.key == "env":
 			if timeout != "" || line.text != "env:" || i+1 == len(lines) ||
 				lines[i+1].indent != 2 || lines[i+1].text != "TEST_TIMEOUT: 25m" ||
@@ -1183,8 +1302,215 @@ func TestWorkflowTestTimeout(t *testing.T) {
 	}
 }
 
+// releaseChecksPrefix starts the one comment line of test.yml that lists the
+// jobs a release pull request needs, as a JSON list of strings in the order of
+// the jobs. releaseTypesLine is what the pull_request trigger sets: the three
+// types a bare pull_request means, and edited, so that a change of the base
+// branch gives a new run with the new name.
+const (
+	releaseChecksPrefix = "# qargi-release-checks:"
+	releaseTypesLine    = "types: [opened, synchronize, reopened, edited]"
+)
+
+// releaseCheckProblems reads a workflow the way the release tool does: the raw
+// lines, so that a quoted key, a comment after a value and white space before
+// a colon (which stripYAMLComment writes plain) are seen. It reports what keeps
+// the checks of a release pull request from being accepted: the run name, the
+// declaration of the required jobs and their keys, which are the names of their
+// checks, and the types of the pull_request trigger.
+func releaseCheckProblems(text string) []string {
+	var problems []string
+	raw := strings.Split(text, "\n")
+	runNames := 0
+	var decls []string
+	for _, line := range raw {
+		if m := yamlKey.FindStringSubmatch(line); m != nil && m[2] == "run-name" {
+			runNames++
+			if line != releaseRunNameLine {
+				problems = append(problems, fmt.Sprintf("the run-name line %q is not exactly %q", line, releaseRunNameLine))
+			}
+		}
+		if strings.HasPrefix(line, releaseChecksPrefix) {
+			decls = append(decls, strings.TrimPrefix(line, releaseChecksPrefix))
+		}
+	}
+	if runNames != 1 {
+		problems = append(problems, fmt.Sprintf("the workflow has %d run-name lines, and exactly one is required", runNames))
+	}
+
+	var listed []string
+	listOK := false
+	if len(decls) != 1 {
+		problems = append(problems, fmt.Sprintf("the workflow has %d lines that start with %q, and exactly one is required", len(decls), releaseChecksPrefix))
+	} else {
+		var items []any
+		err := json.Unmarshal([]byte(decls[0]), &items)
+		listOK = err == nil && items != nil
+		for _, item := range items {
+			s, ok := item.(string)
+			listOK = listOK && ok
+			listed = append(listed, s)
+		}
+		if !listOK {
+			problems = append(problems, fmt.Sprintf("what follows %q is no JSON list of strings: %q", releaseChecksPrefix, decls[0]))
+		}
+	}
+
+	var jobs []string
+	inJobs, inOn, inPullRequest, hasPullRequest := false, false, false, false
+	var types []string
+	for _, line := range workflowLines(raw) {
+		switch {
+		case line.indent == 0:
+			inJobs, inOn, inPullRequest = line.key == "jobs", line.key == "on", false
+		case inJobs && line.indent == 2 && line.key != "":
+			jobs = append(jobs, line.key)
+		case inJobs && line.indent == 4 && (line.key == "name" || line.key == "strategy") && len(jobs) > 0:
+			problems = append(problems, fmt.Sprintf("the job %s has the key %s, which would give its check another name than its key", jobs[len(jobs)-1], line.key))
+		case inOn && line.indent == 2:
+			inPullRequest = line.key == "pull_request"
+			hasPullRequest = hasPullRequest || inPullRequest
+		case inOn && inPullRequest && line.indent == 4 && line.key == "types":
+			types = append(types, line.text)
+		}
+	}
+	if listOK && !slices.Equal(listed, jobs) {
+		problems = append(problems, fmt.Sprintf("the declared checks %q are not the job keys %q, in order", listed, jobs))
+	}
+	switch {
+	case !hasPullRequest:
+		problems = append(problems, "the workflow has no pull_request trigger written as a mapping")
+	case len(types) != 1 || types[0] != releaseTypesLine:
+		problems = append(problems, fmt.Sprintf("the pull_request trigger must have exactly one line %q, and has %q", releaseTypesLine, types))
+	}
+	return problems
+}
+
+// TestWorkflowDeclaresReleaseChecks holds the two lines the release tool needs
+// from test.yml (the run name and the declaration of the jobs), the job keys
+// that give the check names, and the types of the pull_request trigger.
+func TestWorkflowDeclaresReleaseChecks(t *testing.T) {
+	data, err := os.ReadFile(filepath.Join(root(t), ".github/workflows/test.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	reportCanaryProblems(t, releaseCheckProblems(text))
+
+	const decl = `# qargi-release-checks: ["test", "test-canary", "test-ownerchannel", "test-devlaunch"]`
+	const types = "    types: [opened, synchronize, reopened, edited]"
+	for _, line := range []string{decl, releaseRunNameLine, types} {
+		if strings.Count("\n"+text, "\n"+line+"\n") != 1 {
+			t.Errorf("test.yml does not hold the line %q exactly once", line)
+		}
+	}
+	for _, tc := range []struct{ name, old, new string }{
+		{"no run-name", releaseRunNameLine + "\n", ""},
+		{"another run-name", "qargi release PR", "release PR"},
+		{"another run-name by its event", "github.event_name == 'pull_request'", "github.event_name == 'push'"},
+		{"a second run-name", releaseRunNameLine + "\n", releaseRunNameLine + "\n" + releaseRunNameLine + "\n"},
+		{"a quoted run-name key", "\nrun-name:", "\n\"run-name\":"},
+		{"a single quoted run-name key", "\nrun-name:", "\n'run-name':"},
+		{"white space before the colon of run-name", "\nrun-name:", "\nrun-name :"},
+		{"a trailing comment after the run-name", releaseRunNameLine + "\n", releaseRunNameLine + " # x\n"},
+		{"no declaration", decl + "\n", ""},
+		{"two declarations", decl + "\n", decl + "\n" + decl + "\n"},
+		{"a declaration that is no JSON list", `["test", "test-canary", "test-ownerchannel", "test-devlaunch"]`, "test, test-canary, test-ownerchannel, test-devlaunch"},
+		{"a declaration with single quotes", `["test", "test-canary", "test-ownerchannel", "test-devlaunch"]`, `['test', 'test-canary', 'test-ownerchannel', 'test-devlaunch']`},
+		{"a declaration with text after the list", `"test-devlaunch"]`, `"test-devlaunch"] more`},
+		{"a declaration whose item is no string", `"test-devlaunch"]`, `7]`},
+		{"a job missing from the list", `, "test-devlaunch"]`, "]"},
+		{"a job in the list that the workflow lacks", `"test-devlaunch"]`, `"test-devlaunch", "test-other"]`},
+		{"the right names in another order", `["test", "test-canary", "test-ownerchannel", "test-devlaunch"]`, `["test-canary", "test", "test-ownerchannel", "test-devlaunch"]`},
+		{"a job with a name", "  test-canary:\n    runs-on", "  test-canary:\n    name: other\n    runs-on"},
+		{"a job with a strategy", "  test-devlaunch:\n    runs-on", "  test-devlaunch:\n    strategy:\n      matrix:\n        x: [1]\n    runs-on"},
+		{"pull_request with no types", "\n" + types, ""},
+		{"pull_request with a type missing", ", edited]", "]"},
+		{"pull_request with a type added", ", edited]", ", edited, labeled]"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if !strings.Contains(text, tc.old) {
+				t.Fatalf("test.yml lacks %q", tc.old)
+			}
+			got := releaseCheckProblems(strings.Replace(text, tc.old, tc.new, 1))
+			if len(got) != 1 {
+				t.Fatalf("problems %q, want exactly one", got)
+			}
+		})
+	}
+}
+
+// CI relies on each test target to run doctor exactly once. A file named
+// doctor must not suppress the check, and a failed check must stop all tests.
+func TestCanaryTagMakeTargetWorkflowDoctor(t *testing.T) {
+	makefile, err := os.ReadFile(filepath.Join(root(t), "Makefile"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	mk := string(makefile)
+	if !managedBuildPhonyHas(mk, "doctor") {
+		t.Fatal("doctor must be phony")
+	}
+	data, err := os.ReadFile(filepath.Join(root(t), ".github/workflows/test.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		target string
+		runs   []string
+		tests  int
+	}{
+		{"test", []string{"make -n bootstrap", "make bootstrap", "make test", "make changelog-check"}, 2},
+		{"test-canary", canaryJobRuns, 1},
+		{ownerMakeTarget, ownerJobRuns, 2},
+		{devLaunchTestTarget, devLaunchJobRuns, 1},
+	} {
+		t.Run(tc.target, func(t *testing.T) {
+			if rules := managedBuildRuleLines(mk, tc.target); !slices.Equal(rules, []string{tc.target + ": doctor"}) {
+				t.Errorf("want doctor as sole prerequisite, got %q", rules)
+			}
+			job, ok := workflowJobLines(string(data), tc.target)
+			if runs := workflowRunCommands(job); !ok || !slices.Equal(runs, tc.runs) {
+				t.Errorf("test.yml: got %q, want %q in order", runs, tc.runs)
+			}
+			dir, _ := devLaunchMakeFixture(t)
+			if err := os.WriteFile(filepath.Join(dir, "doctor"), nil, 0644); err != nil {
+				t.Fatal(err)
+			}
+			stub := testShebang + `echo "$1" >> calls
+if [ "$1" = doctor ]; then exit "$DOCTOR_STATUS"; fi
+`
+			if err := os.WriteFile(filepath.Join(dir, "scripts/go-tool.sh"), []byte(stub), 0644); err != nil {
+				t.Fatal(err)
+			}
+			bin := fakePath(t, "exit 10\n")
+			devLaunchLinkTool(t, bin, "sort")
+			for _, status := range []int{1, 0} {
+				cmd := exec.Command(filepath.Join(bin, "make"), "SHELL="+testShPath, tc.target)
+				cmd.Dir = dir
+				cmd.Env = []string{"PATH=" + bin, "DOCTOR_STATUS=" + strconv.Itoa(status)}
+				out, err := cmd.CombinedOutput()
+				if (err == nil) != (status == 0) {
+					t.Fatalf("doctor status %d, make returned %v\n%s", status, err, out)
+				}
+				calls := filepath.Join(dir, "calls")
+				want := "doctor\n"
+				if status == 0 {
+					want += strings.Repeat("test\n", tc.tests)
+				}
+				if got, err := os.ReadFile(calls); err != nil || string(got) != want {
+					t.Fatalf("doctor status %d, wrapper calls %q (%v), want %q", status, got, err, want)
+				}
+				if err := os.Remove(calls); err != nil {
+					t.Fatal(err)
+				}
+			}
+		})
+	}
+}
+
 // canaryJobRuns are the only commands the test-canary job runs.
-var canaryJobRuns = []string{"make -n bootstrap", "make bootstrap", "make doctor", "make test-canary"}
+var canaryJobRuns = []string{"make -n bootstrap", "make bootstrap", "make test-canary"}
 
 // canaryJobUses are the only actions the test-canary job uses. Anything else,
 // a composite action of the repository included, could keep build output or
@@ -1237,8 +1563,10 @@ var canaryJobGuardKey = regexp.MustCompile(`^["']?(if|continue-on-error)["']?\s*
 // where a check above names it (runs-on, timeout-minutes, name and the values
 // under with are not read, and neither is the version of a listed action nor
 // what that action does); the values of the top-level keys of test.yml other
-// than permissions and env are not read (on and concurrency decide when the job
-// starts and whether a newer run cancels it); a permissions value written as
+// than permissions, env and run-name are not read (on and concurrency decide
+// when the job starts and whether a newer run cancels it; only the types of the
+// pull_request trigger of on are read, by TestWorkflowDeclaresReleaseChecks);
+// a permissions value written as
 // a flow mapping over several lines; and whatever acts on the job from
 // outside test.yml, such as settings of the repository or the organisation,
 // the runner's image and environment, and the Makefile, which check (2) reads
@@ -1472,7 +1800,7 @@ func reportCanaryProblems(t *testing.T, problems []string) {
 	}
 }
 
-// TestCanaryTag holds the eight checks of the build tag on the repository.
+// TestCanaryTag holds the nine checks of the build tag on the repository.
 func TestCanaryTag(t *testing.T) {
 	dir := root(t)
 	repo := os.DirFS(dir)
@@ -1536,6 +1864,20 @@ func TestCanaryTag(t *testing.T) {
 	t.Run("8_managed_files", func(t *testing.T) {
 		reportCanaryProblems(t, checkCanaryManagedFiles(repo))
 	})
+
+	t.Run("9_holder_release_closure", func(t *testing.T) {
+		module := strings.TrimSpace(canaryGoList(t, false, nil, "-m"))
+		listing := canaryGoList(t, false, []string{"-deps", "-f", canaryClosureFormat}, "./cmd/ataniq-holder")
+		reportCanaryProblems(t, checkCanaryHolderRelease(module, listing))
+		// Each of the two tags swaps the handler, so the check above looks for
+		// the file that holds it.
+		for _, tag := range []string{canaryTag, devLaunchTag} {
+			files := goListOnce(t, []string{"list", "-tags", tag, "-f", `{{join .GoFiles " "}}`, "./internal/leadholder/serve/"})
+			if got := injectFiles(files); !slices.Equal(got, []string{injectOnFile}) {
+				t.Errorf("with %s the control server is built with the inject files %q, want only %s", tag, got, injectOnFile)
+			}
+		}
+	})
 }
 
 func goSource(header string) *fstest.MapFile {
@@ -1548,6 +1890,7 @@ const (
 	hdrTagged  = "//go:build linux && ataniq_canary"
 	hdrNegated = "//go:build linux && !ataniq_canary"
 	hdrPlain   = "//go:build linux"
+	hdrShared  = "//go:build " + devLaunchSharedExpr
 	// The old style lines, alone or after a go:build line.
 	hdrPlusTagged = "// +build linux,ataniq_canary"
 	hdrPlusPlain  = "// +build linux"
@@ -1571,7 +1914,8 @@ func TestCanaryTagPlacementCheck(t *testing.T) {
 			"internal/leadcanary/a.go":                  goSource(hdrTagged),
 			"internal/leadcanary/sub/a_test.go":         goSource(hdrTagged),
 			"internal/leadholder/sandboxstart/a.go":     goSource(hdrTagged),
-			"internal/leadholder/injectbridge/a.go":     goSource(hdrTagged),
+			"internal/leadholder/injectbridge/a.go":     goSource(hdrShared),
+			"internal/leadholder/screenrec/a_test.go":   goSource(hdrShared),
 			"internal/leadholder/canaryroot/a.go":       goSource(hdrTagged),
 			"cmd/ataniq-canary/main.go":                 goSource(hdrTagged),
 			"cmd/ataniq-canary-standin/main.go":         goSource(hdrTagged),
@@ -1585,6 +1929,12 @@ func TestCanaryTagPlacementCheck(t *testing.T) {
 			"internal/leadholder/serve/x": &fstest.MapFile{Data: []byte("not go")},
 		}, []string{"internal/other/x.go", "cmd/ataniqx/main.go", "internal/leadholder/x.go"}},
 		{"a test file in the wrong place", fstest.MapFS{"internal/other/x_test.go": goSource(hdrTagged)}, []string{"internal/other/x_test.go"}},
+		{"only the two named pack tests may use the tag", fstest.MapFS{
+			"packs/all/hookrender_test.go":            goSource("//go:build ataniq_canary"),
+			"packs/all/policy_delivery_linux_test.go": goSource(hdrTagged),
+			"packs/all/policy_delivery_test.go":       goSource(hdrTagged),
+			"packs/all/policy_delivery_linux.go":      goSource(hdrTagged),
+		}, []string{"packs/all/policy_delivery_test.go", "packs/all/policy_delivery_linux.go"}},
 		{"a negated mention counts as naming", fstest.MapFS{
 			"internal/other/x.go":            goSource(hdrNegated),
 			"internal/leadholder/serve/x.go": goSource(hdrNegated),
@@ -1604,6 +1954,23 @@ func TestCanaryTagPlacementCheck(t *testing.T) {
 		{"a negated file in a wholly tagged package", fstest.MapFS{
 			"internal/leadholder/injectbridge/a.go": goSource(hdrNegated),
 		}, []string{"internal/leadholder/injectbridge/a.go"}},
+		{"a package shared with the dev launch build has the shared constraint alone", fstest.MapFS{
+			"internal/leadholder/injectbridge/a.go":      goSource(hdrTagged),
+			"internal/leadholder/injectbridge/b_test.go": goSource("//go:build linux && ataniq_canary && ataniq_devlaunch"),
+			"internal/leadholder/injectbridge/c.go":      goSource("//go:build ataniq_canary || ataniq_devlaunch"),
+			"internal/leadholder/injectbridge/d.go":      goSource("//go:build linux && ataniq_devlaunch"),
+			"internal/leadholder/screenrec/a.go":         goSource(hdrShared + " || darwin"),
+			"internal/leadholder/screenrec/b.go":         goSource("//go:build linux && (ataniq_canary || ataniq_devlaunch || ataniq_ownerchannel)"),
+			"internal/leadholder/screenrec/c_test.go":    goSource(hdrPlain),
+			"internal/leadholder/screenrec/d.go":         goSource(hdrShared),
+		}, []string{"internal/leadholder/injectbridge/a.go", "internal/leadholder/injectbridge/b_test.go",
+			"internal/leadholder/injectbridge/c.go", "internal/leadholder/injectbridge/d.go", "internal/leadholder/screenrec/a.go",
+			"internal/leadholder/screenrec/b.go", "internal/leadholder/screenrec/c_test.go"}},
+		{"a file that must need the canary tag may not have the shared constraint", fstest.MapFS{
+			"internal/leadcanary/a.go":            goSource(hdrShared),
+			"internal/leadholder/canaryroot/a.go": goSource(hdrShared),
+			"internal/mirror/import.go":           goSource(hdrShared),
+		}, []string{"internal/leadcanary/a.go", "internal/leadholder/canaryroot/a.go", "internal/mirror/import.go"}},
 		{"a constraint that does not require the tag", fstest.MapFS{
 			"internal/leadholder/canaryroot/a.go": goSource("//go:build linux || ataniq_canary"),
 		}, []string{"internal/leadholder/canaryroot/a.go"}},
@@ -1956,7 +2323,7 @@ func canaryCorrectTree() map[string]string {
 		"internal/leadholder/sandboxstart/a_test.go":       hdrPlain + "\n\npackage x\n",
 		"internal/leadholder/sandboxstart/canary_linux.go": tagged,
 		"internal/leadholder/sandboxstart/canary_off.go":   hdrNegated + "\n\npackage x\n",
-		"internal/leadholder/injectbridge/a.go":            tagged,
+		"internal/leadholder/injectbridge/a.go":            hdrShared + "\n\npackage x\n",
 		"cmd/ataniq-canary/main.go":                        tagged,
 		"cmd/ataniq-canary-standin/main.go":                tagged,
 		"cmd/ataniq-canary-standin/main_test.go":           tagged,
@@ -2280,7 +2647,6 @@ jobs:
           go-version-file: .go-version
       - run: make -n bootstrap
       - run: make bootstrap
-      - run: make doctor
       - run: make test-canary
 `
 
@@ -2299,6 +2665,9 @@ func TestCanaryTagWorkflowCheck(t *testing.T) {
 		{"the sample", map[string]string{"test.yml": goodWorkflow}, false},
 		{"the workflow test timeout", edit("\njobs:", "\nenv:\n  TEST_TIMEOUT: 25m\njobs:"), false},
 		{"make flags beside the timeout", edit("\njobs:", "\nenv:\n  TEST_TIMEOUT: 25m\n  MAKEFLAGS: n\njobs:"), true},
+		{"the run name of a release pull request", edit("name: test\n", "name: test\n"+releaseRunNameLine+"\n"), false},
+		{"another run name", edit("name: test\n", "name: test\nrun-name: test\n"), true},
+		{"the run name twice", edit("name: test\n", "name: test\n"+releaseRunNameLine+"\n"+releaseRunNameLine+"\n"), true},
 		{"a disabled timeout", edit("\njobs:", "\nenv:\n  TEST_TIMEOUT: 0\njobs:"), true},
 		{"another workflow without the tag", map[string]string{"test.yml": goodWorkflow, "other.yml": "name: other\n"}, false},
 		{"a comment that names the tag in the sample is caught by the tag check", edit("# Runs the tests.", "# ataniq_canary"), true},
@@ -2309,9 +2678,10 @@ func TestCanaryTagWorkflowCheck(t *testing.T) {
 		{"another workflow runs canary-build", map[string]string{"test.yml": goodWorkflow, "release.yml": "jobs:\n  b:\n    steps:\n      - run: make canary-build\n"}, true},
 		{"the first job runs canary-build", edit("- run: make test\n", "- run: make canary-build\n"), true},
 		{"a comment that names canary-build is not a run", map[string]string{"test.yml": goodWorkflow, "x.yml": "# make canary-build is for people\nname: x\n"}, false},
-		{"an extra step", edit("      - run: make doctor\n", "      - run: make doctor\n      - run: make test-patched\n"), true},
-		{"a block run with an extra command", edit("      - run: make doctor\n", "      - run: |\n          make doctor\n          make canary-build\n"), true},
-		{"a block run with the allowed commands", edit("      - run: make doctor\n", "      - run: |\n          make doctor\n"), false},
+		{"an extra step", edit("      - run: make bootstrap\n", "      - run: make bootstrap\n      - run: make test-patched\n"), true},
+		{"a block run with an extra command", edit("      - run: make bootstrap\n", "      - run: |\n          make bootstrap\n          make canary-build\n"), true},
+		{"a block run with the allowed commands", edit("      - run: make bootstrap\n", "      - run: |\n          make bootstrap\n"), false},
+		{"duplicate doctor", edit("      - run: make test-canary\n", "      - run: make doctor\n      - run: make test-canary\n"), true},
 		{"an artifact upload", edit("      - run: make test-canary\n", "      - run: make test-canary\n      - uses: actions/upload-artifact@v4\n"), true},
 		{"a cache save", edit("      - run: make test-canary\n", "      - run: make test-canary\n      - uses: actions/cache@v4\n"), true},
 		{"a cache save action", edit("      - run: make test-canary\n", "      - run: make test-canary\n      - uses: actions/cache/save@v4\n"), true},
@@ -2346,8 +2716,8 @@ func TestCanaryTagWorkflowCheck(t *testing.T) {
 		{"a double quoted run key with a space before the colon", map[string]string{"test.yml": goodWorkflow, "other.yml": "jobs:\n  b:\n    steps:\n      - \"run\" : sh qualification/canary/run/build.sh\n"}, true},
 		{"a quoted run key with a block value that runs the run kit", map[string]string{"test.yml": goodWorkflow, "other.yml": "jobs:\n  b:\n    steps:\n      - 'run': |\n          sh qualification/canary/run/build.sh\n"}, true},
 		{"a quoted run key that is not the run kit", map[string]string{"test.yml": goodWorkflow, "other.yml": "jobs:\n  b:\n    steps:\n      - 'run': make test\n"}, false},
-		{"a quoted run key in the job that is not on the list", edit("      - run: make doctor\n", "      - run: make doctor\n      - \"run\": sh qualification/canary/run/ship.sh\n"), true},
-		{"a quoted run key in the job that is on the list", edit("      - run: make doctor\n", "      - 'run': make doctor\n"), false},
+		{"a quoted run key in the job that is not on the list", edit("      - run: make bootstrap\n", "      - run: make bootstrap\n      - \"run\": sh qualification/canary/run/ship.sh\n"), true},
+		{"a quoted run key in the job that is on the list", edit("      - run: make bootstrap\n", "      - 'run': make bootstrap\n"), false},
 		{"a quoted run key in a composite action that runs the run kit", map[string]string{"test.yml": goodWorkflow, ".github/actions/b/action.yml": "runs:\n  using: composite\n  steps:\n    - 'run': sh qualification/canary/x.sh\n      shell: sh\n"}, true},
 		{"a quoted uses key for an action that is not on the list", edit("      - run: make test-canary\n", "      - run: make test-canary\n      - 'uses': actions/cache@v4\n"), true},
 		// A local action or a run line in a form other than a block key.
@@ -2388,13 +2758,13 @@ func TestCanaryTagWorkflowCheck(t *testing.T) {
 		{"a flow mapping step that runs in the job", edit("      - run: make test-canary\n", "      - run: make test-canary\n      - {run: make doctor}\n"), true},
 		{"a flow mapping step that guards the job", edit("      - run: make test-canary\n", "      - {if: always(), run: make test-canary}\n"), true},
 		{"a flow mapping step with a local action in the job", edit("      - run: make test-canary\n", "      - run: make test-canary\n      - {uses: ./tools/ship}\n"), true},
-		{"a flow sequence of steps in the job", edit("    steps:\n      - uses: actions/checkout@v4\n        with:\n          persist-credentials: false\n      - uses: actions/setup-go@v5\n        with:\n          go-version-file: .go-version\n      - run: make -n bootstrap\n      - run: make bootstrap\n      - run: make doctor\n      - run: make test-canary\n", "    steps: [{run: make test-canary}]\n"), true},
+		{"a flow sequence of steps in the job", edit("    steps:\n      - uses: actions/checkout@v4\n        with:\n          persist-credentials: false\n      - uses: actions/setup-go@v5\n        with:\n          go-version-file: .go-version\n      - run: make -n bootstrap\n      - run: make bootstrap\n      - run: make test-canary\n", "    steps: [{run: make test-canary}]\n"), true},
 		{"a flow mapping that holds the guard keys", edit("      - uses: actions/checkout@v4\n        with:\n          persist-credentials: false\n", "      - uses: actions/checkout@v4\n        with: {persist-credentials: false}\n"), true},
 		{"a complex key in the job", edit("    timeout-minutes: 30\n", "    timeout-minutes: 30\n    ? if\n    : always()\n"), true},
 		{"a merge key in the job", edit("    timeout-minutes: 30\n", "    timeout-minutes: 30\n    <<: *guard\n"), true},
 		{"an alias in the job", edit("      - run: make test-canary\n", "      - run: make test-canary\n      - *extra\n"), true},
-		{"an anchor in the job", edit("      - run: make doctor\n", "      - run: &d make doctor\n"), true},
-		{"a YAML tag in the job", edit("      - run: make doctor\n", "      - run: !!str make doctor\n"), true},
+		{"an anchor in the job", edit("      - run: make bootstrap\n", "      - run: &d make bootstrap\n"), true},
+		{"a YAML tag in the job", edit("      - run: make bootstrap\n", "      - run: !!str make bootstrap\n"), true},
 		{"permissions written as a flow mapping stay allowed", edit("    permissions:\n      contents: read\n    steps", "    permissions: {contents: read}\n    steps"), false},
 		{"a local action outside .github in another workflow", map[string]string{"test.yml": goodWorkflow, "other.yml": "jobs:\n  b:\n    steps:\n      - uses: ./tools/ship\n"}, true},
 		{"a local action at the root in another workflow", map[string]string{"test.yml": goodWorkflow, "other.yml": "jobs:\n  b:\n    steps:\n      - uses: ./\n"}, true},
@@ -2637,6 +3007,81 @@ esac
 	}
 }
 
+// Inject failures only in package discovery. The wrapper also calls grep and
+// dirname during doctor. The second owner scan must finish before either test.
+func checkTagScanFailures(t *testing.T, target string, scan int) {
+	t.Helper()
+	for _, tc := range []struct {
+		tool, output string
+		status       int
+	}{
+		{"grep", "", 2},
+		{"grep", "./partial/a.go", 2},
+		{"grep", "./partial/a.go", 1},
+		{"dirname", "", 1},
+		{"dirname", "./partial", 1},
+		{"sort", "", 1},
+		{"sort", "./partial", 1},
+	} {
+		t.Run(fmt.Sprintf("scan%d/%s/status%d/partial=%t", scan, tc.tool, tc.status, tc.output != ""), func(t *testing.T) {
+			dir, pin := devLaunchMakeFixture(t)
+			bin := fakePathWithout(t, `case "$1" in
+version) printf 'go version go`+pin+` linux/amd64\n';;
+list|mod) :;;
+test) printf 'unexpected test %s\n' "$*" >&2;;
+*) exit 10;;
+esac
+`, "grep", "dirname")
+			for _, tool := range []string{"grep", "dirname", "sort"} {
+				real, err := exec.LookPath(tool)
+				if err != nil {
+					t.Fatal(err)
+				}
+				// Fail the first dirname only, so a later success cannot
+				// hide its status. Drain sort's input before failing.
+				script := ahfHandOver(testShebang+`tool=${0##*/}
+case "$tool:$1" in
+grep:-rl)
+    if [ -f scan ]; then echo 2 > scan; else echo 1 > scan; fi;;
+dirname:./first/a.go|sort:-u) ;;
+*) PATH=@PATH@ exec '@REAL@' "$@";;
+esac
+if [ "$tool" = "$FAIL_TOOL" ] && [ "$(cat scan)" = "$FAIL_SCAN" ]; then
+    if [ "$tool" = sort ]; then cat >/dev/null; fi
+    echo "injected failure" >&2
+    if [ -n "$PARTIAL" ]; then echo "$PARTIAL"; fi
+    exit "$STATUS"
+fi
+if [ "$tool" = grep ]; then printf '%s\n' ./first/a.go ./second/b.go; exit 0; fi
+PATH=@PATH@ exec '@REAL@' "$@"
+`, real)
+				if err := os.WriteFile(filepath.Join(bin, tool), []byte(script), 0755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			cmd := exec.Command(filepath.Join(bin, "make"), "SHELL="+testShPath, testShEnv+"=", target)
+			cmd.Dir = dir
+			cmd.Env = append(environWithoutTestSh(), "PATH="+bin, "MAKEFLAGS=", "FAIL_SCAN="+strconv.Itoa(scan),
+				"FAIL_TOOL="+tc.tool, "PARTIAL="+tc.output, "STATUS="+strconv.Itoa(tc.status))
+			out, err := cmd.CombinedOutput()
+			if err == nil || !bytes.Contains(out, []byte("injected failure")) || bytes.Contains(out, []byte("unexpected test")) {
+				t.Fatalf("make %s must stop at the injected failure before any test: %v\n%s", target, err, out)
+			}
+		})
+	}
+}
+
+func TestCanaryTagMakeTargetScanFailures(t *testing.T) {
+	checkTagScanFailures(t, "test-canary", 1)
+	// The same where the stubbed tools of the machine are wrappers.
+	t.Run("behind_wrappers", func(t *testing.T) {
+		for _, tool := range []string{"grep", "dirname", "sort"} {
+			ahfWrapTool(t, tool)
+		}
+		checkTagScanFailures(t, "test-canary", 1)
+	})
+}
+
 // test-canary is a phony target and, like the other test targets, depends on
 // doctor.
 func TestCanaryTagMakeTargetDeclaration(t *testing.T) {
@@ -2673,6 +3118,11 @@ func TestCanaryTagForbiddenListsAgree(t *testing.T) {
 	if got := canaryLibraryOnly(); len(got) != len(forbidden) {
 		t.Errorf("canaryLibraryOnly is %v, want the packages of canaryForbiddenDeps", got)
 	}
+	for _, p := range canarySharedPaths {
+		if !slices.Contains(canaryWholePaths, p) {
+			t.Errorf("canarySharedPaths names %s, which is not in canaryWholePaths", p)
+		}
+	}
 }
 
 // goText is the text of a Go file: its constraint lines, a package clause and a body.
@@ -2688,6 +3138,7 @@ func TestCanaryTagUntaggedSourceCheck(t *testing.T) {
 	imp := func(pkg string) string { return "import _ \"" + m + "/" + pkg + "\"\n" }
 	const hdrOwner = "//go:build linux && ataniq_ownerchannel"
 	const hdrNotCanary = "//go:build !ataniq_canary"
+	const hdrDev = "//go:build linux && ataniq_devlaunch"
 	for _, tc := range []struct {
 		name  string
 		files fstest.MapFS
@@ -2742,6 +3193,30 @@ func TestCanaryTagUntaggedSourceCheck(t *testing.T) {
 			"internal/a/a.go": goText(hdrOwner, imp("internal/leadcanary")),
 			"internal/b/b.go": goText(hdrNotCanary, imp("internal/leadcanary")),
 		}, []string{"internal/a/a.go", "internal/b/b.go"}},
+		// A file that forbids the dev launch tag is not read here, as it is not
+		// built with every other tag set (see buildsWithoutTag); check (7) and
+		// the compiler refuse its import in a release build.
+		{"a dev file of the holder may reach what that build shares, and nothing else", fstest.MapFS{
+			"cmd/ataniq-holder/devlaunch_linux.go":     goText(hdrDev, imp("internal/leadholder/injectbridge")+imp("internal/leadholder/screenrec")),
+			"cmd/ataniq-holder/devlaunch_x_test.go":    goText(hdrDev, imp("internal/leadholder/injectbridge")),
+			"cmd/ataniq-holder/sub/devlaunch_linux.go": goText(hdrDev, imp("internal/leadholder/injectbridge")),
+			"cmd/ataniqd/devlaunch_linux.go":           goText(hdrDev, imp("internal/leadholder/injectbridge")),
+			"internal/launcher/devlaunch_linux.go":     goText(hdrDev, imp("internal/leadholder/injectbridge")),
+			"cmd/ataniq-render/devlaunch_linux.go":     goText(hdrDev, imp("internal/leadholder/screenrec")),
+			"internal/a/a.go":                          goText(hdrDev, imp("internal/leadholder/injectbridge")),
+			"internal/b/b.go":                          goText(hdrDev, imp("internal/leadcanary")),
+			"cmd/ataniq-holder/devlaunch_y_linux.go":   goText(hdrDev, imp("internal/leadcanary")),
+			"internal/c/c.go":                          goText(hdrPlain, imp("internal/leadholder/screenrec")),
+			"internal/d/d.go":                          goText("//go:build linux && (ataniq_devlaunch || ataniq_ownerchannel)", imp("internal/leadholder/screenrec")),
+			"internal/leadholder/screenrec/a.go":       goText(hdrShared, imp("internal/leadholder/injectbridge")),
+			"internal/leadholder/screenrec/l.go":       goText(hdrShared, "import _ \"unsafe\"\n\n//go:linkname f "+m+"/internal/leadholder/injectbridge.F\nfunc f()\n"),
+			"internal/leadholder/injectbridge/a.go":    goText(hdrShared, imp("internal/leadholder/canaryroot")),
+			"internal/leadholder/injectbridge/l.go":    goText(hdrShared, "import _ \"unsafe\"\n\n//go:linkname f "+m+"/internal/leadchat.F\nfunc f()\n"),
+			"internal/leadholder/injectbridge/a_x.go":  goText(hdrShared, "var s = x.WaiverText\n"),
+		}, []string{"cmd/ataniq-holder/sub/devlaunch_linux.go", "cmd/ataniqd/devlaunch_linux.go", "internal/launcher/devlaunch_linux.go",
+			"cmd/ataniq-render/devlaunch_linux.go", "internal/a/a.go", "internal/b/b.go", "cmd/ataniq-holder/devlaunch_y_linux.go",
+			"internal/c/c.go", "internal/d/d.go", "internal/leadholder/injectbridge/a.go",
+			"internal/leadholder/injectbridge/l.go", "internal/leadholder/injectbridge/a_x.go"}},
 		{"a linkname to a package", fstest.MapFS{
 			"internal/a/a.go": goText(hdrPlain, "import _ \"unsafe\"\n\n//go:linkname f "+m+"/internal/leadcanary.F\nfunc f()\n"),
 			"internal/b/b.go": goText(hdrPlain, "import _ \"unsafe\"\n\n//go:linkname g "+m+"/internal/leadrole.G\nfunc g()\n"),
@@ -2830,6 +3305,40 @@ func TestCanaryTagImportGraphCheck(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := checkCanaryImportGraph(m, tc.listing); !slices.Equal(got, tc.want) {
+				t.Fatalf("%q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCanaryTagHolderReleaseCheck(t *testing.T) {
+	const m = "example.test/m"
+	line := func(pkg string, files ...string) string { return pkg + "|" + strings.Join(files, " ") + "\n" }
+	serve := func(files ...string) string { return line(m+"/internal/leadholder/serve", files...) }
+	good := line("fmt", "print.go") + line(m+"/internal/leadholder/session", "session_linux.go") +
+		serve("control_linux.go", injectOffFile, "serve_linux.go") + line(m+"/cmd/ataniq-holder", "main_linux.go")
+	const noServer = "does not name the control server"
+	for _, tc := range []struct {
+		name    string
+		listing string
+		want    []string // a substring of each problem, in order
+	}{
+		{"a release holder", good, nil},
+		{"the bridge", good + line(m+"/internal/leadholder/injectbridge", "bridge.go"), []string{"holds " + m + "/internal/leadholder/injectbridge"}},
+		{"the recorder", good + line(m+"/internal/leadholder/screenrec", "recorder.go"), []string{"holds " + m + "/internal/leadholder/screenrec"}},
+		{"the injection library", good + line(m+"/internal/inject", "fence.go") + line(m+"/internal/inject/screen", "screen.go"),
+			[]string{"holds " + m + "/internal/inject", "holds " + m + "/internal/inject/screen"}},
+		{"a similar name", good + line(m+"/internal/injector", "a.go") + line(m+"/internal/leadholder/screenrecord", "a.go"), nil},
+		{"the handler of the tagged builds", serve("control_linux.go", injectOnFile), []string{injectOnFile}},
+		{"both handlers", serve(injectOnFile, injectOffFile), []string{injectOnFile}},
+		{"no handler", serve("control_linux.go"), []string{"want only " + injectOffFile}},
+		{"one more inject file", serve("inject_extra_linux.go", injectOffFile), []string{"inject_extra_linux.go"}},
+		{"no control server", line(m+"/cmd/ataniq-holder", "main_linux.go"), []string{noServer}},
+		{"nothing", "", []string{noServer}},
+		{"an unreadable line", good + "garbage\n", []string{"unreadable listing line"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := checkCanaryHolderRelease(m, tc.listing); !slices.EqualFunc(got, tc.want, strings.Contains) {
 				t.Fatalf("%q, want %q", got, tc.want)
 			}
 		})

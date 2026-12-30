@@ -223,7 +223,7 @@ func (w *walker) resolve(link string) (resolved, problem string, need []string) 
 		}
 		if problem != "" {
 			if p != link {
-				problem = "the symlink " + leadtext.Escape(p) + " on its way: " + problem
+				problem = "the symlink " + leadtext.EscapeName(p) + " on its way: " + problem
 			}
 			return problem, nil
 		}
@@ -400,7 +400,7 @@ func (r *runner) aliasFlags(ctx context.Context, rules execconfig.Set, tip strin
 					changes[i].Flags = addFlag(changes[i].Flags, Flag{
 						Kind: FlagAliased, Path: l.path, Pattern: l.pattern,
 						Reason: fmt.Sprintf("the symlink %s (%s) cannot be followed inside the repository: %s",
-							leadtext.Escape(l.path), l.reason, problem),
+							leadtext.EscapeName(l.path), l.reason, problem),
 					})
 				}
 				continue
@@ -429,7 +429,7 @@ func (r *runner) aliasFlags(ctx context.Context, rules execconfig.Set, tip strin
 			changes[i].Flags = addFlag(changes[i].Flags, Flag{
 				Kind: FlagAliased, Path: changes[i].Path, Pattern: l.pattern,
 				Reason: fmt.Sprintf("the symlink %s (%s) points at %s, so this path is also reached as that execution-config path",
-					leadtext.Escape(l.path), l.reason, leadtext.Escape(l.targetText())),
+					leadtext.EscapeName(l.path), l.reason, leadtext.EscapeName(l.targetText())),
 			})
 		}
 	}

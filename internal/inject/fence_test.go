@@ -10,6 +10,7 @@ import (
 
 	"ataniq/internal/inject/idle"
 	"ataniq/internal/inject/osc7501"
+	"ataniq/internal/inject/screen"
 )
 
 var testMsg = message("m1", "first line of the body\nsecond line of the body")
@@ -420,7 +421,7 @@ func TestTerminalState(t *testing.T) {
 	}
 }
 
-// The second check wants the composer to hold the header (or a new marker) and
+// The second check wants the composer to hold the message (or a new marker) and
 // the cursor in it, and does not leave that to the classification alone.
 func TestSecondCheckReadsTheComposer(t *testing.T) {
 	each(t, func(t *testing.T, rt string) {
@@ -441,6 +442,83 @@ func TestSecondCheckReadsTheComposer(t *testing.T) {
 			}
 		})
 	})
+}
+
+// TestSecondCheckWantsTheMessageAlone: whatever stands in the composer beside the
+// message or its marker would be submitted with it, and another message can quote
+// this header. For every tested version.
+func TestSecondCheckWantsTheMessageAlone(t *testing.T) {
+	m := message("m2", "Please read the notes.\nTell me  what comes next.")
+	const (
+		notAlone  = "holds the header but not the message alone"
+		twoThings = "holds more than one new marker"
+	)
+	fakes := map[string]func(*testing.T) *fake{
+		"claude":     func(t *testing.T) *fake { return newFake(t, "claude") },
+		"claude 351": newFake351,
+		"codex":      func(t *testing.T) *fake { return newFake(t, "codex") },
+	}
+	for name, make := range fakes {
+		marker := make(t).markerFor(strings.Repeat("a line\n", 20))
+		for _, c := range []struct {
+			name, draft, marker string
+			// failed is empty where the Enter follows.
+			failed string
+		}{
+			{"the message", m.Text, "", ""},
+			{"the message, other blanks", " " + strings.ReplaceAll(m.Text, "\n", " \n") + "  ", "", ""},
+			{"text before it", "rm the old notes " + m.Text, "", notAlone},
+			{"text before it, no blank", "x" + m.Text, "", notAlone},
+			{"text after it", m.Text + "\nand rm the old notes", "", notAlone},
+			{"one character after it", m.Text + "/", "", notAlone},
+			{"the body cut", m.Text[:len(m.Text)-1], "", notAlone},
+			{"the header alone", m.Header, "", notAlone},
+			{"the message twice", m.Text + m.Text, "", notAlone},
+			{"another message that quotes the header", message("m1", "Do not answer "+m.Header).Text, "", notAlone},
+			{"another message", message("m1", "Please read the notes.").Text, "", "does not hold the header"},
+
+			{"the marker", "", marker, ""},
+			{"the marker, blanks", "  ", marker, ""},
+			{"text before the marker", "rm the old notes ", marker, twoThings},
+			{"text after the marker", marker + " and more", "", twoThings},
+			{"two markers", marker, marker, twoThings},
+			{"the message and a marker", m.Text, marker, notAlone},
+		} {
+			t.Run(name+", "+c.name, func(t *testing.T) {
+				f := make(t).at(stepSettle2, func(f *fake) {
+					f.draft, f.marker = c.draft, c.marker
+					f.pending = c.draft + c.marker
+					f.draw(f.echoDelay, false)
+				})
+				res := deliver(t, f, m)
+				if c.failed == "" {
+					wantResult(t, res, WrittenPasteAndEnter, OutcomeSubmitted)
+					return
+				}
+				wantResult(t, res, WrittenPaste, OutcomeNotSubmitted)
+				if !hasFailed(res.After, c.failed) || len(f.submissions) != 0 {
+					t.Errorf("failed %q, submissions %q", res.After.Failed, f.submissions)
+				}
+			})
+		}
+		// What a message may hold: long lines that wrap, wide characters, and the
+		// words of a marker.
+		for what, body := range map[string]string{
+			"long lines":      strings.Repeat("a word and ", 30),
+			"wide characters": strings.Repeat("読んで ", 30) + "✓ e\u0301",
+			"a marker quoted": "it showed " + marker + " again",
+			"a menu's letter": "Please look at @no",
+		} {
+			t.Run(name+", a message with "+what, func(t *testing.T) {
+				f, m := make(t), message("m3", body)
+				res := deliver(t, f, m)
+				wantResult(t, res, WrittenPasteAndEnter, OutcomeSubmitted)
+				if len(f.submissions) != 1 || f.submissions[0] != m.Text {
+					t.Errorf("submissions %q", f.submissions)
+				}
+			})
+		}
+	}
 }
 
 // Nothing is written after the deadline, at any step, and the outcome follows
@@ -1254,4 +1332,173 @@ func TestSessionErrorChecksTheFenceContext(t *testing.T) {
 			t.Errorf("detail %q", res.Detail)
 		}
 	})
+}
+
+// callLog is a session that writes down every call the fence makes of it, with
+// the arguments, in order: the lock, the Settles, the Frozen calls, what each
+// asks the view, and each write.
+type callLog struct {
+	Session
+	start time.Time
+	calls []string
+}
+
+func (c *callLog) add(format string, args ...any) {
+	c.calls = append(c.calls, fmt.Sprintf(format, args...))
+}
+
+func (c *callLog) Runtime() (string, string) {
+	c.add("runtime")
+	return c.Session.Runtime()
+}
+
+func (c *callLog) WithInputLock(ctx context.Context, fn func(Locked) error) error {
+	c.add("lock")
+	err := c.Session.WithInputLock(ctx, func(l Locked) error { return fn(loggedLock{l, c}) })
+	c.add("unlock")
+	return err
+}
+
+type loggedLock struct {
+	Locked
+	log *callLog
+}
+
+func (l loggedLock) Settle(ctx context.Context, min, quiet, max time.Duration) (bool, error) {
+	l.log.add("settle(%s,%s,%s)", min, quiet, max)
+	return l.Locked.Settle(ctx, min, quiet, max)
+}
+
+func (l loggedLock) Frozen(deadline time.Time, fn func(View, func([]byte) error) error) error {
+	l.log.add("frozen(%s)", deadline.Sub(l.log.start))
+	err := l.Locked.Frozen(deadline, func(v View, write func([]byte) error) error {
+		return fn(loggedView{v, l.log}, func(b []byte) error {
+			l.log.add("write(%q)", b)
+			return write(b)
+		})
+	})
+	l.log.add("thawed")
+	return err
+}
+
+type loggedView struct {
+	View
+	log *callLog
+}
+
+func (v loggedView) Snapshot() screen.Snapshot {
+	v.log.add("snapshot")
+	return v.View.Snapshot()
+}
+
+func (v loggedView) Report() osc7501.Status {
+	v.log.add("report")
+	return v.View.Report()
+}
+
+func (v loggedView) Term() TermState {
+	v.log.add("term")
+	return v.View.Term()
+}
+
+func (v loggedView) OwnerQuiet() time.Duration {
+	v.log.add("owner")
+	return v.View.OwnerQuiet()
+}
+
+func (v loggedView) ScreenQuiet() time.Duration {
+	v.log.add("screen")
+	return v.View.ScreenQuiet()
+}
+
+func (v loggedView) Ended() bool {
+	v.log.add("ended")
+	return v.View.Ended()
+}
+
+func (v loggedView) Pending() bool {
+	v.log.add("pending")
+	return v.View.Pending()
+}
+
+// TestRemovalNilIsTodaysFence holds the fence of a caller that asks for no
+// removal: every call of the session, in order, and the whole result, for one
+// scenario of each way the fence can end.
+func TestRemovalNilIsTodaysFence(t *testing.T) {
+	const (
+		lock   = "runtime lock settle(0s,50ms,1s) "
+		check  = "frozen(30s) snapshot report ended term owner screen ended pending "
+		paste  = `write("\x1b[200~[ataniq-msg id=m1 from=ataniq kind=note]\rthe body\x1b[201~") `
+		again  = "settle(150ms,50ms,1s) "
+		enter  = `write("\r") `
+		thawed = "thawed "
+		unlock = "unlock"
+	)
+	short := message("m1", "the body")
+	for _, c := range []struct {
+		name   string
+		f      *fake
+		m      Message
+		calls  string
+		result string
+	}{
+		{"submitted", newFake(t, "claude"), short,
+			lock + check + paste + thawed + again + check + enter + thawed + unlock,
+			`submitted, written paste and Enter: Enter written; delivery is confirmed only by the conversation file; before: state idle (report idle [app claude-code]; title no mark; screen composer [empty; mode manual]; process running), parser ground true, frame open false, bracketed paste true, owner quiet 1h0m0s, screen quiet 1h0m0s, composer true empty true cursor-in true header false marker false, screen 120x36 alt true cursor 2,33 last-row 35; after: state idle (report idle [app claude-code]; title no mark; screen composer [holds text; mode manual]; process running), parser ground true, frame open false, bracketed paste true, owner quiet 1h0m0.15s, screen quiet 145ms, composer true empty false cursor-in true header true marker false, screen 120x36 alt true cursor 10,33 last-row 35`},
+		{"submitted, codex", newFake(t, "codex"), short,
+			lock + check + paste + thawed + again + check + enter + thawed + unlock,
+			`submitted, written paste and Enter: Enter written; delivery is confirmed only by the conversation file; before: state idle (report idle [app codex]; title no mark; screen composer [empty]; process running), parser ground true, frame open false, bracketed paste true, owner quiet 1h0m0s, screen quiet 1h0m0s, composer true empty true cursor-in true header false marker false, screen 120x36 alt true cursor 2,32 last-row 35; after: state idle (report idle [app codex]; title no mark; screen composer [holds text]; process running), parser ground true, frame open false, bracketed paste true, owner quiet 1h0m0.15s, screen quiet 145ms, composer true empty false cursor-in true header true marker false, screen 120x36 alt true cursor 10,32 last-row 35`},
+		{"submitted, 2.1.351", newFake351(t), short,
+			lock + check + paste + thawed + again + check + enter + thawed + unlock,
+			`submitted, written paste and Enter: Enter written; delivery is confirmed only by the conversation file; before: state idle (report idle [app claude-code]; title no mark [title has no leading glyph: it shows neither idle nor busy]; screen composer [empty; mode acceptEdits]; process running), parser ground true, frame open false, bracketed paste true, owner quiet 1h0m0s, screen quiet 1h0m0s, composer true empty true cursor-in true header false marker false, screen 80x24 alt true cursor 2,21 last-row 23; after: state idle (report idle [app claude-code]; title no mark [title has no leading glyph: it shows neither idle nor busy]; screen composer [holds text; state not shown; mode acceptEdits]; process running), idle from the report alone, parser ground true, frame open false, bracketed paste true, owner quiet 1h0m0.15s, screen quiet 145ms, composer true empty false cursor-in true header true marker false, screen 80x24 alt true cursor 10,21 last-row 23`},
+		{"a draft", newFake351(t).withDraft("a draft of the owner", time.Hour), short,
+			lock + check + thawed + unlock,
+			`not idle, written nothing: composer not empty; before: state idle (report idle [app claude-code]; title no mark [title has no leading glyph: it shows neither idle nor busy]; screen composer [holds text; state not shown; mode acceptEdits]; process running), idle from the report alone, parser ground true, frame open false, bracketed paste true, owner quiet 1h0m0s, screen quiet 1h0m0s, composer true empty false cursor-in true header false marker false, failed: composer not empty, screen hides the state, idle rests on the report alone, screen 80x24 alt true cursor 22,21 last-row 23; after: not read`},
+		{"this message, left in the composer", newFake351(t).withDraft(short.Text, time.Hour), short,
+			lock + check + thawed + unlock,
+			`not idle, written nothing: composer not empty; before: state idle (report idle [app claude-code]; title no mark [title has no leading glyph: it shows neither idle nor busy]; screen composer [holds text; state not shown; mode acceptEdits]; process running), idle from the report alone, parser ground true, frame open false, bracketed paste true, owner quiet 1h0m0s, screen quiet 1h0m0s, composer true empty false cursor-in true header false marker false, failed: composer not empty, screen hides the state, idle rests on the report alone, screen 80x24 alt true cursor 10,21 last-row 23; after: not read`},
+		{"a client that works", newFake351(t).setMode(mWorking), short,
+			lock + check + thawed + unlock,
+			`not idle, written nothing: state working; before: state working (report working [app claude-code]; title no mark [title has no leading glyph: it shows neither idle nor busy]; screen working; process running), parser ground true, frame open false, bracketed paste true, owner quiet 1h0m0s, screen quiet 1h0m0s, composer true empty true cursor-in true header false marker false, failed: state working, screen 80x24 alt true cursor 2,21 last-row 23; after: not read`},
+		{"a dialog", newFake(t, "claude").setMode(mDialog), short,
+			lock + check + thawed + unlock,
+			`blocked, written nothing: blocked; before: state blocked (report blocked [app claude-code]; title no mark; screen dialog [Do you want to, ??? N., Esc to cancel]; process running), parser ground true, frame open false, bracketed paste true, owner quiet 1h0m0s, screen quiet 1h0m0s, composer false empty false cursor-in false header false marker false, failed: blocked, composer not empty, cursor outside the composer, screen 120x36 alt true cursor 1,18 last-row 19; after: not read`},
+		{"output not yet read", newFake(t, "claude").at(stepFrozen1, evStartWorking), short,
+			lock + check + thawed + unlock,
+			`not idle, written nothing: output not yet read; before: state idle (report idle [app claude-code]; title no mark; screen composer [empty; mode manual]; process running), parser ground true, frame open false, bracketed paste true, owner quiet 1h0m0s, screen quiet 1h0m0s, composer true empty true cursor-in true header false marker false, failed: output not yet read, screen 120x36 alt true cursor 2,33 last-row 35; after: not read`},
+		{"the screen does not settle", newFake(t, "codex").at(stepStart, evNoise(100, 30*time.Millisecond)), short,
+			lock + unlock,
+			`not idle, written nothing: the screen did not settle in time; before: not read; after: not read`},
+		{"the paste write fails", newFake(t, "claude").at(stepFrozen1, evFailWrite), short,
+			lock + check + paste + thawed + unlock,
+			`died, written unknown: paste write: fake: write failed; before: state idle (report idle [app claude-code]; title no mark; screen composer [empty; mode manual]; process running), parser ground true, frame open false, bracketed paste true, owner quiet 1h0m0s, screen quiet 1h0m0s, composer true empty true cursor-in true header false marker false, screen 120x36 alt true cursor 2,33 last-row 35; after: not read`},
+		{"a dialog after the paste", newFake(t, "codex").at(stepSettle2, evOpenDialog), short,
+			lock + check + paste + thawed + again + check + thawed + unlock,
+			`not submitted, written paste: blocked; before: state idle (report idle [app codex]; title no mark; screen composer [empty]; process running), parser ground true, frame open false, bracketed paste true, owner quiet 1h0m0s, screen quiet 1h0m0s, composer true empty true cursor-in true header false marker false, screen 120x36 alt true cursor 2,32 last-row 35; after: state blocked (report blocked [app codex]; title action required; screen dialog [Would you like to, ??? N., Press enter to confirm]; process running), parser ground true, frame open false, bracketed paste true, owner quiet 1h0m0.15s, screen quiet 145ms, composer false empty false cursor-in false header false marker false, failed: blocked, no composer, the composer does not hold the header, cursor outside the composer, screen 120x36 alt true cursor 119,35 last-row 35`},
+		{"the session dies after the paste", newFake(t, "claude").at(stepSettle2, evDie), short,
+			lock + check + paste + thawed + again + unlock,
+			`died, written unknown: settle after the paste: fake: the session died; before: state idle (report idle [app claude-code]; title no mark; screen composer [empty; mode manual]; process running), parser ground true, frame open false, bracketed paste true, owner quiet 1h0m0s, screen quiet 1h0m0s, composer true empty true cursor-in true header false marker false, screen 120x36 alt true cursor 2,33 last-row 35; after: not read`},
+		{"the Enter write fails", newFake351(t).at(stepFrozen2, evFailWrite), short,
+			lock + check + paste + thawed + again + check + enter + thawed + unlock,
+			`died, written unknown: Enter write: fake: write failed; before: state idle (report idle [app claude-code]; title no mark [title has no leading glyph: it shows neither idle nor busy]; screen composer [empty; mode acceptEdits]; process running), parser ground true, frame open false, bracketed paste true, owner quiet 1h0m0s, screen quiet 1h0m0s, composer true empty true cursor-in true header false marker false, screen 80x24 alt true cursor 2,21 last-row 23; after: state idle (report idle [app claude-code]; title no mark [title has no leading glyph: it shows neither idle nor busy]; screen composer [holds text; state not shown; mode acceptEdits]; process running), idle from the report alone, parser ground true, frame open false, bracketed paste true, owner quiet 1h0m0.15s, screen quiet 145ms, composer true empty false cursor-in true header true marker false, screen 80x24 alt true cursor 10,21 last-row 23`},
+		{"a refused text", newFake(t, "claude"), Message{Text: "a\x1b", Header: "a\x1b"},
+			"",
+			`refused text, written nothing: text holds a character that is not printable; before: not read; after: not read`},
+	} {
+		log := &callLog{Session: c.f, start: c.f.clock}
+		o := testOptions(c.f)
+		o.ExpectedMode = c.f.expected
+		// Not even a version that had a key gets one without a removal.
+		o.Removal, o.testClearKey = nil, ctrlU
+		res := Deliver(context.Background(), log, c.m, o)
+		if res.Keys != 0 || res.HeldText || len(c.f.keys) != 0 {
+			t.Errorf("%s: %d removal keys, HeldText %t", c.name, res.Keys, res.HeldText)
+		}
+		if got := strings.Join(log.calls, " "); got != strings.TrimSpace(c.calls) {
+			t.Errorf("%s: the calls are\n%s\nwant\n%s", c.name, got, c.calls)
+		}
+		if got := res.Readings(); got != c.result {
+			t.Errorf("%s: the result is\n%s\nwant\n%s", c.name, got, c.result)
+		}
+	}
 }

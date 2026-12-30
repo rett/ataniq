@@ -83,6 +83,7 @@ const (
 const (
 	ReasonNotReady     = "not-ready"
 	ReasonBlocked      = "blocked"
+	ReasonComposer     = "composer"
 	ReasonUntested     = "untested"
 	ReasonText         = "text"
 	ReasonNotSubmitted = "not-submitted"

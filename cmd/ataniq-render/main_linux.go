@@ -7,6 +7,7 @@
 // Usage:
 //
 //	ataniq-render anchor-relay
+//	ataniq-render egress
 //	ataniq-render serve
 //	ataniq-render key enter LABEL
 //	ataniq-render key list
@@ -58,6 +59,11 @@
 // On SIGTERM or SIGINT it stops accepting, lets the exchanges in flight run
 // on for a grace period, closes their connections after it, waits for every
 // broker operation to end, and closes the store and the credential store.
+//
+// The egress command serves the managed leads' CONNECT proxy
+// (internal/egressproxy) on its one inherited socket (egress_linux.go). It
+// holds no key and no credential. It serves only the managed network
+// policy's list, and refuses to serve while that policy has no egress proxy.
 package main
 
 import (
@@ -97,6 +103,7 @@ import (
 
 const usage = `usage: ataniq-render serve
        ataniq-render anchor-relay
+       ataniq-render egress
        ataniq-render key enter LABEL       (read one key from a pipe or a regular file)
        ataniq-render key list
        ataniq-render operator FILE
@@ -243,6 +250,8 @@ type options struct {
 	// selfWitness lets the witness run as the broker's own account, which
 	// a test's witness does: its hello carries the test's user.
 	selfWitness bool
+	// egress holds the egress command's parts a test replaces.
+	egress egressOptions
 }
 
 func main() {
@@ -277,6 +286,13 @@ func entry(ctx context.Context, hostRoot string, args []string, stderr io.Writer
 func run(ctx context.Context, args []string, stderr io.Writer, h host, layout hostlayout.Layout, o options) int {
 	if len(args) == 1 && args[0] == "anchor-relay" {
 		if err := serveAnchorRelay(ctx, stderr, h, layout); err != nil {
+			fmt.Fprintln(stderr, "ataniq-render:", err)
+			return 1
+		}
+		return 0
+	}
+	if len(args) == 1 && args[0] == "egress" {
+		if err := serveEgress(ctx, stderr, h, layout, o.egress); err != nil {
 			fmt.Fprintln(stderr, "ataniq-render:", err)
 			return 1
 		}

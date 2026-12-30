@@ -35,7 +35,7 @@
 //	check-bind-sources  every source walked to without a link (rule G1)
 //	launch            the plan's argument vector, through the Launcher
 //	read-report       the probe's one report line
-//	outside-checks    the outside half of the assertions, the judgement, the waiver
+//	outside-checks    the outside half of the assertions, the judgement (with a waiver only in a build with the ataniq_canary tag)
 //	stop              only after a failure: the child is stopped and reaped
 //	report-trailing   nothing followed the report line
 //	cleanup           the canary, the FIFO and its folder, the bound folder
@@ -69,11 +69,12 @@
 //
 // Built with the tag (canary_linux.go), canary mode adds the root check and
 // the layout-role rule to modeGate, and its judgement excuses assertion 10
-// when it was not checked, and nothing else: any other result that is failed,
-// not checked or missing, a failed assertion 10 and a missing or doubled one
-// refuse the start. Started then says the waiver was applied and carries the
-// waiver's text (canaryroot.WaiverText). With canary false the tagged build
-// judges as the untagged one does.
+// when it was not checked because no store was given, and nothing else: a store
+// whose lookup fails, any other result that is failed, not checked or missing,
+// a failed assertion 10 and a missing or doubled one refuse the start. Started
+// then says the waiver was applied and carries the waiver's text
+// (canaryroot.WaiverText). With canary false the tagged build judges as the
+// untagged one does.
 //
 // # Assertion 9
 //
@@ -125,6 +126,7 @@ import (
 	"ataniq/internal/leadsandbox/mountpoints"
 	"ataniq/internal/leadsandbox/plan"
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // The descriptor numbers Run gives the plan. They are constants of the
@@ -177,6 +179,9 @@ type attempt struct {
 	// waiver is the text of the waiver modeJudge applied, or "" when none was.
 	waiver string
 
+	// machineID is the lead's machine id, "" for an identity that shows none.
+	machineID string
+
 	closed bool
 
 	// hook is the port the step hook-port opened, kept before any check of it.
@@ -227,7 +232,8 @@ type Options struct {
 	// for the start's runtime, version and profile digest. It is the holder's
 	// trust input, not an effect of the host. Without it assertion 10 is not
 	// checked and the start is refused at outside-checks, unless the canary
-	// waiver of a build with the ataniq_canary tag excuses it.
+	// waiver of a build with the ataniq_canary tag excuses it. With a store
+	// that waiver never applies, also when the lookup fails.
 	Records assert.QualificationRecords
 	// Release is the release seam of release.go. The scratch sequence has no
 	// release channel, so a seam given to Run or RunWith refuses the start
@@ -254,7 +260,13 @@ func RunWith(ctx context.Context, in Inputs, sys System, launch Launcher, opts O
 	if err := modeGate(in, sys); err != nil {
 		return Started{}, err
 	}
-	a := &attempt{ctx: ctx, in: in, sys: sys, launch: launch, opts: opts}
+	// A scratch start has no workspace of its own: its state root stands for
+	// it, one for each lead's project and role.
+	id, err := in.leadMachineID(in.StateRoot, sys.Assert())
+	if err != nil {
+		return Started{}, fmt.Errorf("sandboxstart: refused before any step: %w", err)
+	}
+	a := &attempt{ctx: ctx, in: in, sys: sys, launch: launch, opts: opts, machineID: id}
 	return a.execute()
 }
 
@@ -409,6 +421,11 @@ func (a *attempt) validate() error {
 		// no layout to pin it to.
 		return inputsErr("sources.render_gate_dir", "is given for a scratch start; only a managed start binds the render gate")
 	}
+	if n := a.in.Network; n != "" && n != sandboxnet.PolicyOpen {
+		// The unit of a scratch or canary start has no address filter, so the
+		// name of another policy, in the digest and the plan, would be false.
+		return inputsErr("network policy", "is not open; the unit of a scratch start has no address filter")
+	}
 	pin, err := a.in.trial(a.uid, a.gid)
 	if err != nil {
 		return err
@@ -450,12 +467,18 @@ func (in Inputs) trial(uid, gid uint32) (profile.Inputs, error) {
 			return profile.Inputs{}, err
 		}
 	}
+	// The lead's machine id is not known yet: any id of its form will do here.
+	machineID := ""
+	if pin.Identity.UserPlaces() {
+		machineID = trialMachineID
+	}
 	if _, err := assert.NewSpec(pin, []profile.EnvVar{{Name: "PWD", Value: profile.TreeInside(pin.Project)}}, assert.HostFacts{
 		HolderPaths:    in.holderPaths(pin),
 		LoopbackTCP:    "127.0.0.1:1",
 		AbstractSocket: "ataniq-start-trial",
 		ProviderHost:   in.ProviderHost,
 		ManagedMarker:  in.Sources.ManagedMarker,
+		MachineID:      machineID,
 	}); err != nil {
 		return profile.Inputs{}, err
 	}
@@ -567,7 +590,8 @@ func (a *attempt) recordWalk(step string, rep mountpoints.Report, err error) {
 }
 
 // resolv derives the resolv.conf from the host's and writes it into the bound
-// folder. A derivation that is refused (only loopback servers) ends the start.
+// folder, with the files and the empty covers of the identity mode "user". A
+// derivation that is refused (only loopback servers) ends the start.
 func (a *attempt) resolv() error {
 	res, err := a.sys.DeriveResolv()
 	if err != nil {
@@ -578,7 +602,10 @@ func (a *attempt) resolv() error {
 		return err
 	}
 	a.bound = b
-	return b.WriteResolv(res.Content)
+	if err := b.WriteResolv(res.Content); err != nil {
+		return err
+	}
+	return writeIdentityFiles(b, a.pin, a.machineID)
 }
 
 // resolveSources resolves every bind source with its links evaluated. A source
@@ -709,6 +736,7 @@ func (a *attempt) writeSpec() error {
 		HolderPaths: a.holderPaths(),
 		LoopbackTCP: a.canary.TCP, LoopbackTCP2: a.canary.TCP2, AbstractSocket: a.canary.Abstract,
 		ProviderHost: a.in.ProviderHost, ManagedMarker: a.in.Sources.ManagedMarker,
+		MachineID: a.machineID,
 	}
 	sys := a.sys.Assert()
 	// Without the identities of the owner and holder paths (and of their
@@ -878,7 +906,12 @@ func (a *attempt) outsideChecks() error {
 	})
 	full := a.report.With(results...)
 	a.results = full.Results
-	waiver, problems := modeJudge(full, a.spec, a.in)
+	// The canary waiver covers a start for which there is no record store. A
+	// store that was given and gave no answer also leaves assertion 10 not
+	// checked, so the judgement is told of canary mode only without one.
+	in := a.in
+	in.Canary = in.Canary && a.opts.Records == nil
+	waiver, problems := modeJudge(full, a.spec, in)
 	if len(problems) > 0 {
 		return fmt.Errorf("the report does not allow a start: %s", strings.Join(problems, "; "))
 	}

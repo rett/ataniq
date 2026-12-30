@@ -4,6 +4,7 @@ package sandboxstart
 
 import (
 	"ataniq/internal/hostlayout"
+	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/assert"
 )
 
@@ -14,6 +15,13 @@ import (
 // assertion-10 before it releases an excused start, and refuses one whose
 // request carries another text. The scratch sequence keeps modeJudge and
 // excuses nothing in this build.
+
+// A proof event alone cannot grant the exception. Require the command's
+// dev release to confirm the waiver for this launch before any host check.
+func devProofAllowed(c *HolderConfig) bool {
+	r, ok := c.Release.(interface{ WaivesLaunchSpec(wire.LaunchBinding) bool })
+	return ok && r.WaivesLaunchSpec(c.Binding)
+}
 
 const (
 	// DevWaiverText is the text of the excuse, which the release request

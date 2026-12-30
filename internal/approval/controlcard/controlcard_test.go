@@ -804,12 +804,27 @@ func TestContentIsChecked(t *testing.T) {
 		"a workspace with a new line":       func(c *Card) { c.Start.Workspace = "a\nb" },
 		"no budget":                         func(c *Card) { c.Start.Budget = "" },
 		"a bad provider":                    func(c *Card) { c.Start.Provider.Name = "" },
+		"a capital in the name":             func(c *Card) { c.Start.Provider.Name = "Example" },
+		"a capital in the class":            func(c *Card) { c.Start.Provider.Class = "Ask" },
+		"no mode":                           func(c *Card) { c.Start.Provider.PermissionMode = "" },
+		"a spaced mode":                     func(c *Card) { c.Start.Provider.PermissionMode = "a b" },
+		"an underscore in the mode":         func(c *Card) { c.Start.Provider.PermissionMode = "a_b" },
+		"a letter outside ASCII":            func(c *Card) { c.Start.Provider.PermissionMode = "a\u212ab" },
+		"a mode of 33 bytes":                func(c *Card) { c.Start.Provider.PermissionMode = strings.Repeat("A", 33) },
 	}
 	for name, change := range start {
 		c := mustDecode(t, mustEncode(t, sampleStart()))
 		change(&c)
 		if _, err := Encode(c); err == nil {
 			t.Errorf("a start with %s was accepted", name)
+		}
+	}
+	// The mode is the provider's own name: a capital is kept, byte for byte.
+	for _, mode := range []string{"sampleEdits", "ABCDEFGHIJKLMNOPQRSTUVWXYZ-a0z9b"} {
+		c := sampleStart()
+		c.Start.Provider.PermissionMode = mode
+		if got := mustDecode(t, mustEncode(t, c)).Start.Provider.PermissionMode; got != mode {
+			t.Errorf("the mode %q came back as %q", mode, got)
 		}
 	}
 	// The card is not larger than its cap in the worst case of its caps.

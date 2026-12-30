@@ -594,18 +594,27 @@ func (s *session) roleFrame(payload []byte) *outcome {
 	// holder says every writer change once in a Notice of its own, and the
 	// cockpit must not show it twice. A frame that takes the writer role away
 	// also fences what is queued.
+	//
+	// A frame that gives the role back lifts the fence before the status says
+	// writer: a sink that sees the writer status finds the queue open, and a
+	// key typed at that moment is sent. Until the status changes, a sink gets
+	// no connection from inputConnLocked, so only a sink that took the
+	// connection before the role was lost can push in between, and the holder
+	// already counts this client as the writer when it sends this frame. The
+	// other order is kept for a loss: the status says viewer first, and the
+	// fence follows.
 	s.writer = ri.WriterName
+	if ri.Role == wire.RoleWriter {
+		s.cn.q.unfence()
+	}
 	lost := false
 	c.mutate(func() {
 		lost = c.role == wire.RoleWriter && ri.Role != wire.RoleWriter
 		c.role = ri.Role
 		c.st.Role = terminalconsole.LiveRole(ri.Role)
 	})
-	switch {
-	case lost:
+	if lost {
 		s.writerLost()
-	case ri.Role == wire.RoleWriter:
-		s.cn.q.unfence()
 	}
 	return nil
 }

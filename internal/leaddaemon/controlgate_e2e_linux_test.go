@@ -245,7 +245,7 @@ func init() {
 		info, ref := r.raise(cgOwner, conn, "tools", "web")
 
 		st, err := link.ControlState(dctx)
-		if err != nil || len(st.Desks) != 2 || len(st.Pending) != 1 || st.Pending[0].ID != ref.ID || len(st.Credentials) != 1 {
+		if err != nil || len(st.Desks) != 2 || len(st.Pending) != 1 || st.Pending[0].ID != ref.ID || st.Pending[0].Code != info.Code || len(st.Credentials) != 1 {
 			t.Fatalf("state %+v %v", st, err)
 		}
 		card, err := link.ControlCard(dctx, ref.ID)

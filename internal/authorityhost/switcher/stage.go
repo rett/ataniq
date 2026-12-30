@@ -8,6 +8,8 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -16,7 +18,7 @@ import (
 // releases/ and outside any folder a release is fetched into. Each stage is
 // a new folder in it, <id>.<16 hex digits>, that stays once the stage passes
 // (for the owner to sign, then to switch from); nothing but the owner's own
-// cleaning removes one that passed.
+// cleaning removes one that passed. Status names the releases that have one.
 const StageDir = "stage"
 
 // maxSummaryUnits bounds the services the summary of a stage names.
@@ -53,7 +55,9 @@ const maxSummaryUnits = 8
 // an archive alone takes, is the SHA-256 of the
 // archive the stage read: the stage compares the two itself, as soon as the
 // archive is read, and fails with CodeBuilderDigestMismatch when they
-// differ. With a match every change is expected (the archive is what the
+// differ; a --from that is no regular file any more when it is opened fails
+// it with CodeFileChanged, so a digest that was given is never dropped.
+// With a match every change is expected (the archive is what the
 // tagged source builds); the summary says which applied. Any other added,
 // changed or removed path, in any folder, fails the stage with
 // CodeCompareFailed, naming the path: it needs a matching second build. A
@@ -91,8 +95,8 @@ func (s *Switcher) Stage(arg string) int {
 			return ExitUsage
 		}
 		// Only an archive has the digest a second builder's is compared
-		// with; the archive is found again below, and its digest is
-		// compared once it is read.
+		// with; the archive is found again below, where anything else
+		// fails the stage, and its digest is compared once it is read.
 		if seen, err := os.Lstat(s.cfg.From); err != nil || !seen.Mode().IsRegular() {
 			s.errorf("--second-builder-digest is only for a stage from a release archive: --from %s is not a regular file", q(s.cfg.From))
 			return ExitUsage
@@ -162,7 +166,9 @@ func (s *Switcher) Stage(arg string) int {
 	defer parent.Close()
 	parentPath := filepath.Join(s.stateDir(), StageDir)
 	// An archive is a regular file; anything else is opened as a folder,
-	// which refuses what is neither.
+	// which refuses what is neither. With a second builder's digest there
+	// must be an archive to compare it with: a --from that was swapped
+	// since the first look, above, fails here, before it is opened.
 	var src *os.Root
 	var archive *os.File
 	if seen, err := os.Lstat(s.cfg.From); err == nil && seen.Mode().IsRegular() {
@@ -178,6 +184,8 @@ func (s *Switcher) Stage(arg string) int {
 				return s.stageFailed(err)
 			}
 		}
+	} else if s.cfg.SecondBuilderDigest != "" {
+		return s.stageFailed(failf(CodeFileChanged, "--from %s is no longer the regular file it was when the stage began, so there is no archive to compare the second builder's digest with", q(s.cfg.From)))
 	} else {
 		if src, err = openIncoming(s.cfg.From); err != nil {
 			return s.stageFailed(err)
@@ -309,22 +317,28 @@ func (s *Switcher) stageCounter(id ReleaseID) (string, uint64, error) {
 	return line, highest, err
 }
 
-// openStageParent opens StageDir in the state folder, which lockWith
-// opened and checked from the root down (see openTrusted), making StageDir
-// with mode 0700 when it is missing; never the state folder itself. StageDir
-// must be a real folder, trusted as the state folder is, and of mode 0700.
+// openStageParent opens StageDir for a stage (see openStageDir), making it
+// with mode 0700 when it is missing; never the state folder itself.
 func (s *Switcher) openStageParent() (*os.Root, error) {
-	full := filepath.Join(s.stateDir(), StageDir)
-	info, err := s.stateRoot.Lstat(StageDir)
-	if errors.Is(err, fs.ErrNotExist) {
+	if _, err := s.stateRoot.Lstat(StageDir); errors.Is(err, fs.ErrNotExist) {
 		if err = s.stateRoot.Mkdir(StageDir, 0o700); err == nil {
 			// The umask cannot widen 0700, but may narrow it.
 			err = s.stateRoot.Chmod(StageDir, 0o700)
 		}
-		if err == nil || errors.Is(err, fs.ErrExist) {
-			info, err = s.stateRoot.Lstat(StageDir)
+		if err != nil && !errors.Is(err, fs.ErrExist) {
+			return nil, err
 		}
 	}
+	return s.openStageDir()
+}
+
+// openStageDir opens StageDir in the state folder, which lockWith opened and
+// checked from the root down (see openTrusted), and makes nothing: a missing
+// StageDir is fs.ErrNotExist. It must be a real folder, trusted as the state
+// folder is, and of mode 0700.
+func (s *Switcher) openStageDir() (*os.Root, error) {
+	full := filepath.Join(s.stateDir(), StageDir)
+	info, err := s.stateRoot.Lstat(StageDir)
 	if err == nil {
 		err = s.trusted(full, info, true)
 	}
@@ -353,6 +367,46 @@ func newStageName(id ReleaseID) (string, error) {
 		return "", err
 	}
 	return id.Name + "." + hex.EncodeToString(b[:]), nil
+}
+
+// stagePattern is the form of a name newStageName makes; its first group is
+// still to be parsed as a release id.
+var stagePattern = regexp.MustCompile(`^(.+)\.[0-9a-f]{16}$`)
+
+// keptStages is the releases that have a stage in StageDir, each once and
+// sorted: the ids of the names newStageName makes. A name of another form is
+// no stage and is passed over. It reads the names only, opens no stage and
+// makes nothing; without StageDir there is none.
+func (s *Switcher) keptStages() ([]string, error) {
+	parent, err := s.openStageDir()
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	defer parent.Close()
+	d, err := parent.Open(".")
+	if err != nil {
+		return nil, err
+	}
+	defer d.Close()
+	names, err := d.Readdirnames(-1)
+	if err != nil {
+		return nil, err
+	}
+	var ids []string
+	for _, name := range names {
+		m := stagePattern.FindStringSubmatch(name)
+		if m == nil {
+			continue
+		}
+		if id, err := ParseID(m[1]); err == nil {
+			ids = append(ids, id.Name)
+		}
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids), nil
 }
 
 // stageContent checks a stage's copy as the switch checks a release before

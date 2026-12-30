@@ -1,0 +1,8 @@
+remove-kit record 1
+project alpha
+line project=alpha holder=ataniq-dev-h01:911:911 workload=ataniq-dev-w01:921:921 workspace=/srv/devlaunch-sample/alpha memory=4294967296 swap=0 tasks=512
+holder ataniq-dev-h01 911 911
+workload ataniq-dev-w01 921 921
+commits collected
+recordings delete
+upstream /srv/devlaunch-sample/upstream/alpha.git

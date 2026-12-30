@@ -66,6 +66,18 @@ type Layout struct {
 	// WitnessGuard is the witness's guard folder.
 	WitnessGuard string
 
+	// RecordingsDir is the lasting folder of the managed leads' screen
+	// recordings, with one folder per project below it. It lies outside every
+	// launch folder, workspace and configuration folder, and no other folder
+	// of the layout lies in it. No bind of a managed start may reach it: the
+	// managed holder gives it to the sandbox start as a holder path
+	// (sandboxstart HolderConfig.RecordingsDir), and the launcher's workload
+	// vector names it to the probe (--recordings, WorkloadConfig.RecordingsDir).
+	RecordingsDir string
+	// RecordingSwitchDir is the root-owned folder of the recording switch,
+	// with one file per project, below ConfigDir.
+	RecordingSwitchDir string
+
 	// RenderStateDir is the render broker's state folder.
 	RenderStateDir string
 	// RenderSocketDir is the folder of the render broker's socket.
@@ -86,6 +98,13 @@ type Layout struct {
 	RenderAnchorRelayUser string
 	// RenderAnchorRelayUnit is the relay's service unit.
 	RenderAnchorRelayUnit string
+	// RenderEgressUser is the account of the managed leads' egress proxy.
+	RenderEgressUser string
+	// RenderEgressUnit is the egress proxy's service unit.
+	RenderEgressUnit string
+	// RenderEgressSocketUnit is the egress proxy's socket unit, which listens
+	// on the host's loopback.
+	RenderEgressSocketUnit string
 	// RenderSignersPath is the signers file for owner-signed render budgets.
 	RenderSignersPath string
 	// RenderPacksDir is the root-owned folder of the render broker's

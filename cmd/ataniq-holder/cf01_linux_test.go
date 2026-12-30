@@ -116,8 +116,15 @@ func TestCF01(t *testing.T) {
 		}
 		// The rig itself holds the stand-in daemon's lock, and the fixture
 		// makes the launch's empty hook folder, as the launcher does: that is
-		// the baseline, taken once both exist.
-		f := newMFixIn(t, newMHostIn(t, filepath.Join(r.root, "managed")))
+		// the baseline, taken once both exist. The temporary folder is
+		// resolved first, as newMHost does: the holder refuses a recordings
+		// folder reached through a link (checkRecordingsFolder), so the case
+		// must not depend on whether the temporary folder is one.
+		realRoot, err := filepath.EvalSymlinks(r.root)
+		if err != nil {
+			t.Fatal(err)
+		}
+		f := newMFixIn(t, newMHostIn(t, filepath.Join(realRoot, "managed")))
 		base := found()
 		if !f.underTag(f.lineArgs()...) {
 			f.refusedWith(codeNotReady, f.lineArgs()...)

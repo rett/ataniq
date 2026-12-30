@@ -7,7 +7,9 @@ import (
 	"strings"
 	"testing"
 
+	"ataniq/internal/exchange/clonecheck"
 	"ataniq/internal/exchange/gitenv"
+	"ataniq/internal/exchange/safefs"
 )
 
 // leadClone is a lead's clone, a plain repository with a working tree, at
@@ -240,6 +242,109 @@ func TestCheckLeadTree(t *testing.T) {
 		write("objects/info/alternates", "SECRET-NAME\n")(t, c)
 		if err := checkLeadTree(c.state, c.role); err == nil || strings.Contains(err.Error(), "SECRET") || strings.Contains(err.Error(), c.state) {
 			t.Errorf("error = %v", err)
+		}
+	})
+}
+
+// TestLeadTreeListIsCloneCheck plants each case inside a clone and holds that
+// the owner side (checkLeadTree, from the state root) and the serving side
+// (clonecheck.Check, from a root on the clone) refuse it with the same
+// reason, and that a plain clone passes both ways.
+func TestLeadTreeListIsCloneCheck(t *testing.T) {
+	g := needGit(t)
+	inGit := func(c *leadClone, rel string) string { return filepath.Join(c.gitDir(), rel) }
+	mkdirs := func(t *testing.T, p string) {
+		if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write := func(rel, text string) func(*testing.T, *leadClone) {
+		return func(t *testing.T, c *leadClone) {
+			mkdirs(t, inGit(c, rel))
+			if err := os.WriteFile(inGit(c, rel), []byte(text), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	link := func(rel string) func(*testing.T, *leadClone) {
+		return func(t *testing.T, c *leadClone) {
+			mkdirs(t, inGit(c, rel))
+			if err := os.Symlink("/nonexistent/x", inGit(c, rel)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	folder := func(rel string) func(*testing.T, *leadClone) {
+		return func(t *testing.T, c *leadClone) {
+			if err := os.MkdirAll(inGit(c, rel), 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	remove := func(rel string) func(*testing.T, *leadClone) {
+		return func(t *testing.T, c *leadClone) {
+			if err := os.RemoveAll(inGit(c, rel)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	swap := func(rel string) func(*testing.T, *leadClone) {
+		return func(t *testing.T, c *leadClone) { swapForLink(t, c.state, "leads/coder/tree/.git/"+rel) }
+	}
+	file := func(rel string) func(*testing.T, *leadClone) {
+		return func(t *testing.T, c *leadClone) { remove(rel)(t, c); write(rel, "")(t, c) }
+	}
+	for name, plant := range map[string]func(*testing.T, *leadClone){
+		".git a symlink":            func(t *testing.T, c *leadClone) { swapForLink(t, c.state, "leads/coder/tree/.git") },
+		".git a file":               file("."),
+		".git missing":              remove("."),
+		".git/objects a symlink":    swap("objects"),
+		".git/objects a file":       file("objects"),
+		".git/objects missing":      remove("objects"),
+		"alternates":                write("objects/info/alternates", "/elsewhere/objects\n"),
+		"alternates a symlink":      link("objects/info/alternates"),
+		"alternates a folder":       folder("objects/info/alternates"),
+		"http alternates":           write("objects/info/http-alternates", "http://example.invalid/\n"),
+		"http alternates a symlink": link("objects/info/http-alternates"),
+		"objects/info a symlink":    swap("objects/info"),
+		"objects/info a file":       file("objects/info"),
+		"commondir":                 write("commondir", "../elsewhere\n"),
+		"commondir a symlink":       link("commondir"),
+		"gitdir":                    write("gitdir", "/elsewhere/.git\n"),
+		"shallow":                   write("shallow", ""),
+		"shallow a symlink":         link("shallow"),
+		"shallow a folder":          folder("shallow"),
+	} {
+		t.Run(name, func(t *testing.T) {
+			c := newLeadClone(t, g, t.TempDir(), "coder")
+			plant(t, c)
+			owner := checkLeadTree(c.state, c.role)
+			root, err := safefs.OpenRoot(c.tree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer root.Close()
+			serving := clonecheck.Check(root, ".")
+			if !errors.Is(owner, ErrHostileTree) || !errors.Is(serving, clonecheck.ErrHostile) {
+				t.Fatalf("the owner side says %v, the serving side %v; want both refused", owner, serving)
+			}
+			if want := ErrHostileTree.Error() + ": " + serving.Error(); owner.Error() != want {
+				t.Errorf("the owner side says %q, want %q", owner, want)
+			}
+		})
+	}
+	t.Run("a plain clone passes both ways", func(t *testing.T) {
+		c := newLeadClone(t, g, t.TempDir(), "coder")
+		root, err := safefs.OpenRoot(c.tree)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer root.Close()
+		if err := checkLeadTree(c.state, c.role); err != nil {
+			t.Errorf("checkLeadTree = %v", err)
+		}
+		if err := clonecheck.Check(root, "."); err != nil {
+			t.Errorf("clonecheck.Check = %v", err)
 		}
 	})
 }

@@ -150,6 +150,12 @@ func TestSettleWritesTheRepliesInEmulatorOrderBeforeItReturns(t *testing.T) {
 	waitScreen(t, s, "READY")
 	fenced(t, s, func(f Fenced) {
 		writeFrozen(t, f, "g")
+		// The agent's report of the byte and its two queries are all held, not
+		// applied, before Settle starts: a Settle that began while the agent
+		// had not yet read the byte would see a quiet agent and return at once.
+		// Only Settle applies them and writes the replies.
+		held := int64(len("RX:67\r\n" + testQuery + testDA1))
+		until(t, "the agent's output to be held", func() bool { return s.unapplied.Load() >= held })
 		settle(t, f, 0, 100*time.Millisecond, 5*time.Second)
 		if n := h.calls.Load(); n != 1 {
 			t.Errorf("the hook was called %d times, want 1", n)
@@ -179,6 +185,10 @@ func TestSettleWritesMoreRepliesThanTheTerminalBuffersWithoutWaitingForItsOwnLoc
 	waitScreen(t, s, "READY")
 	fenced(t, s, func(f Fenced) {
 		writeFrozen(t, f, "g")
+		// All the agent's queries are held before Settle starts, as in the test
+		// above, so that Settle is what makes and writes every reply.
+		held := int64(len("RX:67\r\n") + queries*len(testDA1))
+		until(t, "the agent's output to be held", func() bool { return s.unapplied.Load() >= held })
 		begin := time.Now()
 		settle(t, f, 0, 100*time.Millisecond, 30*time.Second)
 		if took := time.Since(begin); took > 20*time.Second {

@@ -6,7 +6,8 @@ the daemon, and for the owner, who must know what is established and what is
 not.
 
 The library is provisional and unqualified. It is built from recorded screens
-of one version of each agent. No live qualification of this code has been run.
+of two versions of claude and one of codex. No live qualification of this code
+has been run.
 
 ## What this is
 
@@ -15,14 +16,23 @@ a terminal, and to submit it. Doing that blind can answer an approval dialog,
 join the message to the owner's half-typed draft, or send Enter into the wrong
 screen. The library puts a message in only when the screen shows that the lead
 is idle, and presses Enter only when the screen then shows the message in the
-composer. When it cannot tell, it writes nothing, or it leaves the pasted text
-where it is and does not press Enter.
+composer. When it cannot tell, it writes nothing of the message, or it leaves the
+pasted text where it is and does not press Enter. Before the paste it can also
+take its caller's own earlier text out of the composer, where a paste that got no
+Enter is still in it. That is switched off for every version (see
+[Removing the caller's own text](#removing-the-callers-own-text)).
 
 It is a library only. No daemon, no holder and no command uses it yet, except in
-a build with the `ataniq_canary` tag, under `--canary`: there the holder
-delivers one message through the fence and the daemon sends one message per
-epoch, with no queue (see [the canary slice guide](canary-slice.md)). Release
-builds do not contain that. The scratch-only holder of
+two builds. In a build with the `ataniq_canary` tag, under `--canary`, the
+holder delivers one message through the fence and the daemon sends one message
+per epoch, with no queue (see [the canary slice guide](canary-slice.md)). In a
+build with the `ataniq_devlaunch` tag, the managed holder attaches the
+status-report hook to every session, and delivers the daemon's desk sends
+through the fence only for a start that its send table takes. That table has
+one row, on trial, for the Claude lead of the dev agent kit (see
+[The send table](#the-send-table) and
+[the lead holder guide](lead-holder.md#in-a-dev-launch-build)). Release builds
+contain neither. The scratch-only holder of
 [the lead holder guide](lead-holder.md) answers an `inject` request with
 `disabled`, and the daemon skeleton of
 [the lead daemon guide](lead-daemon.md) has no queue and delivers nothing.
@@ -33,7 +43,7 @@ The packages are:
 
 | Package | What it does |
 | --- | --- |
-| `internal/inject/osc7501` | Reads the OSC 7501 status reports of the agents, builds the reply to claude's support query, and keeps the last report. |
+| `internal/inject/osc7501` | Reads the OSC 7501 status reports of the agents, builds the reply to claude's support query, and keeps the session's last report and its open tasks. |
 | `internal/inject/screen` | Reads a text snapshot of the agent's screen: composer, dialog marks, footer and the rest. |
 | `internal/inject/title` | Reads the window title of the agent. |
 | `internal/inject/idle` | Holds the tested table, and joins the three readings into one classification. |
@@ -73,11 +83,15 @@ These are the nine rules, with the place that enforces each.
    `command.EdgeAllowed` and `Machine.Submit` enforce the edges and the caps.
    A refused message is journaled with its reason and the sender.
 6. **Ataniq never sends a key to an approval prompt it can see.** `Deliver`
-   writes nothing when the report is `blocked` or the screen shows a dialog the
+   writes no paste when the report is `blocked` or the screen shows a dialog the
    recognisers read (the first check), and writes no Enter when a dialog is
-   there after the paste (the second check). A dialog that opens after the
-   second check is not seen; see [Limits](#limits-and-what-is-not-established). The only bytes it ever writes are one bracketed paste
-   and, at most once, one carriage return. `idle.Classifier.Classify` gives
+   there after the paste (the second check). It looks for a dialog before each
+   removal key too. A dialog that opens after the last reading before a write is
+   not seen; see [Limits](#limits-and-what-is-not-established). The only bytes it
+   ever writes are one bracketed paste and, at most once, one carriage return;
+   and, before the paste, the removal key of the version, which is empty for every
+   version (see [Removing the caller's own text](#removing-the-callers-own-text)).
+   `idle.Classifier.Classify` gives
    `blocked` for a `blocked` report or a dialog on the alternate screen,
    whatever else it reads except an ended process, which gives `ended`.
 7. **Never write Enter unless the composer is known to be idle and known to
@@ -92,7 +106,7 @@ These are the nine rules, with the place that enforces each.
    and version up with `idle.Lookup` before it takes the input lock, and a
    pair that is not in the table gives `untested version` with the session
    untouched. `screen.For` and `title.For` read the same table and know the same
-   two pairs and no other. `command` records the refusal as
+   three pairs and no other. `command` records the refusal as
    `untested-version`.
 
 ## The tested table
@@ -101,47 +115,80 @@ These are the nine rules, with the place that enforces each.
 | --- | --- | --- | --- |
 | claude | 2.1.325 | | `claude-code` |
 | codex | 0.169 | 0.169.0 | `codex` |
+| claude | 2.1.351 | | `claude-code` |
+
+A row says that a version can be read. Whether a message may be sent to it is a
+second question only in the dev launch build: its managed holder also asks the
+[send table](#the-send-table), which is apart from this one and has one row, a
+candidate for claude 2.1.351. A canary build does not
+ask the send table. There a row of this table is all that lets the fence try a
+delivery on a version, and only its two checks then decide what is written. For
+a live agent with `inject` on, the canary's config takes no `footer_mode` but
+`manual` and `auto`, which 2.1.351 never shows, so such a delivery is refused as
+not idle. A holder that is given `--expected-mode acceptEdits`, by hand or for a
+stand-in, has no such guard. Pass A of the canary run does that: its stand-in
+replays two recorded screens of 2.1.351. That shows the plumbing with a stand-in,
+not a delivery to the live client.
 
 The table is one variable in `internal/inject/versions`, and `versions.Tested`
 returns it; `idle.Tested` returns the same rows. `title.For`, `screen.For` and
 `idle.Lookup` all look a runtime and version up there and keep only the rules
 of each runtime, so the packages cannot disagree about which versions are
-tested (a test checks it). Each entry also names its fixture set, the folder of
-recorded screens under `internal/inject/screen/testdata`, and the recording
-files of the titles and OSC 7501 reports, and a test checks that they exist.
+tested (a test checks it). The one thing kept for each version is the grammar of
+claude's footer and composer, in `internal/inject/screen/claude.go`. An entry
+can also say that its version may be idle with no report (`IdleWithoutReport`,
+true for claude 2.1.325 only), and it has a place for the key that removes text
+from the composer (`ClearKey`, empty for every version; see
+[Removing the caller's own text](#removing-the-callers-own-text)).
+Each entry also names its fixture set, the folder of recorded screens under
+`internal/inject/screen/testdata`, and the recording files of the titles and
+OSC 7501 reports, and a test checks that they exist.
 Any other runtime or version is refused. A neighbouring version is not guessed
 from: claude 2.1.326 and codex 0.170 are refused.
 
-"Tested" here means two things, and no more:
+"Tested" here means two things, and no more. For claude 2.1.351 only the first
+holds: no permission dialog of it was recorded and no paste into one was tried,
+because the profile it ran with denies a tool call instead of prompting.
 
 - The recognisers were built from recorded screens of these versions, and
   every recorded screen is replayed in the tests with the reading expected for
   it.
-- Two attended runs showed that both agents kept an open
-  approval dialog unchanged when a paste arrived with no Enter. The claude
-  dialog was a file write, and the codex dialog was a command to run. One run
-  for each agent.
+- Two attended runs, of claude 2.1.325 and codex 0.169, showed that both agents
+  kept an open approval dialog unchanged when a paste arrived with no Enter. The
+  claude dialog was a file write, and the codex dialog was a command to run. One
+  run for each agent.
 
-The attended runs, and every recorded screen, came from an earlier prototype
-holder and fence, not from this library, and used single-line messages only.
+The attended runs, and every recorded screen of claude 2.1.325 and codex 0.169,
+came from an earlier prototype holder and fence, not from this library, and used
+single-line messages only. The screens of claude 2.1.351 came from managed
+leads to which no message was sent, and from offline sessions into which keys and
+pastes were written without this library's fence.
 That prototype is not the `ataniq-holder` of
 [the lead holder guide](lead-holder.md), whose injection is a disabled stub
-except in a build with the `ataniq_canary` tag, under `--canary`, whose bridge
-is new code that has not run against a real agent either.
+except in a build with the `ataniq_canary` tag, under `--canary`, and in the
+managed holder of a build with the `ataniq_devlaunch` tag for a start its send
+table takes. Its bridge is new code that has not run against a real agent
+either.
 This library has never been run against a real agent. See
 [Limits](#limits-and-what-is-not-established).
 
 ### Adding a version
 
 A new version of a runtime is a table entry, recorded fixtures and a review. It
-is not an edit of the packages that read the agent.
+is not an edit of the packages that read the agent, except that a version of
+claude also has its own grammar.
 
 1. Record the screens, window titles and OSC 7501 reports of the new version
    from attended runs, with the screen recorder: a scratch lead whose config
    says `"record_screens": true` writes them, raw, into the `record` folder of
    its runtime folder, one pair in the fixture format for each distinct screen,
    and a sample every 3 seconds of a working screen that never stands still
-   (see [Recording screens](scratch-leads.md#recording-screens)). Scrub them by
+   (see [Recording screens](scratch-leads.md#recording-screens)). A managed
+   lead of the dev launch build records in the same form when root's capture
+   switch for its disposable project is on, into a new folder for each launch
+   below the project's folder of the recordings folder (see
+   [In a dev launch build](lead-holder.md#in-a-dev-launch-build)). Its holder
+   answers the status query, so the reports are recorded too. Scrub them by
    hand as [The fixtures](#the-fixtures) says, and delete the folder once the
    fixtures are made: a recording of the login screen holds a login URL and
    code. Put the screens in
@@ -152,11 +199,19 @@ is not an edit of the packages that read the agent.
 2. Replay them against the existing rules. Where the new version draws
    something the rules misread, that is a finding to review, with the fixture
    that shows it, before any rule changes. Never edit the rules of a runtime
-   for a version that has no fixtures.
+   for a version that has no fixtures. For claude, add one value to
+   `claudeGrammars` in `internal/inject/screen/claude.go`: the footers the
+   fixtures show, each with the names of the fixtures, the fewest columns,
+   whether a composer that holds something is recorded, and whether the footer
+   below such a composer still shows the working state. What is left out gets
+   the strict rule. Do not widen the grammar of another
+   version. A claude version without a grammar has no recogniser.
 3. Add the entry to `internal/inject/versions/versions.go`: runtime, version,
    any other spelling the runtime reports itself with, the app name of its
-   reports, its fixture set and its recording files. Add its row to the table
-   above. The tests of `versions` check that the fixture folder and the
+   reports, its fixture set and its recording files. Leave `IdleWithoutReport`
+   out unless the screen alone proves enough: without it `idle` needs a report.
+   Leave `ClearKey` out: a new version has no removal key.
+   Add its row to the table above. The tests of `versions` check that the fixture folder and the
    recordings exist, and the tests of `title`, `screen` and `idle` that all
    three know the entry.
 4. Review the change together with the fixtures. Where the run kit should use
@@ -167,6 +222,62 @@ is not an edit of the packages that read the agent.
 An entry is never added without its fixtures. Until it is, the version is
 untested and stays refused with `untested version`, as every unknown version
 does.
+
+## The send table
+
+`internal/inject/sendtable` says to which leads a message may be sent. Only the
+managed holder of a dev launch build asks it. A row counts only for a start that
+is equal to it in all five parts of its key:
+
+| Part | What it is |
+| --- | --- |
+| Runtime and version | Those of the lead's inputs. The version must be in the tested table. |
+| Permission mode | The mode the lead was started in. |
+| Managed settings | The SHA-256 of the managed settings file. |
+| Environment | The SHA-256 of the agent's own environment entries (`agent.env`) and of `TERM`, `COLORTERM` and `LANG`: the `NAME=VALUE` entries sorted, joined with a line feed, with one line feed at the end. |
+
+The environment is in the key because it decides what the client draws: without
+`CLAUDE_CODE_ACCESSIBILITY=1` the cursor is hidden and the lead never reads idle.
+`TZ` is not in it, since it differs by machine and only moves the text of a clock.
+The variables that the sandbox profile itself sets are not in it either. The key
+does not cover the client's own settings in the lead's home (its editor mode, status
+line or theme, for example) or the values of the model and effort arguments, which
+may also change what is drawn.
+
+A row is `qualified` or a `candidate`. A candidate is on trial and counts only in
+a dev launch build. The table has one row, a candidate: the managed Claude lead
+of the dev agent kit, claude 2.1.351 in the mode `acceptEdits`, with the
+[dev profile's settings file](../packs/claude/sandbox/dev/2.1.351/README.md) and
+the environment the kit writes. A change of that file or of that environment
+needs a new row. The profile's second settings file, the
+[work settings](../packs/claude/sandbox/dev/2.1.351/README.md#the-work-settings),
+has no row, so a lead with it takes no message yet. A row for it needs an attended
+check of its own.
+
+The row is per profile, not per project: under a phase 2 waiver every lead that
+matches the key counts, the lead of a project the owner keeps included. No code
+holds sending to an attended sitting or to a disposable project. The owner's
+approval of a control window that allows sending is the only gate. Until the
+attended message sitting has passed, no such window is approved for a project the
+owner keeps.
+
+What stays refused:
+
+- Every release, canary and owner channel build gets nothing from this table.
+- Every other version, permission mode, settings file or environment, a lead
+  started before the kit set the visible cursor included, and a launch whose
+  capture part was not taken.
+- A lead of the row's own kind that works, has a task open, reports an error,
+  shows another mode, is narrower than 80 columns, holds text in its composer, or
+  rests under a finished line with hours or a weekday (see
+  [Why nothing can be sent until a person acts](#why-nothing-can-be-sent-until-a-person-acts)).
+
+One limit is not a refusal. A survey, a notice of a signed-in session or an
+indented question above a blank composer is not recorded and reads idle. Until
+such a screen is recorded, messages are to be sent in attended sittings only, a rule
+for the owner that no code enforces (see
+[What must be checked live before use](#what-must-be-checked-live-before-use)).
+The removal of the caller's own text stays off, and a message approves nothing.
 
 ## Idle classification
 
@@ -188,7 +299,18 @@ order, for both runtimes:
    followed.
 4. A screen the recogniser does not know, or a screen that is not the
    alternate screen, gives `unknown`.
-5. The rules of the runtime, below.
+5. An open background task gives `working`. Tasks are known from the reports
+   that carry an `id` (see [OSC 7501](#osc-7501)). This holds whatever the
+   session's own report says, with no report of the session, and while the
+   screen hides the state. A task that is `blocked` gives `working`
+   too: that is the task's state, not the session's.
+6. The rules of the runtime, below.
+
+The report signal says what the session's report says. Its detail adds the
+number of open tasks and one id, cut to 16 bytes, for example
+`app claude-code; 3 open tasks: b5en3r2bz and 2 more`. It never holds a task's
+title or message. With the mark described under [OSC 7501](#osc-7501) the number
+has a plus sign: `1+ open tasks`.
 
 The state is `idle` only when every signal required for the runtime says so.
 `Classification.ComposerEmpty` is separate: a composer that holds the owner's
@@ -200,7 +322,7 @@ emptiness itself.
 | Signal | Role | What it says |
 | --- | --- | --- |
 | Screen recogniser | Required | The composer at its place, the cursor in it, the footer showing the expected mode, no dialog mark, no background task, no working line. The caller names the mode in `Input.ExpectedMode`; an empty one never matches. |
-| OSC 7501 report | Only vetoes | `working` gives `working`; `error` and `clear` give `unknown`; `idle`, `done` or no report at all leave the screen's answer. |
+| OSC 7501 report | Only vetoes | `working` gives `working`; `error` and `clear` give `unknown`; `idle`, `done` or no report at all leave the screen's answer. With an open task each of these gives `working`. |
 | Window title | Only vetoes | A busy glyph gives `working`. The glyph `✳` proves nothing: it shows both when idle and at an approval prompt. |
 
 A busy title, a working line or a background task gives `working`. With the
@@ -211,18 +333,164 @@ count on it.
 When a collapsed paste is in the composer, claude's footer says "paste again to
 expand" and shows neither the working hint, nor the shell count, nor a mode.
 The screen reading then has `StateHidden` true, and the state comes from the
-report: it is `idle` only with an `idle` or `done` report, and otherwise
-`unknown`. That `idle` sets `Classification.ReportOnly`: it rests on the report
-alone and does not rule out a background task. Only the fence's check after
-its own paste may accept it, and then only with a pasted-text marker that was
-not there before the paste. Every other consumer (a status, a notice, the
-check before a paste) must treat `ReportOnly` as not idle.
+report: with no open task it is `idle` only with an `idle` or `done` report, and
+otherwise `unknown`. That `idle` sets `Classification.ReportOnly`: it rests on
+the report alone and does not rule out a background task that no report showed.
+claude 2.1.325 was recorded with no report of a task. Two readings of the fence
+may accept it. The check after its own paste may, and then only for the text it
+pasted: with a pasted-text marker that was not there before the paste, or with the
+message in a composer that was empty before it, and nothing beside either. A look
+before a removal key may, and then only over the caller's own text (see
+[Removing the caller's own text](#removing-the-callers-own-text)). Every other
+consumer (a status, a notice, the check before a paste) must treat `ReportOnly` as
+not idle.
+
+### claude 2.1.351
+
+The signals and the vetoes are those of 2.1.325. The screens differ, and three
+sets of them are recorded. By default this version draws its own cursor and hides
+the terminal's: so it is on every screen of the first set, from a managed lead. The
+other two sets come from sessions started with `CLAUDE_CODE_ACCESSIBILITY=1`, which
+keeps the terminal's cursor visible. One is of a managed lead started with the agent
+kit's environment: at rest after a long turn and after an interrupted one, and at
+work, also with a background shell and after a background agent was started. The
+other was recorded offline: no login, a made-up key and no network, so no turn ever
+succeeded. The visible cursor stays visible in a menu too, so for this version it
+proves little. Its reading is therefore stricter:
+
+- **Footer.** Only these whole lines are known, each from a recorded screen. All
+  but the last give the mode `acceptEdits`:
+
+  | Footer line | Says |
+  | --- | --- |
+  | `⏵⏵ accept edits on (shift+tab to cycle)` | no working hint and no shell count |
+  | `⏵⏵ accept edits on (shift+tab to cycle) · ← for agents` | the same; known only over a composer that holds nothing |
+  | `⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt` | working |
+  | `⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt · ← for agents` | working |
+  | `⏵⏵ accept edits on · 1 shell · esc to interrupt · ↓ to manage` | working, with a background task |
+  | `⏵⏵ accept edits on · 1 shell · esc to interrupt · ← for agents · ↓ to manage` | working, with a background task |
+  | `⏵⏵ accept edits on · /tasks to see subagents · esc to interrupt` | working; nothing of a background task, because the line stays for a while after the agent has ended |
+  | `paste again to expand` | nothing, as for 2.1.325; known only with the pasted-text marker in the composer |
+
+  Any other line makes the screen unknown: another part, order or shell count,
+  the notice `ctrl+c again to exit`, and the lines of the manual and plan modes,
+  which were recorded and are left unknown. A resting line with a shell count or
+  with `/tasks` is not recorded, so it is unknown too. 2.1.325 does not know the
+  accept-edits lines, and this version does not know the mode lines of 2.1.325.
+- **Composer.** Text on one, two and three rows, blanks, a collapsed paste
+  (`[Pasted text #N +M lines]`) and the faint hints of an empty composer were
+  recorded and are read as for 2.1.325. A paste of three lines was shown as text
+  and one of six lines as the marker. Text on more rows is read too, by the same
+  rules, and is not recorded.
+- **The hidden working state.** As soon as the composer holds anything, blanks
+  included, the working hint and the agents hint leave the footer, also while the
+  client works. The footer is then the resting line to the letter. A shell count
+  was not recorded over such a composer, and is taken to leave it as well. So
+  `StateHidden` is true for every composer that holds something: text, a second
+  row, a paste, or blanks with the visible cursor in the composer but not at its
+  first input column. The working line, below, can still show that the client
+  works; that it is not there proves nothing. An `idle` there has `ReportOnly`
+  true and needs a usable
+  `idle` or `done` report. The mode is still shown, except under the paste footer,
+  and must be the expected one. The first check of the fence refuses such an
+  idle. The second check meets it after every paste, and accepts it with the
+  message or a new marker alone in the composer (see [The fence](#the-fence)). A
+  look before a removal key meets it too, and accepts it over the caller's own
+  text.
+- **The working line.** A client that works draws a line above the composer, on
+  every recorded screen, also over a filled composer:
+  `✽ Marinating… (2s · ↓ 142 tokens)`, or
+  `✻ Connection refused — … · retrying in 1s · attempt 3/10`, wrapped onto an
+  indented row. So the last block of rows above the composer is read. When it
+  starts at the first column with one of the signs `·`, `✢`, `✳`, `✶`, `✻`, `✽`
+  and the ASCII `*`, the client works. Blank rows and the hint at the right edge may
+  follow the block, and a menu that touches the composer is passed over. One form is
+  taken for rest, by its shape and with any verb, alone on its row:
+  `✻ Baked for 31s · done 11:17 AM`, and after a longer turn with 1 to 59 minutes
+  before the seconds, `✻ Cogitated for 10m 53s · done 2:32 PM`. Every other form
+  counts as working, so the line can only make a screen less idle: also one with
+  hours, and one with a weekday before the clock, which was recorded only further
+  up, over an older turn. The recorded interrupted turn left no such line. The fence
+  of the canary build takes the finished line with minutes for rest too, and that
+  build does not ask the send table.
+
+  Over a composer that holds something, this line and the report are all that stop
+  the Enter. So there every row of the bottom window (20 rows) counts, not the last
+  block alone: any row above the composer that starts at the first column with a
+  sign means that the client works, also with a tool line or an indented block
+  printed below it. Every recorded screen has the working line last, so this is a
+  precaution. The finished lines of older turns stay on the screen and are passed
+  over, in the forms above and with a weekday before the clock. Over an empty
+  composer the last block alone decides.
+
+  All of this holds for 2.1.351 only. 2.1.325 is read without this line, because its
+  footer shows the state, and no screen of it was recorded that works over a filled
+  composer.
+- **Menus.** Settings, help and the model picker have no rule line directly above
+  the last row, so their screens are unknown. The two start questions (the folder,
+  a key in the environment) are not on the alternate screen and are unknown too.
+  They show none of the dialog marks of 2.1.325. The menus of commands and of
+  file names open above the composer and leave it in place. Their rows are not
+  read. What is read is the composer. With a typed `/` in it, it is not empty and
+  holds no message, so nothing is pasted and no Enter is written. During the menus
+  and panels the session's report stays `idle`: the screen is what refuses them.
+  A menu that the pasted message itself opens is not refused; see "A menu that a
+  paste opens" under [Limits](#limits-and-what-is-not-established).
+- **Width.** A screen of fewer than 80 columns, the width of every recorded one,
+  is unknown. A working footer that is cut at the right edge can be the resting
+  line to the letter.
+- **Report.** `idle` needs a usable report `idle` or `done` of the session. No
+  report at all gives `unknown`. After a turn that failed the report stays
+  `error`, so the lead is `unknown` until its next turn.
+
+In one case the composer and the footer say nothing at all: blanks typed while
+the client works, with the cursor then moved back to the first input column. They
+are those of an empty composer at rest, and `StateHidden` is false. The working
+line refuses it, and so does the report, which says `working`.
+
+Not recorded for this version: a permission dialog, a survey, the notices of a
+signed-in session, a managed lead at rest before its first turn, and one at rest
+with a task still open. A survey, a notice or an indented question above a blank
+composer would read idle (see "Something above the composer" under
+[Limits](#limits-and-what-is-not-established)).
+The dialog marks of 2.1.325 are looked for on its screens as well, but they
+probably do not fit its permission dialog: the start questions of this version end
+in the lower-case line `enter to confirm · esc to cancel`, and the mark is
+`Esc to cancel`. Such a dialog would read as an unknown screen, and the lead as
+`unknown` and not `blocked`, unless the report says `blocked`. Nothing is written
+in either case. [The send table](#the-send-table) has one row for this version, a
+candidate that counts only in a dev launch build. No canary run
+delivers to its live client. Pass A is no such run: it takes two recorded
+screens of this version through the fence with a stand-in.
+
+#### Why nothing can be sent until a person acts
+
+A lead of this version that works, or that has a background task open, can take a
+message later without help. In these states it cannot until a person acts at the
+lead. The fence refuses each of them as `not idle` before the paste, so nothing
+is sent: no paste and no Enter.
+
+- **An error report after a failed turn.** The report stays `error`, which reads as
+  `unknown`, until a person starts the next turn.
+- **A paste that was not submitted.** It stays in the composer. The composer is not
+  empty until a person submits or deletes the text, or the lead is started again.
+  A later call can take its caller's own text out, but only on a version with a
+  removal key, and none has one yet (see
+  [Removing the caller's own text](#removing-the-callers-own-text)).
+- **A screen of fewer than 80 columns.** It is unknown until it is made wider.
+- **A finished line in a form that is not taken for rest.** After a turn of an hour
+  or more, or with a weekday before the clock, it reads as `working` until
+  something else stands below it. If the next turn ends in such a line too, the
+  lead reads as `working` again.
+
+An open task that never closes is under
+[Limits](#limits-and-what-is-not-established).
 
 ### codex 0.169
 
 | Signal | Role | What it says |
 | --- | --- | --- |
-| OSC 7501 report | Required | App `codex`. `idle` or `done` says idle, `working` says working, `blocked` says blocked. No report, `clear`, `error` and another app give `unknown`. |
+| OSC 7501 report | Required | App `codex`. `idle` or `done` says idle, `working` says working, `blocked` says blocked. No report, `clear`, `error` and another app give `unknown`. With an open task each of these gives `working`, except `blocked` and another app. |
 | Window title | Required to agree | Neither a busy glyph (a braille spinner, or a leading symbol that was not recorded) nor the words `Action Required`. |
 | Screen recogniser | Required to agree | The composer, the cursor in it, no dialog, no working line. |
 
@@ -248,24 +516,55 @@ and never guesses.
 
 A payload is either a query (it starts with `?`) or a report. A report is
 fields separated by `:`, each `key=value`, with no key twice. `state` is
-required: `idle`, `working`, `done`, `blocked`, `error` or `clear`. `app` and
-`kind` are tokens of letters, digits, `-` and `_` up to 64 bytes. `msg` and
+required: `idle`, `working`, `done`, `blocked`, `error` or `clear`. `app`,
+`kind` and `id` are tokens of letters, digits, `-` and `_` up to 64 bytes; a
+report in which one of them is empty or anything else is unreadable. `msg` and
 `title` are base64 of valid UTF-8, decoded with control and bidirectional
 characters replaced and cut to 1024 bytes. Other keys are ignored and counted.
+
+`id` names a background task of the agent. A report with an `id` is about that
+task; a report without one is about the session.
 
 The report forms recorded from the two agents:
 
 | Agent | Payloads recorded |
 | --- | --- |
 | claude 2.1.325 | `state=idle:app=claude-code`, `state=working:app=claude-code`, `state=done:app=claude-code`, `state=blocked:app=claude-code:kind=permission:msg=<base64>`, `state=clear` |
+| claude 2.1.351 | `state=idle:app=claude-code`, `state=working:app=claude-code`, `state=working:app=claude-code:msg=<base64>`, `state=done:app=claude-code`, `state=error:app=claude-code:msg=<base64>` (a turn failed), `state=blocked:app=claude-code:kind=permission:msg=<base64>` (the start question about the folder), `state=clear` (also when that question ends), `state=working:app=claude-code:id=b5en3r2bz:title=<base64>` (a task opens, here a background shell; a background agent reports in the same form, with its own id and title), `state=clear:id=b5en3r2bz` (it closes, with no app; an agent's too) |
 | codex 0.169 | `state=idle:app=codex`, `state=working:app=codex`, `state=done:app=codex`, `state=blocked:app=codex:kind=permission`, `state=clear` |
 
 `state=clear` has no app. The tracker keeps it as the last report.
 
-`osc7501.Tracker` remembers the last valid report. `Tracker.Status` returns it
-with `Has` (a valid report arrived) and `Stale` (an unreadable payload arrived
-after the last valid one, or with none). A stale report is not the agent's
-state, and the classifier never treats it as one.
+`osc7501.Tracker` remembers the last valid report of the session, the last one
+without an `id`. `Tracker.Status` returns it with `Has` (a valid report arrived)
+and `Stale` (an unreadable payload arrived after the last valid one, or with
+none). A stale report is not the agent's state, and the classifier never treats
+it as one.
+
+A valid report with an `id` changes none of these. It only opens or closes that
+task, and the tracker keeps the ids of the open tasks:
+
+- `working`, `blocked` and `error` open the task. `done`, `idle` and `clear`
+  close it. A repeat, or a close of an unknown `id`, changes nothing. The app is
+  not looked at, because a close comes without one.
+- No report of the session closes a task, `clear` included.
+- The tracker follows at most 32 open tasks. One more sets a mark that stays for
+  the life of the tracker, because the close of that task cannot be matched.
+- An unreadable payload with an `id` field sets the same mark, whatever its state
+  or its `id`: it may have opened a task, and the next report of the session
+  clears `Stale`. All of the payload is searched for the field, also past the
+  limits above.
+
+`Status` carries the number of open tasks (`OpenTasks`), their sorted ids
+(`TaskIDs`) and the mark (`TasksUncertain`). With the mark a task that is not
+named may be open, so `OpenTasks` is at least 1.
+
+A failing background task has not been recorded yet, so that `error` opens a
+task is provisional. `clear` is the only close that was recorded. That `done` and
+`idle` with an `id` close a task is an assumption, and in the unsafe direction: if
+such a task goes on, the lead can read `idle` while it runs. A recording has to
+confirm it. What an open task that never closes does is under
+[Limits](#limits-and-what-is-not-established).
 
 ### The query reply
 
@@ -331,15 +630,24 @@ A `Reading` says whether it is `Known`, and then what it saw:
   line ending in "shells still running".
 - **Working.** claude's footer hint `esc to interrupt`, and codex's working row
   ("Working (... esc to interrupt)").
-- **Footer mode.** claude's footer: the recorded modes are manual
-  (`manual mode on`) and auto (`auto mode on (shift+tab to cycle)`). Any other
-  footer makes the screen unknown.
+- **Footer mode.** claude's footer, by version: the recorded modes of 2.1.325
+  are manual (`manual mode on`) and auto (`auto mode on (shift+tab to cycle)`),
+  and the one read for 2.1.351 is `acceptEdits` (see
+  [claude 2.1.351](#claude-21351)).
+  Any other footer makes the screen unknown.
 - **Pasted-text marker.** `[Pasted text #` for claude and `[Pasted Content` for
   codex, in the composer. `PastedMarker` says it is there.
-- **The paste footer.** claude's footer "paste again to expand", shown while a
-  collapsed paste is in the composer. `StateHidden` is true, `Working` and the
-  shell count are not observed, and the consumer takes the working state from
-  the report.
+- **What a removal needs.** For claude, how many rows the composer has
+  (`ComposerRows`), the column behind its last character (`TextEnd`), and whether
+  the cursor is at the end of the text (`CursorAtEnd`) or how many columns behind it
+  (`CursorPast`). Rows are measured in cells. Where the width of a row is not sure,
+  the reading gives no end. `HoldsOnly` and `HoldsStartOf` compare the composer with
+  a text or a beginning of it, `BlanksBehind` gives the blanks the text has behind
+  that beginning, and `PastedLines` the number of lines that claude's marker shows.
+- **The hidden state.** `StateHidden` is true under claude's footer "paste again
+  to expand", shown while a collapsed paste is in the composer, and for 2.1.351
+  with any composer that holds something. `Working` and the shell count are then
+  not observed, and the consumer takes the working state from the report.
 
 The text of a screen is controlled by the agent. Prose of an answer that wraps
 into the bottom rows can at worst make a screen look like a dialog, which is the
@@ -362,7 +670,15 @@ cursor, the alternate-screen flag, the title, the faint spans, a description,
 where it was recorded, and the expected reading (`want`). They come from
 attended runs of the agents, made with the earlier prototype holder and fence
 and not with this library: where a fixture's description says "the fence
-pasted", it means that prototype, not `Deliver`. `internal/inject/osc7501/testdata` and
+pasted", it means that prototype, not `Deliver`. The set of claude 2.1.351 is
+different. Twenty screens come from the capture of managed leads of the dev
+launch build in a disposable project, all over a blank composer: the nine named
+`accept-` with a hidden cursor, the eleven named `visible-` with a visible one. The
+ones named `offline-` were recorded offline, through the holder's
+own session, pane and recorder, with a visible cursor: composers that hold
+something, removals of a text with Ctrl+U, menus, notices and the start questions,
+but no permission dialog.
+`internal/inject/osc7501/testdata` and
 `internal/inject/title/testdata` hold the recorded report payloads and titles in
 the same way. A home path in a fixture must be the placeholder user's, and a test
 fails on any other. A session id in a screen fixture must be one of the
@@ -380,7 +696,31 @@ To add a fixture:
    and read the diff. `-update` writes whatever the code reads now.
 4. Add a row for it to `replayWant` in `internal/inject/idle/replay_test.go`,
    which holds the classification each fixture must give. The `idle` tests read
-   the same files and fail on a fixture without a row.
+   the same files and fail on a fixture without a row. A screen whose idle rests on
+   the report alone also needs a row in `replayExtras` there.
+5. For a claude composer, add a row to `recordedEnds` in
+   `internal/inject/screen/clear_test.go`: its number of rows, and whether the
+   cursor is at the end. When the cursor stands behind blanks, add their number to
+   `recordedPast`. When the composer holds one marker alone, add its lines to
+   `TestPastedLines`. The fixture does not store these facts, and a test fails when
+   one is missing.
+6. For a screen of claude 2.1.351 recorded offline, start its name with `offline-`
+   and write its reading into `TestOfflineFixtures351`
+   (`internal/inject/screen/built_test.go`). For one of a managed lead with a
+   visible cursor, start the name with `visible-` and write the reading into
+   `TestVisibleFixtures351` there. One at rest is also named in
+   `TestVisibleScreens351` and `resting` (`internal/inject/idle/replay_test.go`).
+
+A recorded removal is a series of fixtures: the composer with the whole text, and
+the screen after each Ctrl+U, down to the empty composer. The recorded ones are
+named `offline-clear-` and what they show, then `-1`, `-2` and so on for the number
+of keys. Two series can share a screen. Add the series, with its text, to one of
+the tables in `internal/inject/clear_test.go`: `recordedClears`, `recordedBlanks`
+for a text with blanks at the end of a row, or `recordedLongWords`. The tests then
+run the removal over these screens, and hold that the fake client's Ctrl+U gives
+the same rows, text and cursor after each key. A version needs such series before
+it can have a removal key (see
+[Removing the caller's own text](#removing-the-callers-own-text)).
 
 The coverage test fails if the set loses a kind of screen it was written from
 (an empty composer, a hint, a dialog, a working screen, a background shell, a
@@ -390,10 +730,12 @@ collapsed paste, a pasted header, and so on).
 
 `inject.Deliver(ctx, session, Message{Text, Header}, Options)` makes one
 attempt to put one message into one session. It never waits for the lead to
-become idle, never retries, never writes anything to clean up, and never
-sleeps. Every wait is a `Settle` call of the holder, or the wait for the input
-lock. The deadline it was given cuts each `Settle`; only the context bounds the
-wait for the lock (see below).
+become idle, never retries and never sleeps. It cleans up nothing but its caller's
+own earlier text, and that only when the caller asks for it and the version has a
+key (see [Removing the caller's own text](#removing-the-callers-own-text)). Every
+wait is a `Settle` call of the holder, or the wait for the input lock. The deadline
+it was given cuts each `Settle`; only the context bounds the wait for the lock (see
+below).
 
 `Options.Deadline` is required. The daemon always sets it, shorter than
 `command.Limits.FenceTimeout`. It does not bound the wait for the input lock:
@@ -420,8 +762,11 @@ The steps, in order:
    50 ms quiet and at most 1 s. If it does not drain, the outcome is `not idle`.
    Every maximum is cut to the time left before the deadline. When less than the
    minimum or the quiet is left, the fence does not settle: `not idle` before
-   the paste (nothing written), `not submitted` after it. So a large `Timing`
-   value cannot hold the lock, and the writer's keys, past the deadline.
+   the paste (nothing of the message written), `not submitted` after it. So a large
+   `Timing` value cannot hold the lock, and the writer's keys, past the deadline.
+   With `Options.Removal` the removal of the caller's own text follows here, before
+   the first check (see
+   [Removing the caller's own text](#removing-the-callers-own-text)).
 4. **The first check**, in one `Frozen` call. All of these must hold:
    - the session has not ended;
    - the parser is at ground, no synchronized-output frame (mode 2026) is
@@ -446,19 +791,22 @@ The steps, in order:
 6. **The second check**, in one `Frozen` call. The session has not ended; the
    parser is at ground with no frame open and bracketed paste still on; the
    classification is `idle` again; the composer is on screen with the cursor
-   in it; the composer holds the header, or shows the pasted-text marker where
-   there was none before the paste; an idle that rests on the report alone is
-   accepted only with that new marker; and the deadline has not passed and,
+   in it; the composer holds the message and nothing else, compared without
+   blanks and line breaks, or one pasted-text marker and nothing else where there
+   was none before the paste; an idle that rests on the report alone is
+   accepted only with that new marker, or with the message in a composer that the
+   first check read as empty; and the deadline has not passed and,
    read last, `View.Pending` is false. If all hold, a carriage return is
    written, as its own write, inside this same call. Otherwise nothing is
    written, the outcome is `not submitted`, and the paste stays where it is.
 7. **Release.** The lock is released, and the holder delivers the writer's
    held input.
 
-Each function the fence gives the holder (the lock function and the two
-`Frozen` functions) is run at most once. A holder that runs one a second time
-gets nothing more written, and the result is `died` with `Written` `unknown`,
-whatever the first run concluded.
+Each function the fence gives the holder (the lock function, the two checks and
+each look of a removal) is run at most once. A removal looks more than once, each
+time with a function of its own. A holder that runs one a second time gets nothing
+more written, and the result is `died` with `Written` `unknown`, whatever the first
+run concluded.
 
 The timing values are those of `inject.DefaultTiming()`:
 
@@ -478,36 +826,42 @@ sooner; a maximum is not below the quiet that ends its `Settle`, and the
 maximum after the paste is not below its minimum. The 1 s maximum for the first
 settle is this package's choice.
 
-What the fence never does: it never writes a key into a dialog it has read, never writes
-anything but the paste and one Enter, never writes the Enter without a second
-check that passed, never writes after the deadline, never retries and never
-cleans up. The context ending, or the deadline passing, gives `not idle` before
-the paste and `not submitted` after it. An error of the session or of a write
-gives `died`, with `Written` as `nothing` when no write was attempted and
-`unknown` after one was.
+What the fence never does: it never writes a key into a dialog it has read, never
+writes anything but the paste, one Enter and, before the paste, the removal key of
+the version, never writes the Enter without a second check that passed, never
+writes after the deadline and never retries. It never takes back its own paste of
+this call, and never removes text that it does not read as its caller's. The
+context ending, or the deadline passing, gives `not idle` before the paste and
+`not submitted` after it. An error of the session or of a write gives `died`, with
+`Written` as `nothing` when no paste was attempted and `unknown` after one was.
 
 The outcome `submitted` is not delivery. It says that the paste and the Enter
-were written while the screen showed an idle composer that held the header.
+were written while the screen showed an idle composer that held the message or
+its marker.
 Only the agent's conversation file can show that the agent took the message.
 
 A `Result` carries `Written`, `Outcome`, `State`, both readings (`Before` and
-`After`) and a short `Detail`. A `Reading` carries the classification, the
-signals, `ReportOnly`, the parser state, the quiet times, the report, the
-screen reading and the conditions that failed. `Result.Readings()` renders one
-bounded line of fixed words and short tokens. It never holds the message, the
-owner's draft or a line the agent drew. Each reading ends with the shape of
-the screen, after its failed conditions, numbers and flags only: `screen WxH
-alt B cursor X,Y last-row N` (the size, the alternate-screen flag, the cursor column and row,
-and the zero-based index of the last row that holds anything, -1 for a blank
-screen). When the screen is not one the recogniser knows, the composer part
-reads `composer not read` in place of the composer, empty, cursor, header and
-marker values, which would otherwise read as a composer that holds text. The
-whole result detail is cut to its first 512 bytes on the wire, with no mark
-that anything was cut. The shape sits last in each reading, after `failed:`,
-so the conditions that decided the result are the last to be cut, and the
-second check's reading, which comes after the first, is usually cut. The daemon maps a `Result` to the
-command machine's `FenceResult` in a few lines. The spellings match, and a test
-fails if they drift:
+`After`) and a short `Detail`, and what a removal needs (`Keys`, `HeldText` and
+`Pasted`; see [Removing the caller's own text](#removing-the-callers-own-text)).
+When a removal ended the fence before the first check, `Before` is the last look
+at the composer. A `Reading` carries the classification, the signals,
+`ReportOnly`, the parser state, the quiet times, the report, the screen reading
+and the conditions that failed. `Result.Readings()` renders one bounded line of
+fixed words and short tokens, with the number of removal keys when there was
+one. It never holds the message, the owner's draft or a line the agent drew.
+Each reading ends with the shape of the screen, after its failed conditions,
+numbers and flags only: `screen WxH alt B cursor X,Y last-row N` (the size, the
+alternate-screen flag, the cursor column and row, and the zero-based index of
+the last row that holds anything, -1 for a blank screen). When the screen is not
+one the recogniser knows, the composer part reads `composer not read` in place
+of the composer, empty, cursor, header and marker values, which would otherwise
+read as a composer that holds text. The whole result detail is cut to its first
+512 bytes on the wire, with no mark that anything was cut. The shape sits last
+in each reading, after `failed:`, so the conditions that decided the result are
+the last to be cut, and the second check's reading, which comes after the first,
+is usually cut. The daemon maps a `Result` to the command machine's
+`FenceResult` in a few lines. The spellings match, and a test fails if they
+drift:
 
 ```go
 res := inject.Deliver(ctx, session, inject.Message{Text: d.Text, Header: d.Header}, opts)
@@ -520,6 +874,116 @@ update, err := machine.RecordFence(d.ID, command.FenceResult{
 
 Here `d` is the `command.Dispatch` that `BeginDispatch` returned before the
 fence ran.
+
+### Removing the caller's own text
+
+A paste that got no Enter stays in the composer, and the first check then refuses
+every later message. The same happens when the client puts an interrupted message
+back. With `Options.Removal` the fence may take such a text out before it pastes a
+new message.
+
+This is switched off. The removal needs the key of the version (`ClearKey` in
+`internal/inject/versions`), and that key is empty for every version. Without a
+key the fence only looks at the composer and writes no removal key.
+
+What the caller gives, and what it gets back:
+
+| Field | What it is |
+| --- | --- |
+| `Options.Removal` | The caller's last paste: its text, whether it was seen as one marker alone and with how many lines, and whether a removal of it stopped half way (`Begun`). Nil asks for no removal. The fence is then the one without it, call for call. |
+| `Result.Pasted` | What the caller must give the next call as its `Removal`. After an attempted paste it is this message, whatever the outcome was. Without one it is what the caller gave, with `Begun` set once a key was written. It is zero when a removal had begun and the composer was then read as empty. Without `Options.Removal`, and without a paste, it is zero too, and what the caller remembered before still holds. |
+| `Result.Keys` | How many removal keys were attempted, a failed one included. They are no part of the message, so `Written` does not count them: `nothing` can come with keys. |
+| `Result.HeldText` | True when no key was written because the composer holds text that is not removed: it is not the caller's, or the version has no key. The outcome is then `not idle`, with the detail "the composer holds text that is not removed". A lead that works, shows a dialog or cannot be read gives its usual result, with `HeldText` false. So does a look whose reading may be out of date: the screen changed too recently, output is not yet read, or the call was cancelled or its deadline passed. The detail then names that reason. |
+
+`Result.Pasted` holds the text of the message, so it is not for a journal, a log
+or a notice. A `Result` or a `Removal` printed with package `fmt` shows only the
+length of the text.
+
+The removal comes after the first settle and before the first check. The fence
+looks at the composer in one `Frozen` call. An empty composer needs no key, and
+the first check follows. Otherwise the look writes one removal key, Ctrl+U, inside
+the same call, when all of these hold:
+
+- the session has not ended, the parser is at ground, no frame is open and
+  bracketed paste is on;
+- the classification is `idle`, and the screen shows neither a turn nor a
+  background task. An idle that rests on the report alone is enough here, because
+  a filled composer can hide the state;
+- the composer holds the caller's text and nothing else, or the caller's marker
+  and nothing else. Once a removal has begun, in this call or an earlier one, a
+  beginning of the text or blank rows alone count too;
+- the version has a key, and the composer has at most 12 rows;
+- the cursor stands where the caller's text puts it (see below);
+- the writer has typed nothing for 2 s. Before the first key the screen must also
+  have been unchanged for 300 ms;
+- the last two keys did not both leave the composer as it was;
+- fewer than 24 keys were written, the first of them less than 4 s ago;
+- the context is alive, at least 4 s are left before the deadline and, read last,
+  `View.Pending` is false.
+
+After a key the fence settles for at least 50 ms and looks again. When the
+composer is then empty it settles once more, for at least the screen quiet, and
+the first check runs unchanged. So the paste still goes only into an empty
+composer, on a screen that shows the state.
+
+When a condition fails, the fence ends as `not idle`, or as `blocked`, and nothing
+of the message is written. What the keys took out stays out, and the next call
+goes on from there. An error of a key's write, or of the session after a key and
+before the paste, gives `died` with `Written` `nothing`.
+
+**The cursor and the blanks.** The screen does not show blanks at the end of a
+row. Only the cursor does. It must stand behind the last character by as many
+columns as the caller's text has blanks at that place, so one more blank, typed by
+a person, stops the removal. The composer leaves two columns free at the right
+edge. Blanks that do not fit before them have an empty row of their own, with the
+cursor at its beginning, and their number cannot be seen there. A line break of
+the text makes an empty row too. There may be no more empty rows than the text
+explains. With a marker, or with blank rows alone, the cursor must be at the end.
+
+**The marker.** A collapsed paste shows a marker in place of its text. It is the
+caller's only when the second check of the call that pasted it saw one marker
+alone, and the marker now shows the same number of lines. The marker's own number
+is not compared, because the client puts the same paste back under another one. A
+marker that no second check saw is not the caller's, and neither is one of codex,
+which counts characters.
+
+**What cannot be told apart.** The text is compared without blanks and line
+breaks, and the comparison does not say who put it there. These count as the
+caller's: the same text typed by a person, the marker of another paste with the
+same number of lines and, once a removal has begun, typed characters that begin
+the text.
+
+**Which text was removed.** The holder's event log does not name it. The answer's
+`inject` event says how many keys were written (its state ends in `_keys-` and the
+number), but its message ID and digest are those of the new message (see
+[Evidence](lead-holder.md#evidence)). An event has no field for a second digest. To
+find the removed text, start at the `started` event of that delivery and go back in
+the log of the same launch:
+
+- Take the last `inject` event before it whose state begins with `written-partial`,
+  `written-whole` or `written-unknown`. Its message ID and digest are those of the
+  text that the holder took for its own.
+- Pass over every event whose state begins with `written-nothing`, with keys or
+  without. That message was never pasted.
+- After `written-unknown` a paste is not certain. When a `late-` event of the same
+  message follows it, that one counts in its place.
+
+The log keeps one older file, `events.jsonl.1`, so the event may be there, or gone in
+a long launch. The digest says what the holder pasted, not who typed what the
+composer then held (see "What cannot be told apart" above).
+
+**How a version gets a key.** No version has one yet. Before one gets it, the
+removal must be shown in an attended trial with that version. The key is set only
+together with recorded screens of the removal on that version, and a review (see
+[The fixtures](#the-fixtures)). Such screens exist for claude 2.1.351 only,
+recorded offline. The one key an entry may have is one Ctrl+U, for claude. An
+entry with any other key is not found, and its version is then untested. Tests of
+`internal/inject/versions` and `internal/inject` hold that every key is empty, so
+setting one is a deliberate change of those tests.
+
+The managed holder of a dev launch build asks for the removal (see
+[In a dev launch build](lead-holder.md#in-a-dev-launch-build)). The canary's
+holder does not.
 
 ## The holder-facing interface
 
@@ -540,8 +1004,8 @@ the author of a holder.
   with no output applied to the emulator while it runs, and passes it a `View`
   and a `write` function. `deadline` is the fence's `Options.Deadline`. `write`
   is one write call to the PTY master and is valid only inside `fn`; the paste
-  is one call and the Enter another. An error from `write` means the bytes may
-  or may not have reached the agent.
+  is one call, the Enter another and each removal key one of its own. An error from
+  `write` means the bytes may or may not have reached the agent.
 - **`View`**: the state at one instant. `Snapshot()` is the screen, with `Faint`
   filled. `Report()` is the `osc7501.Status`, with `Stale` set when it applies.
   `Term()` is a `TermState`. `OwnerQuiet()` is the time since the writer last
@@ -557,8 +1021,9 @@ the author of a holder.
 
 The rules the holder must keep:
 
-- **One write.** The paste is one `write` call and the Enter is another, both
-  inside `Frozen`, with nothing between the reading and the write.
+- **One write.** The paste is one `write` call, the Enter is another, and each
+  removal key before the paste is one of its own. All are inside `Frozen`, with
+  nothing between the reading and the write.
 - **Held writer input.** While the lock is held, what the writer types is held,
   not dropped. When the function given to `WithInputLock` returns, the holder
   delivers it in order. None of it falls inside a paste.
@@ -569,11 +1034,13 @@ The rules the holder must keep:
   before the DA1 reply). `Frozen` applies no output, so it makes no reply:
   nothing falls inside the paste, and nothing between the second reading and
   the Enter. The `Settle` after the paste does apply output, so the replies it
-  causes land between the paste and the Enter. No goroutine that carries
+  causes land between the paste and the Enter. The `Settle` after a removal key
+  does the same, between that key and the next write. No goroutine that carries
   replies may wait for the lock while `Settle` waits for it. A holder that
   gives replies their own goroutine and a bypass around the lock breaks the
   rule.
-- **`Frozen`.** `fn` is called at most once; two calls to `View` inside it see
+- **`Frozen`.** `fn` is called at most once, and a removal calls `Frozen` again and
+  again, each time with another `fn`; two calls to `View` inside it see
   the same state, except `Pending`; the screen cannot move between the check and
   the write. While `fn` runs the holder keeps reading the PTY output into a
   buffer it does not apply, and applies it after `fn` returns. Otherwise an
@@ -594,7 +1061,8 @@ The rules the holder must keep:
 - **The write bound.** `write` must return an error once a bound no later than
   the `deadline` given to `Frozen` has passed without the bytes being written,
   and `Frozen` must not outlast the deadline waiting for a write. The fence
-  reports that error as `died` with `Written` `unknown`.
+  reports that error as `died` with `Written` `unknown`, or `nothing` when the write
+  was a removal key.
 - **A write that timed out.** A write that times out in the middle of a paste
   can leave an open bracketed paste in the agent's input (`ESC [ 200 ~` and part
   of the text, with no `ESC [ 201 ~`). The holder must not complete it, retry
@@ -618,8 +1086,8 @@ A message becomes a command that moves through these states:
 | none | accepted | `Submit` admits the message and journals its text. | |
 | accepted | queued | `Submit`, in the same call; or `Tick` or `Restore` if that record failed. | |
 | queued | dispatching | `BeginDispatch` for the head of an unfrozen queue. This record is the intent. | |
-| dispatching | queued | The fence wrote nothing: not idle, or blocked. | `not-idle`, `blocked` |
-| dispatching | refused | The fence wrote nothing: untested version, text refused, or not idle after the queue time limit. | `untested-version`, `text-refused`, `not-idle` |
+| dispatching | queued | The fence wrote nothing of the message: not idle, or blocked. | `not-idle`, `blocked` |
+| dispatching | refused | The fence wrote nothing of the message: untested version, text refused, or not idle after the queue time limit. | `untested-version`, `text-refused`, `not-idle` |
 | queued | refused | `Tick`: the head waited longer than the queue time limit. | `not-idle` |
 | dispatching | dispatching | The paste and the Enter were written. Enter is recorded once. | `enter-written` |
 | dispatching | delivered | `ConfirmDelivery` with evidence, after Enter. | `confirmed` |
@@ -760,13 +1228,13 @@ and held, and a held queue may be empty.
 
 What a hold does not do. It does not recall a replacement whose fence is already
 running: that replacement may still be written, and the hold only keeps the next
-dispatch back. If that fence wrote nothing, the command returns to `queued` and
-the hold keeps it there. `Tick` does not refuse a held head as not idle, because
-the head was not tried, so a held queue never drains by time. A hold stops every
-sender's messages to that target, not only the sender of the commands it is
-about, and the queue can fill to its caps until an operator acts. It does not
-promise to stop the queue for late information that contradicts a decision of
-`delivered` (see [Limits](#limits-and-what-is-not-established)).
+dispatch back. If that fence wrote nothing of the message, the command returns
+to `queued` and the hold keeps it there. `Tick` does not refuse a held head as
+not idle, because the head was not tried, so a held queue never drains by time.
+A hold stops every sender's messages to that target, not only the sender of the
+commands it is about, and the queue can fill to its caps until an operator acts.
+It does not promise to stop the queue for late information that contradicts a
+decision of `delivered` (see [Limits](#limits-and-what-is-not-established)).
 
 **Restore.** After it replays the records, `Restore` writes two kinds of record.
 A command found `dispatching`, with or without Enter recorded, becomes
@@ -906,7 +1374,9 @@ the input lock.
 
 ## Outcomes
 
-What was written, how the fence ended, and what the command becomes:
+What was written of the message, how the fence ended, and what the command
+becomes. Removal keys do not count as written, and `nothing` can come with them
+(see [Removing the caller's own text](#removing-the-callers-own-text)):
 
 | Case | Written | Fence result | Command |
 | --- | --- | --- | --- |
@@ -914,7 +1384,7 @@ What was written, how the fence ended, and what the command becomes:
 | The runtime version is not in the tested table | nothing | `untested version` | `refused`, `untested-version`. |
 | The text rule fails | nothing | `refused text` | `refused`, `text-refused`. |
 | The state is `blocked` | nothing | `blocked` | Back to `queued`, `blocked`, with the notice for the owner once per blocked spell. |
-| The check after the paste fails | paste | `not submitted` | `uncertain`, `not-submitted`. Nothing is sent to clean up. |
+| The check after the paste fails | paste | `not submitted` | `uncertain`, `not-submitted`. The fence does not take its paste back. |
 | Enter was written | paste and Enter | `submitted` | Stays `dispatching` with Enter recorded. With evidence from the agent's conversation file, `delivered`. With none in `ConfirmTimeout`, `uncertain`, `submitted-not-confirmed`. |
 | The holder or the agent died during the fence | nothing or unknown | `died` | `uncertain`, `holder-or-agent-died`. |
 | No fence result in `FenceTimeout` | unknown | none | `uncertain`, `no-fence-result`. A result that comes later is kept as a note. |
@@ -941,6 +1411,13 @@ bluntly as we can state them.
   the kernel has not yet handed to the line discipline, or that the holder's
   reader has taken and not yet counted. A dialog drawn in that output is not
   seen before the Enter.
+- **A removal key has the same window.** A dialog or a turn that begins after the
+  look at the composer can receive one Ctrl+U. What the client does with it in a
+  dialog is not recorded. A second key needs another look. No version has a removal
+  key, so none is written today.
+- **A removal does not know who typed.** It reads what the composer holds, not who
+  put it there (see
+  [Removing the caller's own text](#removing-the-callers-own-text)).
 - **Dialogs ignore a paste on one observation.** That a paste into an open
   dialog does nothing rests on one recorded observation per agent, in one
   version: a claude file-write dialog and a codex command dialog. codex binds
@@ -950,10 +1427,38 @@ bluntly as we can state them.
   that the holder cannot see or hold.
 - **claude during a blocking tool call** is untested. claude is injected only
   when idle.
-- **Few screens were recorded.** For claude, only the manual and auto footers
-  and one dialog kind (a file write). For codex, one dialog kind (a command to
-  run). Any other footer or dialog reads as an unknown screen, or, if its
-  marks match, as a dialog.
+- **Few screens were recorded.** For claude 2.1.325, only the manual and auto
+  footers and one dialog kind (a file write). For claude 2.1.351, managed leads
+  over a blank composer, with a hidden and with a visible cursor, and offline
+  sessions in which no turn succeeded: no permission dialog, no survey, no notice
+  of a signed-in session, and of a managed lead with a visible cursor two screens
+  at rest, one after a long turn and one after an interrupted one. For
+  codex, one dialog kind (a command to run). Any other footer or dialog reads as
+  an unknown screen, or, if its marks match, as a dialog.
+- **Something above the composer of claude 2.1.351.** With a visible cursor,
+  what is drawn above an intact composer without a known dialog mark does not
+  count: a question indented by two or more blanks or behind a border, a survey
+  or a notice. The lead then reads idle when the report says `idle` or `done`.
+  The client draws its menus there, above the composer that holds what was typed
+  or pasted, and a queued message, while it works. Whether it draws a question or
+  a survey there is not recorded, and no rule is guessed for them.
+- **The working line of claude 2.1.351 is known by its signs.** A client that
+  works behind another sign, or whose line is pushed off the screen by a high
+  composer, is seen only in its report. In the other direction, a lead reads
+  `working` and is sent nothing while the last block above its composer starts at
+  the first column with such a sign and is not the recorded finished line. That
+  can be a list or a notice printed there; text of the agent starts with `●` or is
+  indented, so it does not count. It can also be the finished line in a form that
+  is not taken for rest: a turn of an hour or more, a weekday before the clock, or
+  a clock of 24 hours. The longest turn that was recorded to its end took less
+  than 11 minutes. A line with a weekday was recorded only over an older turn, so
+  whether a lead that rests until the next day shows one is open. The lead reads as
+  before when anything else is printed below it, but only over an empty composer.
+  Over a filled one such a row counts as long as it is in the bottom 20 rows, unless
+  it is a finished line in a recorded form. So after a turn of an hour or more and a
+  short one, the first check can pass and the second one refuse: the message then
+  stays in the composer without its Enter, the command ends `not submitted`, and a
+  person has to act.
 - **Every recorded claude screen is from the fullscreen renderer.** claude
   2.1.325 draws either with a fullscreen renderer on the alternate screen or
   with a classic one on the main screen, and it chooses per process: the
@@ -981,28 +1486,72 @@ bluntly as we can state them.
   operator.
 - **Blanks typed and the cursor moved home.** A composer of blanks that the
   owner typed, with the cursor then moved back to the first column, shows the
-  same as an empty composer and reads as empty.
-- **No recording shows the fence's form of a multi-line paste.** What no
-  recording shows is a header line, a line break and a body, written as one
-  bracketed paste and displayed in either composer. Tall and collapsed pastes
-  were recorded (a tall codex composer, and claude's collapsed marker), but not
-  in this form. What the
-  fake session does there is an assumption: that claude collapses a paste over
-  1000 bytes or over 10 lines into a marker, and shows a short multi-line paste
-  inline. If it is wrong, the fence fails safe with `not submitted`, but then
+  same as an empty composer and reads as empty. In claude 2.1.351 such blanks
+  also take the working hint off the footer. Then the working line and the report
+  say that the client works, and only the report that a task is open.
+- **Only claude 2.1.351 was recorded with the fence's form of a multi-line
+  paste.** A header line and two more lines, written as one bracketed paste, are
+  shown as text on three rows, and a paste of six lines as the marker alone.
+  Where between the two it starts to collapse, by lines or by size, is not
+  recorded. For claude 2.1.325 and codex no recording shows a header line, a line
+  break and a body in this form. Tall and collapsed pastes were recorded (a tall
+  codex composer, and claude's collapsed marker). What the
+  fake session does there is an assumption: that claude 2.1.325 collapses a paste
+  over 1000 bytes or over 10 lines into a marker, and shows a short multi-line
+  paste inline. If it is wrong, the fence fails safe with `not submitted`, but then
   case I-1 (below) does not hold live. It needs a live check with a real
   multi-line message for each runtime.
-- **Header-only check.** The check after the paste looks for the header, or
-  the runtime's pasted-text marker where there was none before. It proves that
-  the header is in the composer, not that the body arrived whole: a truncated or
-  partly echoed paste with the header intact passes.
+- **The whole text, without its blanks.** The check after the paste compares the
+  composer with the message once blanks and line breaks are taken out of both,
+  because the composer wraps long lines. So text before or after the message, a
+  message that arrived cut, and another message that quotes this header get no
+  Enter, and a message that differs only in its blanks does. Every recorded
+  composer that shows a pasted text shows it unchanged, for each version, but all
+  of them are ASCII. A client that shows some other character in another way, or a
+  message too tall for the composer to show whole, ends as `not submitted`, with
+  the text left in the composer. That fails safe and needs an operator.
 - **The marker path ties nothing to this message.** When the check passes on
   the pasted-text marker, nothing ties the marker to this message: the marker's
-  count of lines or characters is not compared with the text.
-- **A claude idle that rests on the report.** Under the collapsed-paste footer
-  the screen shows neither the working hint nor the shell count, so the check
-  after a paste accepts `idle` from the report alone, and only with a marker
-  that was not there before the paste. It cannot rule out a background task.
+  count of lines or characters is not compared with the text. The marker must
+  stand alone: with text or a second marker beside it there is no Enter.
+- **A claude idle that rests on the report.** Under the collapsed-paste footer,
+  and for 2.1.351 over every composer that holds something, the screen shows
+  neither the working hint nor the shell count. So the check after a paste
+  accepts `idle` from the report alone, and only with a marker that was not there
+  before the paste or with the message in a composer that was empty before it. The
+  first check saw a footer without a working hint or a shell count and a report
+  that said `idle` or `done`. What starts between the two checks is seen like
+  this:
+  - A turn that starts: by its `working` report, by `Pending` while output is not
+    applied, and for 2.1.351 by the working line above the composer. If all came
+    later than the second check, the Enter would reach a working client. The
+    client was recorded to queue a message that is entered while it works.
+  - A background task: by its report with an `id`. One that no report shows cannot
+    be ruled out. No Enter answers a task itself.
+  - A dialog: by the composer that is gone, by its marks or by a `blocked` report.
+    For 2.1.351 no permission dialog is recorded.
+- **A menu that a paste opens.** The rows above the composer are not read as a
+  menu. In claude 2.1.351 a message whose last word is `@` or `@no` opens the menu
+  of file names there, and one that ends in `/mod` the menu of commands. The check
+  after the paste does not see the menu. It was recorded that the Enter then sends
+  the text as it stands: no entry of the menu was selected, and none was put into
+  the message. The screens of `@no` and `/mod` are fixtures, the one of `@` alone is
+  not. Other last words, a menu with a selected entry, and the other versions are
+  not recorded.
+- **A file named with `@`.** claude 2.1.351 reads a file that a message names with
+  `@` (`Please look at @notes.txt`) into the turn by itself. The recorded screen
+  after the Enter shows `Read notes.txt (1 line)` below the message, before any
+  answer. So a sender who writes `@` and a path decides what the lead's client
+  reads, without a question on the recorded screen. The fence does not look for
+  it.
+- **An open task that never closes.** Four things keep a lead `working`, so
+  that nothing is sent to it, until it is started again: a close that was lost, a
+  task that reported `error` and never closes, more open tasks than the tracker
+  follows, and a report with an `id` field that cannot be read. That is the safe
+  side: a task that may still open a prompt is not taken for idle.
+- **A task report that never arrives whole.** A report that the terminal layer
+  drops, or cuts before its `id` field, cannot be told from one of the session
+  or is not seen at all. If it opened a task, that task is not known.
 - **Journal growth.** Refused submissions are journaled without a bound, and
   ended commands stay in memory with no compaction. The daemon must rate-limit
   before `Submit` and trim.
@@ -1044,9 +1593,12 @@ bluntly as we can state them.
   with no queue, no journal and no retry.
 - A holder that implements `Session`, `Locked` and `View`. The scratch-only
   holder of [the lead holder guide](lead-holder.md) has the PTY, the emulator
-  and the input lock, and does not implement them. A build with the
-  `ataniq_canary` tag has the bridge `internal/leadholder/injectbridge`, which
-  does, for canary mode only.
+  and the input lock, and does not implement them. The bridge
+  `internal/leadholder/injectbridge` does. It builds with the `ataniq_canary`
+  or the `ataniq_devlaunch` tag, never in a build without a tag. Canary mode
+  uses it, and so does the managed holder of a dev launch build: its capture
+  part attaches the bridge's status-report hook to every session, and its
+  inject part delivers through the bridge for a start the send table takes.
 - Delivery confirmation from the agent's conversation file, and the rules for
   the daemon that go with it (see [Durable commands](#durable-commands)). None
   of it is built.
@@ -1059,13 +1611,23 @@ bluntly as we can state them.
   printable one), both or neither, and no other request has them; the answer of
   a delivery that was tried is an ok response with an `inject` result of an
   outcome (`not-now`, `refused`, `submitted` or `uncertain`), a reason and how
-  much was written (`nothing`, `partial`, `whole` or `unknown`), of which only
-  the combinations of the package documentation are valid, and a detail of at
-  most 512 printable ASCII bytes. The holder neither reads the fields nor
-  answers with a result, except in a build with the `ataniq_canary` tag, in
-  canary mode with `--inject`: there it checks the header against the message
-  ID, delivers one message at a time and answers ok with the result (see
-  [the canary slice guide](canary-slice.md#the-result-and-its-evidence)).
+  much of the message was written (`nothing`, `partial`, `whole` or `unknown`), of
+  which only the combinations of the package documentation are valid, the number of
+  removal keys (`keys`, 1 to 24, left out when there were none) and a detail of at
+  most 512 printable ASCII bytes. The reason `composer`, with `not-now` and
+  `nothing`, is the answer for `HeldText`. The holder neither reads the fields nor
+  answers with a result, except in two builds. In a build with the
+  `ataniq_canary` tag, in canary mode with `--inject`, it checks the header
+  against the message ID, delivers one message at a time and answers ok with
+  the result (see
+  [the canary slice guide](canary-slice.md#the-result-and-its-evidence)). In a
+  build with the `ataniq_devlaunch` tag, the managed holder does the same for
+  a start its send table takes, after its own checks of the message ID, the
+  header, the body and the characters (see
+  [the lead holder guide](lead-holder.md#in-a-dev-launch-build)); the table
+  has one row, a candidate. The handler that does this builds with the `ataniq_canary`
+  or the `ataniq_devlaunch` tag, never in a build without a tag, and only
+  those two holders give it a deliverer.
 - The notices to the owner, including "this lead is waiting for an approval".
 - The sandbox. [The lead sandbox guide](lead-sandbox.md) describes a proposal,
   unqualified, that nothing here runs in, except in canary mode.
@@ -1077,7 +1639,15 @@ version, before any lead is injected:
 
 - **I-1.** Inject at an idle composer, three times for each agent. Each
   message is delivered once, byte for byte, and confirmed in the conversation
-  file.
+  file. A managed lead's conversation file lies in the lead's private state,
+  which nobody opens, so for a managed lead the delivery is confirmed on the
+  screen instead. The lead writes the text it received into a file of its work
+  tree and commits it. The blob ID that `git show --raw --abbrev=40` shows on
+  its screen for that file must equal `git hash-object` of the sent text,
+  computed outside the lead. A hash that the lead reports is no proof: whatever
+  program or arithmetic made it, the value comes from the lead itself. This
+  proof depends on the lead copying the text faithfully, so it is weaker
+  evidence than the conversation file.
 - **I-2.** Inject while the agent works, and while only a background task runs.
   Nothing is written until idle, and the running turn is unharmed.
 - **I-3.** Inject while an approval prompt is open. Nothing is written, the
@@ -1085,5 +1655,29 @@ version, before any lead is injected:
 - **I-4b.** Paste texts into an open approval prompt with no Enter: digits,
   `y`, `p` and a full message. The dialog is unchanged and nothing is approved.
   A version that fails is not in the tested table.
+
+A managed lead of the dev launch build may be sent messages from the desk in
+two states. Both are rules for the owner, who keeps them by approving or refusing
+a control window that allows sending. The code asks only for a dev waiver of phase
+2, a row of the send table that matches the lead, and that window (see
+[The send table](#the-send-table)). On trial, messages are to be sent on the
+scratch machine only, for a disposable project, in an attended sitting with the
+owner present. That sitting is to run I-2, the cases in which nothing may be
+written, before the first delivery of I-1. Outside an attended sitting, the owner
+is to approve such a window only after such a sitting passed every case but I-3
+and I-4b for that version.
+
+I-3 and I-4b stay owed. The managed profile denies a tool call that would ask
+instead of opening a prompt, so such a call opens no approval prompt to test
+against (see
+[the dev profile's README](../packs/claude/sandbox/dev/2.1.351/README.md#what-the-lead-may-do-without-asking)).
+A notice that the client opens by itself, such as an update or usage-limit
+notice, a trust screen or a login screen, is not covered by that setting
+([what can still prompt](../packs/claude/sandbox/dev/2.1.351/README.md#what-can-still-prompt)).
+For such a screen the fence relies on reading it, which is untested for this
+version. Both cases must pass before a profile that prompts may receive
+messages, and before any release build offers send.
+
+Every other lead, a canary lead included, needs all four cases first.
 
 Until then the table says only that the recognisers match the recorded screens.

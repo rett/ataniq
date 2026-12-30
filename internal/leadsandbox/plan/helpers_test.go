@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // fixture returns valid inputs for a runtime. Every path is an invented
@@ -53,15 +54,37 @@ func fixture(rt profile.Runtime) profile.Inputs {
 	return in
 }
 
+// defaultFixture returns the inputs of the runtime the network tests use.
+func defaultFixture() profile.Inputs { return fixture(profile.Claude) }
+
+func rootMode(in profile.Inputs) profile.Inputs { return in }
+
 func ownerMode(in profile.Inputs) profile.Inputs {
 	in.Identity = profile.IdentityOwner
 	in.OwnerUID, in.OwnerGID, in.OwnerUser = 1000, 1001, "owner"
 	return in
 }
 
+// userMode is the mode of the fixed ordinary user, with files of its own.
+func userMode(in profile.Inputs) profile.Inputs {
+	in.Identity = profile.IdentityUser
+	in.PasswdFile, in.GroupFile = "/opt/ataniq/bound/arc-lead/passwd", "/opt/ataniq/bound/arc-lead/group"
+	if _, _, ok := profile.ManagedPlaces(in.Runtime, in.Identity); ok {
+		in.EmptyInstruction, in.EmptySkills = "/opt/ataniq/bound/arc-lead/empty-instructions", "/opt/ataniq/bound/arc-lead/empty-skills"
+	}
+	in.MachineIDFile, in.EmptyMnt = "/opt/ataniq/bound/arc-lead/machine-id", "/opt/ataniq/bound/arc-lead/empty-mnt"
+	return in
+}
+
 func withSeccomp(in profile.Inputs) profile.Inputs {
 	in.SeccompFile = "/opt/ataniq/seccomp/lead.bpf"
 	in.SeccompSHA256 = strings.Repeat("5e", 32)
+	return in
+}
+
+// dropLocal names the network policy of a managed start.
+func dropLocal(in profile.Inputs) profile.Inputs {
+	in.Network = sandboxnet.PolicyDropLocal
 	return in
 }
 

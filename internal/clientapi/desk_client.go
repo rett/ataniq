@@ -179,20 +179,56 @@ func (t *deskTransport) Close() error {
 	return nil
 }
 
+// errSubmitPointer refuses params from which Call cannot read a command ID.
+var errSubmitPointer = fmt.Errorf("%w: a submitted lead command must be a LeadCommand or LeadSend value", ErrBadParams)
+
 // Call retains the local reconciliation ID on an ambiguous response to a
 // submitted lead command. The broker propagates this error after terminal
-// restoration, when the pending-command display is already gone.
+// restoration, when the pending-command display is already gone. A send that
+// [SendText] refuses, for its text or its command ID, is never sent, and the
+// error is that of [SendText].
+//
+// The ID is read from a [LeadCommand] or a [LeadSend] value. A pointer to
+// either, for one of the five submitting operations, and any params of
+// [OpLeadSend] other than a [LeadSend] value are refused with [ErrBadParams]
+// before anything is sent, so the text is always checked and the ID kept.
 func (d *DeskClient) Call(ctx context.Context, target, op string, params, result any) error {
+	var id string
+	var submits bool
+	commands := op == OpLeadStart || op == OpLeadStop || op == OpBrakeStop || op == OpLeadInterrupt
+	switch cmd := params.(type) {
+	case LeadCommand:
+		id, submits = cmd.CommandID, commands
+	case LeadSend:
+		if _, err := SendText(cmd); err != nil {
+			return err
+		}
+		id, submits = cmd.CommandID, op == OpLeadSend
+	case *LeadCommand, *LeadSend:
+		if commands || op == OpLeadSend {
+			return errSubmitPointer
+		}
+	}
+	if _, ok := params.(LeadSend); op == OpLeadSend && !ok {
+		return errSubmitPointer
+	}
 	err := d.ManagedClient.Call(ctx, target, op, params, result)
-	if cmd, ok := params.(LeadCommand); ok && (op == OpLeadStart || op == OpLeadStop || op == OpBrakeStop) {
+	if submits {
 		// The server can withhold an admitted receipt on a principal recheck
-		// or fail while producing the reply after dispatch.
+		// or fail while producing the reply after dispatch. Only a send and
+		// an interrupt have a refusal that says it was never admitted:
+		// CodeSendRefused and CodeInterruptRefused, which the caller gets as
+		// they are (see SendRefusalReason and InterruptRefusalReason). On
+		// any other operation, and for the other one's code, they read as an
+		// unknown outcome.
 		var reply *Error
-		if errors.As(err, &reply) && (reply.Code == CodeForbidden || reply.Code == CodeInternal) {
+		if errors.As(err, &reply) && (reply.Code == CodeForbidden || reply.Code == CodeInternal ||
+			(reply.Code == CodeSendRefused && op != OpLeadSend) ||
+			(reply.Code == CodeInterruptRefused && op != OpLeadInterrupt)) {
 			err = fmt.Errorf("%w: %s after submission", ErrBadResponse, reply.Code)
 		}
 		if errors.Is(err, ErrBadResponse) {
-			return unknownDeskOutcome(cmd.CommandID, err)
+			return unknownDeskOutcome(id, err)
 		}
 	}
 	return err
@@ -253,7 +289,7 @@ func (d *DeskClient) Directory(ctx context.Context, caps TargetCapabilities) (Di
 // launch is an incomplete row, and must never turn into a first-start request.
 func deskDirectoryRow(raw json.RawMessage) (DirectoryRow, bool) {
 	var row DirectoryRow
-	if !envelopeMembersOnce(raw) || !exactKeys(raw, "target", "launch", "authority", "project_id", "lead_role", "generation", "binding_id", "stale", "stale_reason", "display_name", "conversation_id", "conversation_available", "coordinator_count", "dialog_waiting") ||
+	if !envelopeMembersOnce(raw) || !exactKeys(raw, "target", "launch", "authority", "project_id", "lead_role", "generation", "binding_id", "stale", "stale_reason", "display_name", "conversation_id", "conversation_available", "coordinator_count", "dialog_waiting", "removed") ||
 		json.Unmarshal(raw, &row) != nil || row.Authority == "" || row.ProjectID == "" || row.LeadRole == "" || row.Generation == 0 || row.BindingID == "" || row.Target != row.DirectoryTarget.ID() {
 		return DirectoryRow{}, false
 	}
@@ -261,6 +297,12 @@ func deskDirectoryRow(raw json.RawMessage) (DirectoryRow, bool) {
 		return DirectoryRow{}, false
 	}
 	if rawField(raw, "dialog_waiting") != nil && row.DialogWaiting == nil {
+		return DirectoryRow{}, false
+	}
+	// The decode above takes null for false. Only a missing member means false.
+	switch string(rawField(raw, "removed")) {
+	case "", "true", "false":
+	default:
 		return DirectoryRow{}, false
 	}
 	launch := rawField(raw, "launch")

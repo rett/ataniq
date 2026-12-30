@@ -1,0 +1,4 @@
+dir / 0 0 755 20 4096 1690000000 directory
+dir /etc 0 0 755 90 4096 1690000000 directory
+dir /etc/ataniq-devlaunch 0 0 755 6 4096 1690000000 directory
+self /etc/ataniq-devlaunch/launcher 0 0 757 3 4096 1690000000 directory

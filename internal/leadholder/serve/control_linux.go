@@ -5,6 +5,7 @@ package serve
 import (
 	"errors"
 	"net"
+	"sync"
 	"time"
 
 	"ataniq/internal/leadholder/eventlog"
@@ -96,7 +97,53 @@ func (s *Server) controlExchange(conn net.Conn) {
 		s.preStart(conn, reader, *offer)
 		return
 	}
-	s.respond(conn, s.dispatch(req))
+	_, _ = s.answer(conn, req)
+}
+
+// answer carries out one decoded request and writes its answer, for both forms
+// of the control exchange. It returns the answer and what respond returned.
+//
+// From before the request is carried out until its answer is written, the
+// answer is owed, and the end of the session waits for it (finishSession): a
+// stop can end the session before its own answer is written. A refusal carried
+// nothing out, so the end does not wait for one.
+func (s *Server) answer(conn net.Conn, req wire.Request) (wire.Response, error) {
+	settled := s.oweAnswer()
+	defer settled()
+	resp := s.dispatch(req)
+	if !resp.OK {
+		settled()
+	}
+	if s.cfg.beforeAnswer != nil {
+		s.cfg.beforeAnswer()
+	}
+	return resp, s.respond(conn, resp)
+}
+
+// oweAnswer counts an answer as owed and returns the function that takes it
+// off the count again, which may be called more than once. Once the holder is
+// closing nothing joins the count, so what finishSession waits for only
+// shrinks. The holder never stops closing, so a request that did not join also
+// finds it closing when it is carried out: a stop and a release-writer are then
+// refused, and a status and a drain are answered without being waited for.
+func (s *Server) oweAnswer() (settled func()) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed || s.finishing {
+		return func() {}
+	}
+	s.answering++
+	return sync.OnceFunc(func() {
+		s.mu.Lock()
+		defer s.mu.Unlock()
+		s.answering--
+		if s.finishing && s.answering == 0 {
+			select {
+			case s.gone <- struct{}{}:
+			default:
+			}
+		}
+	})
 }
 
 func (s *Server) controlRefusal(conn net.Conn, err error) {
@@ -173,8 +220,13 @@ func (s *Server) execute(req wire.Request) wire.Response {
 		st := s.status()
 		return wire.Response{OK: true, Status: &st}
 	case wire.OpStop:
+		s.mu.Lock()
+		closing := s.closed || s.finishing
+		s.mu.Unlock()
 		// Stop waits for the agent's tree: do it in the background.
-		s.spawn(s.sess.Stop)
+		if closing || !s.spawn(s.sess.Stop) {
+			return refusal(wire.CodeBusy, "the holder is closing")
+		}
 		return wire.Response{OK: true}
 	case wire.OpReleaseWriter:
 		// The command is the daemon's, not an owner decision, so it is a
@@ -182,18 +234,24 @@ func (s *Server) execute(req wire.Request) wire.Response {
 		// The input mutex first: a writer frame in flight is written before
 		// the answer, and none follows it.
 		s.inMu.Lock()
+		defer s.inMu.Unlock()
 		s.mu.Lock()
+		defer s.mu.Unlock()
+		if s.closed || s.finishing {
+			return refusal(wire.CodeBusy, "the holder is closing")
+		}
 		s.releaseWriterLocked(req.CommandID)
-		s.mu.Unlock()
-		s.inMu.Unlock()
 		return wire.Response{OK: true}
 	case wire.OpInject:
 		// What a build does with it is in inject_off_linux.go (a release
 		// build: the disabled answer) or inject_canary_linux.go (a build with
-		// the ataniq_canary tag).
+		// the ataniq_canary or the ataniq_devlaunch tag).
 		return s.inject(req)
 	case wire.OpDrain:
 		return s.drain(req)
+	case wire.OpInterrupt:
+		// By build, in the files of the inject.
+		return s.interrupt(req)
 	}
 	return refusal(wire.CodeBadRequest, "unknown operation")
 }
@@ -203,6 +261,13 @@ func (s *Server) execute(req wire.Request) wire.Response {
 func (s *Server) injectDisabled() wire.Response {
 	_ = s.sess.Inject(session.InjectRequest{})
 	return refusal(wire.CodeDisabled, "injection is disabled")
+}
+
+// interruptDisabled is the answer to an interrupt request when the holder
+// writes no interrupt key. The session is not told: its stub logs a refused
+// message, and an interrupt is none.
+func interruptDisabled() wire.Response {
+	return refusal(wire.CodeDisabled, "interrupt is disabled")
 }
 
 // issueTicket registers a ticket for a role. A writer ticket is refused with
@@ -320,13 +385,16 @@ func (s *Server) status() wire.Status {
 	if s.pane != nil {
 		title = wire.Sanitize(s.pane.Title(), wire.MaxTitle, false)
 	}
+	// Outside the lock: the injection's and the interrupt's own answers
+	// (inject_canary_linux.go).
+	takes, takesInterrupt := s.takesMessages(), s.takesInterrupt()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := wire.Status{
 		Lead: s.cfg.Lead, Epoch: s.cfg.Epoch, Runtime: s.cfg.Runtime, Idle: wire.IdleUnknown, Title: title,
 		Size: wire.Size{Columns: cols, Rows: rows}, Caps: wire.DefaultCaps(),
 		WriterPresent: s.writer != nil, ViewerPresent: s.viewer != nil,
-		Counters: counters, Facts: facts,
+		Counters: counters, Facts: facts, TakesMessages: takes, TakesInterrupt: takesInterrupt,
 	}
 	// The phase of the answer is the one read here, under the lock.
 	if s.cfg.LaunchAuth != nil {

@@ -36,11 +36,19 @@ const (
 	// every viewer it took out has returned. A scratch holder answers
 	// [CodeBadRequest]; one for another launch answers [CodeWrongLaunch].
 	OpDrain Operation = "drain"
+	// OpInterrupt asks the holder to write its one interrupt key to the lead.
+	// The request carries the epoch and, optionally, a command id, and nothing
+	// else. The answer is a bare ok when the key was written whole, or a
+	// refusal; every refusal but [CodeInterruptUnproven] means that nothing
+	// was written. It is an operation of its own and not a form of [OpInject]:
+	// a message waits for an idle screen and an interrupt must not. A holder
+	// that writes no interrupt key answers [CodeDisabled].
+	OpInterrupt Operation = "interrupt"
 )
 
 func (o Operation) check() error {
 	switch o {
-	case OpTicket, OpStatus, OpStop, OpReleaseWriter, OpInject, OpDrain:
+	case OpTicket, OpStatus, OpStop, OpReleaseWriter, OpInject, OpDrain, OpInterrupt:
 		return nil
 	}
 	return invalidf("op is %q", string(o))
@@ -52,10 +60,17 @@ const (
 	CodeDisabled = "disabled"
 	// CodeWrongEpoch answers a request for another epoch than the holder's.
 	CodeWrongEpoch = "wrong-epoch"
-	// CodeBusy answers a ticket request for a role that is taken. A writer
+	// CodeBusy answers a request that the holder cannot take now, and its
+	// message says why. While the holder closes it answers a ticket, a stop, a
+	// release of the writer and an inject. It also answers a spec while the
+	// holder waits for none, a ticket request when too many tickets are
+	// outstanding, and a drain whose viewer did not stop in time, where the
+	// fence stays and the daemon asks again. The rule for a ticket for a role
+	// that is taken is this. A writer
 	// ticket is accepted only while there is no writer, and a viewer ticket
 	// only while there is no viewer. It also answers an inject request while
-	// another delivery runs.
+	// another delivery runs, and an interrupt request when nothing was written
+	// and a later try may succeed.
 	CodeBusy = "busy"
 	// CodeBadRequest answers a request that does not make sense.
 	CodeBadRequest = "bad-request"
@@ -68,6 +83,9 @@ const (
 	// CodeFenced answers a ticket request whose binding names a desk
 	// connection that the holder has drained.
 	CodeFenced = "fenced"
+	// CodeInterruptUnproven answers an interrupt request when the holder
+	// cannot say whether the key was written.
+	CodeInterruptUnproven = "interrupt-unproven"
 )
 
 // Request is the payload of a control request. Every request carries the
@@ -293,6 +311,44 @@ type Status struct {
 	Counters      map[string]uint64 `json:"counters"`
 	Facts         Facts             `json:"facts"`
 	Start         *StartStatus      `json:"start,omitempty"`
+	// TakesMessages says that the holder delivers a message to its lead
+	// ([OpInject]): the daemon offers the desk's send for the lead only while
+	// it is true. The member is additive and optional: it is written only
+	// when true, so a status without it is the bytes an earlier build wrote
+	// and means no, and a present false or null is refused on decode. An
+	// older holder never writes it.
+	TakesMessages bool `json:"takes_messages,omitempty"`
+	// TakesInterrupt says that the holder writes its interrupt key when it is
+	// asked ([OpInterrupt]). It has the rule of TakesMessages: written only
+	// when true, absent means no, and a present value that is not true is
+	// refused on decode.
+	TakesInterrupt bool `json:"takes_interrupt,omitempty"`
+}
+
+// checkOnlyTrue refuses what the decoded struct cannot show of the members of
+// a response's status that are written only when true (takes_messages and
+// takes_interrupt): a present false or null, each of which decodes as an
+// absent member.
+func checkOnlyTrue(payload []byte) error {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(payload, &top) != nil {
+		return nil
+	}
+	var status map[string]json.RawMessage
+	if json.Unmarshal(top["status"], &status) != nil {
+		return nil
+	}
+	for _, name := range []string{"takes_messages", "takes_interrupt"} {
+		raw, ok := status[name]
+		if !ok {
+			continue
+		}
+		var v *bool
+		if json.Unmarshal(raw, &v) != nil || v == nil || !*v {
+			return invalidf("%s is present and not true", name)
+		}
+	}
+	return nil
 }
 
 func (s *Status) validate() error {
@@ -403,7 +459,8 @@ func EncodeResponse(r Response) ([]byte, error) {
 
 // DecodeResponse decodes and validates the payload of a control response
 // frame. A response without a version member is version 1; one of another
-// version is refused (see [ControlVersion]).
+// version is refused (see [ControlVersion]). A present "keys" of an inject
+// result that is 0 or null is refused.
 func DecodeResponse(payload []byte) (Response, error) {
 	var r Response
 	err := decodeMessage(&r, payload)
@@ -415,6 +472,12 @@ func DecodeResponse(payload []byte) (Response, error) {
 	}
 	if err == nil {
 		err = checkStartMembers(payload)
+	}
+	if err == nil {
+		err = checkOnlyTrue(payload)
+	}
+	if err == nil {
+		err = checkInjectMembers(payload)
 	}
 	return pick(r, err)
 }

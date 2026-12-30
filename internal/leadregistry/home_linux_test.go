@@ -69,7 +69,7 @@ func TestProjectHomeAdmission(t *testing.T) {
 	}
 	liveLead(t, r, live)
 	child := coord(t, live.Project(), "feature")
-	okf(t)(r.Define(child, ManagerAtaniq, Requested{}))
+	okf(t)(r.Define(child, ManagerAtaniq, coordProfile()))
 	if _, err := r.BeginLaunch(child); err != nil {
 		t.Fatal(err)
 	}

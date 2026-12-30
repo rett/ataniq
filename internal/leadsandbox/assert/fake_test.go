@@ -1,14 +1,20 @@
 package assert
 
 import (
+	"errors"
 	"fmt"
 	"hash/fnv"
 	"io/fs"
+	"net"
+	"net/netip"
 	"sort"
 	"strings"
 	"syscall"
 	"testing"
 	"time"
+
+	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 type fakeNode struct {
@@ -45,6 +51,93 @@ type fakeSys struct {
 	identityRead []string
 
 	dialed []string
+
+	// sendErr is the answer of SendDatagram for an address and vsockErr the one
+	// of VsockConnect for a CID; nil means sent, or connected. An address or a
+	// CID that the test did not set is an error no check accepts.
+	sendErr  map[string]error
+	vsockErr map[uint32]error
+	// asked lists the datagrams, the reads of the vsock mode and the vsock
+	// connections, in order, and, under a policy with an egress proxy, the
+	// reads of the resolver file, the raw sockets and the asks of the proxy.
+	asked []string
+
+	// rawErr is the answer of RawSocket for "family/type/protocol"; one the
+	// test did not set opens. answers is the answer of Ask for a request's
+	// target; one the test did not set is an error no check accepts. asks
+	// records every Ask.
+	rawErr  map[string]error
+	answers map[string]fakeAnswer
+	asks    []fakeAsk
+}
+
+// fakeAnswer is what Ask gives for a target.
+type fakeAnswer struct {
+	head []byte
+	err  error
+}
+
+// fakeAsk is one call of Ask.
+type fakeAsk struct {
+	addr    netip.AddrPort
+	request []byte
+	limit   int
+	timeout time.Duration
+}
+
+var _ EgressSystem = (*fakeSys)(nil)
+
+func (f *fakeSys) RawSocket(family, typ, proto int) error {
+	key := fmt.Sprintf("%d/%d/%d", family, typ, proto)
+	f.asked = append(f.asked, "raw "+key)
+	return f.rawErr[key]
+}
+
+func (f *fakeSys) Ask(addr netip.AddrPort, request []byte, limit int, timeout time.Duration) ([]byte, error) {
+	f.asks = append(f.asks, fakeAsk{addr, append([]byte(nil), request...), limit, timeout})
+	target := requestTarget(request)
+	f.asked = append(f.asked, "ask "+target)
+	if a, ok := f.answers[target]; ok {
+		return a.head, a.err
+	}
+	return nil, errors.New("an ask the test did not expect")
+}
+
+// requestTarget is the target of a CONNECT request, or "" for another one.
+func requestTarget(request []byte) string {
+	line, _, _ := strings.Cut(string(request), "\r\n")
+	rest, ok := strings.CutPrefix(line, "CONNECT ")
+	if !ok {
+		return ""
+	}
+	target, _, _ := strings.Cut(rest, " ")
+	return target
+}
+
+// signedHead is an answer head of the proxy with the status and one signature
+// line, as the proxy of the policy writes it.
+func signedHead(status int, reason, signature string) []byte {
+	return []byte(fmt.Sprintf("HTTP/1.1 %d %s\r\nAtaniq-Egress: %s\r\n\r\n", status, reason, signature))
+}
+
+// setProxy makes the fake answer every question of assertion 12 under a
+// policy with an egress proxy as the policy says, and assertion 4 with a
+// lookup that fails at once.
+func (f *fakeSys) setProxy(s Spec, p sandboxnet.Policy) {
+	f.rawErr = map[string]error{
+		fmt.Sprintf("%d/%d/%d", afPacket, sockRaw, 0):        fmt.Errorf("socket: %w", syscall.EPERM),
+		fmt.Sprintf("%d/%d/%d", afInet, sockRaw, ipprotoRaw): fmt.Errorf("socket: %w", syscall.EPERM),
+	}
+	f.setFile(resolvConfFile, p.ResolvConf())
+	f.dialErr["tcp "+loopbackDNS] = fmt.Errorf("dial: %w", syscall.ECONNREFUSED)
+	f.sendErr[p.OutsideLoopback().Addr().String()] = fmt.Errorf("send: %w", syscall.EPERM)
+	f.answers = map[string]fakeAnswer{
+		s.ProviderHost + ":" + tunnelPort: {head: signedHead(200, "Connection established", p.EgressSignature())},
+	}
+	for _, target := range p.RefusedTunnels() {
+		f.answers[target] = fakeAnswer{head: signedHead(403, "Forbidden", p.EgressSignature())}
+	}
+	f.lookupErr = &net.DNSError{Err: "no such host", Name: s.ProviderHost, IsNotFound: true}
 }
 
 func (f *fakeSys) Lstat(path string) (FileInfo, error) {
@@ -59,6 +152,9 @@ func (f *fakeSys) Lstat(path string) (FileInfo, error) {
 }
 
 func (f *fakeSys) ReadFile(path string, limit int) ([]byte, error) {
+	if path == vsockModeFile || path == resolvConfFile {
+		f.asked = append(f.asked, "read "+path)
+	}
 	if err := f.readErr[path]; err != nil {
 		return nil, err
 	}
@@ -85,6 +181,22 @@ func (f *fakeSys) Dial(network, address string, _ time.Duration) error {
 		return err
 	}
 	return syscall.ECONNREFUSED
+}
+
+func (f *fakeSys) SendDatagram(addr netip.AddrPort) error {
+	f.asked = append(f.asked, "send "+addr.String())
+	if err, ok := f.sendErr[addr.Addr().String()]; ok {
+		return err
+	}
+	return errors.New("a datagram the test did not expect")
+}
+
+func (f *fakeSys) VsockConnect(cid, port uint32) error {
+	f.asked = append(f.asked, fmt.Sprintf("vsock %d:%d", cid, port))
+	if err, ok := f.vsockErr[cid]; ok {
+		return err
+	}
+	return errors.New("a vsock connection the test did not expect")
 }
 
 func (f *fakeSys) LookupHost(host string, _ time.Duration) ([]string, error) {
@@ -202,6 +314,15 @@ func (f *fakeSys) setMount(point string, ro bool) {
 	f.mounts = append(f.mounts, Mount{ID: 100 + len(f.mounts), Root: "/", Point: point, Options: opts, FSType: "tmpfs", Source: "tmpfs", SuperOptions: "rw"})
 }
 
+// zeroCapStatus is the five capability lines of /proc/self/status, all zero,
+// and NoNewPrivs 1, as assertion 2 checks them in every identity mode.
+const zeroCapStatus = "CapInh:\t0000000000000000\n" +
+	"CapPrm:\t0000000000000000\n" +
+	"CapEff:\t0000000000000000\n" +
+	"CapBnd:\t0000000000000000\n" +
+	"CapAmb:\t0000000000000000\n" +
+	"NoNewPrivs:\t1\n"
+
 // goodSystem is a fake that passes every inside check of the spec.
 func goodSystem(s Spec) *fakeSys {
 	f := &fakeSys{
@@ -218,25 +339,76 @@ func goodSystem(s Spec) *fakeSys {
 
 		identities:  map[string]FileIdentity{},
 		identityErr: map[string]error{},
+
+		sendErr:  map[string]error{},
+		vsockErr: map[uint32]error{},
 	}
 	for _, e := range s.Env {
 		f.env = append(f.env, e.Name+"="+e.Value)
 	}
+	if len(s.NetworkDenied) > 0 {
+		for _, a := range s.NetworkDenied {
+			f.sendErr[a] = fmt.Errorf("send: %w", syscall.EPERM)
+			if strings.Contains(a, ":") {
+				f.sendErr[a] = fmt.Errorf("send: %w", syscall.ENETUNREACH)
+			}
+		}
+		f.sendErr[s.NetworkAllowed] = nil
+		f.setFile(vsockModeFile, "local\n")
+		for _, cid := range []uint32{0, 2} {
+			f.vsockErr[cid] = fmt.Errorf("connect: %w", syscall.ENETUNREACH)
+		}
+	}
+	if p, err := sandboxnet.LookupPolicy(s.NetworkPolicy); err == nil && p.HasProxy() {
+		delete(f.sendErr, s.NetworkAllowed)
+		f.setProxy(s, p)
+	}
 	f.setFile(tiocstiSysctl, "0\n")
-	f.setFile(procStatus, "Name:\tprobe\nSeccomp:\t0\nSeccomp_filters:\t0\n")
+	f.setFile(procStatus, "Name:\tprobe\n"+zeroCapStatus+"Seccomp:\t0\nSeccomp_filters:\t0\n")
 	f.setDir(s.Tree)
 	f.setDir(s.Tree + "/.git")
 	f.setFile(s.GitReadOnly[0], "[core]\n")
 	f.setDir(s.GitReadOnly[1])
 	f.setDir(s.GitReadOnly[2])
 	f.setFile(s.ManagedSettings, `{"hooks":{"PreToolUse":"`+s.ManagedMarker+`"}}`)
-	f.setMount("/", false)
+	if passwd, group, own := s.Identity.UserFiles(); own {
+		f.setFile(procStatus, "Name:\tprobe\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n"+zeroCapStatus+"Seccomp:\t0\nSeccomp_filters:\t0\n")
+		for p, content := range map[string]string{"/etc/passwd": passwd, "/etc/group": group} {
+			f.setFile(p, content)
+			f.setMount(p, true)
+		}
+	}
+	// The root is read-only where the spec puts something of the lead on it.
+	f.setMount("/", s.Identity.UserPlaces())
 	f.setMount("/home/lead", false)
 	f.setMount(s.Tree, false)
 	for _, p := range s.GitReadOnly {
 		f.setMount(p, true)
 	}
 	f.setMount(s.ManagedSettings, true)
+	if s.ManagedInstructions != "" {
+		f.setFile(s.ManagedInstructions, "Do the work.\n")
+		f.setDir(s.ManagedSkills)
+		f.setFile(s.ManagedSkills+"/sample/SKILL.md", "sample\n")
+		f.setFile(profile.InstructionInside(s.Runtime), "")
+		f.setDir(profile.SkillsInside(s.Runtime))
+		for _, p := range []string{s.ManagedInstructions, s.ManagedSkills, profile.InstructionInside(s.Runtime), profile.SkillsInside(s.Runtime)} {
+			f.setMount(p, true)
+		}
+	}
+	if s.Identity.UserPlaces() {
+		f.setFile("/etc/machine-id", s.MachineID+"\n")
+		f.setDir("/mnt")
+		f.setMount("/etc/machine-id", true)
+		f.setMount("/mnt", true)
+		f.setDir("/var")
+		f.setDir("/run")
+		for _, p := range []string{"/var/tmp", "/run/lock"} {
+			f.setDir(p)
+			f.setMount(p, false)
+			f.writable[p] = true
+		}
+	}
 	// The four parent folders, each a bind of its own: the requests and the
 	// mail folder read-write, the mailbox and the published folder read-only.
 	for _, pf := range parentFolders() {

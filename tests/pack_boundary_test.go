@@ -254,8 +254,8 @@ func TestPackBoundaryPackImports(t *testing.T) {
 // declarations until their users move to pack names.
 func TestPackBoundaryNoEnum(t *testing.T) {
 	allowed := packMigrations(t, "enums.txt")
-	// This name rule covers uses too. Two canary tests still refer to the
-	// old registry default; a new caller must resolve a pack instead.
+	// This name rule covers uses too. The registry has no default provider
+	// or model, and the names of the old defaults must not return.
 	packBoundaryFiles(t, ".", func(name string) {
 		if pathIsOrUnder(name, "packs") {
 			return

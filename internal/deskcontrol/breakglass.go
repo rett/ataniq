@@ -2,6 +2,7 @@ package deskcontrol
 
 import (
 	"cmp"
+	"errors"
 	"fmt"
 	"slices"
 	"time"
@@ -11,6 +12,10 @@ import (
 
 // MaxBreakGlass is the longest break-glass window.
 const MaxBreakGlass = 30 * time.Minute
+
+// ErrBreakGlassStopOnly: a break-glass window opens without a card, so it
+// never allows an operation that writes to a lead, in any phase.
+var ErrBreakGlassStopOnly = errors.New("deskcontrol: break-glass allows only stop")
 
 // ConnInfo is one live control connection, as root's break-glass list shows
 // it. It holds the hash of the connection, never its ID.
@@ -67,8 +72,8 @@ type BreakGlassRequest struct {
 	// names no launch: the window holds each at the launch the directory
 	// gives now.
 	Targets []Target
-	// Ops are the operations to allow, within the built phase and never
-	// start.
+	// Ops are the operations to allow: stop, once. Every other operation is
+	// refused, whatever the built phase holds.
 	Ops []Op
 	// Duration is a whole number of minutes from 1 to 30. The window's idle
 	// and absolute deadlines are both this far from its opening.
@@ -79,8 +84,9 @@ type BreakGlassRequest struct {
 // control connection, without a card. It checks, in this order, and the
 // first that fails refuses with nothing changed and nothing emitted: a
 // well-formed request ([ErrBadRequest]); no start among the operations
-// ([ErrStartNever], whatever the built phase holds); every operation within
-// the built phase, none twice ([ErrOpNotAllowed]); a duration of 1 to 30
+// ([ErrStartNever], whatever the built phase holds); no operation but stop
+// ([ErrBreakGlassStopOnly], whatever the built phase holds); stop within the
+// built phase and not twice ([ErrOpNotAllowed]); a duration of 1 to 30
 // whole minutes ([ErrBreakGlassDuration]); the connection is the live control
 // connection of the principal, named by its hash ([ErrNoConnection]); the desk
 // is not locked ([ErrLocked]); no window is open and no request waits on it
@@ -117,6 +123,9 @@ func (d *Desk) BreakGlass(req BreakGlassRequest, log func(Window) error) (Window
 	}
 	if slices.Contains(req.Ops, OpStart) {
 		return Window{}, ErrStartNever
+	}
+	if slices.ContainsFunc(req.Ops, func(o Op) bool { return o != OpStop }) {
+		return Window{}, ErrBreakGlassStopOnly
 	}
 	ops, ok := d.normOps(req.Ops)
 	if !ok {

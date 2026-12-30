@@ -78,7 +78,23 @@ type keyMsg struct {
 	generation uint64
 	data       []byte
 	err        error
-	quitPrompt *confirmationGeneration // prompt cancelled by this quit read
+	prompt     *confirmationGeneration // prompt that data was typed at, if any; a quit read cancelled it
+}
+
+// missedKey is a key that was read and not taken, because the worker was busy
+// with a refresh or a new screen had been painted. It never acts on a later
+// screen. Until it is retired, the worker can still take a key that waits.
+type missedKey struct {
+	key        byte
+	prompt     *confirmationGeneration // the prompt it was typed at, if any
+	generation uint64                  // the paint it was typed at
+}
+
+func (k keyMsg) missed() missedKey {
+	if len(k.data) != 1 {
+		return missedKey{}
+	}
+	return missedKey{k.data[0], k.prompt, k.generation}
 }
 
 type deskTerminal struct {
@@ -98,15 +114,22 @@ type deskTerminal struct {
 	dwellUntil  time.Time               // nonzero until the arming flush completes
 	cancellable bool                    // stays true across refits after the initial dwell
 	drainedQuit *confirmationGeneration // owner of a decoded quit consumed by a flush
+	drainedKey  missedKey               // the last single key consumed by a flush
 }
 
 type inputPrompt struct {
 	generation *confirmationGeneration
 	fits       bool
 	lineWidth  int
+	// exact: the prompt fits only at the size it was drawn at. A send's
+	// confirmation shows its whole text, laid out for that size.
+	exact      bool
 	outputFD   uintptr
 	rows, cols int
 	resize     uint64 // SIGWINCH can coalesce a resize away and back
+	// compose is the compose screen's session, which then takes the keyboard
+	// (see deskTerminal.decode). It is never set with a generation.
+	compose *composeSession
 }
 
 func (p inputPrompt) sampleOutput() (matches, fits bool) {
@@ -114,7 +137,8 @@ func (p inputPrompt) sampleOutput() (matches, fits bool) {
 		return true, true
 	}
 	rows, cols, known := termSize(p.outputFD)
-	return known && rows == p.rows && cols == p.cols, known && confirmationFits(rows, cols, p.lineWidth)
+	matches = known && rows == p.rows && cols == p.cols
+	return matches, known && confirmationFits(rows, cols, p.lineWidth) && (matches || !p.exact)
 }
 
 // Under mu, check the output geometry on both sides of the input read.
@@ -169,6 +193,14 @@ func (t *deskTerminal) keyboard(f *os.File) {
 }
 
 func (t *deskTerminal) decode(buf []byte) []byte {
+	if c := t.prompt.compose; c != nil {
+		// The compose screen takes every byte, a paste among them, and gives
+		// back only its own keys. The parser does not see them.
+		if key := c.input(buf); key != 0 {
+			return []byte{key}
+		}
+		return nil
+	}
 	single := len(buf) == 1 && !t.pasting && t.mouseBytes == 0 && t.parser.State() == parser.GroundState
 	for _, b := range buf {
 		if t.mouseBytes > 0 {
@@ -198,10 +230,7 @@ func (t *deskTerminal) readKey(gen uint64, buf []byte) keyMsg {
 		return keyMsg{err: err}
 	}
 	key, err = t.promptKey(key, n)
-	msg := keyMsg{generation: gen, data: key, err: err}
-	if isQuit(key) {
-		msg.quitPrompt = t.prompt.generation
-	}
+	msg := keyMsg{generation: gen, data: key, err: err, prompt: t.prompt.generation}
 	if !t.dwellUntil.IsZero() && !readAt.Before(t.dwellUntil) {
 		// The reader got the lock before the dwell timer. This read and
 		// everything still queued precede arming for confirmation.
@@ -261,8 +290,12 @@ func (t *deskTerminal) drainInput() error {
 		if err != nil {
 			return err
 		}
-		if key, _ := t.promptKey(key, n); isQuit(key) {
+		key, _ = t.promptKey(key, n)
+		if isQuit(key) {
 			t.drainedQuit = t.prompt.generation
+		}
+		if len(key) == 1 {
+			t.drainedKey = missedKey{key[0], t.prompt.generation, t.painted.Load()}
 		}
 		batches++
 	}
@@ -309,11 +342,32 @@ func (t *deskTerminal) checkDwell() (time.Duration, *confirmationGeneration, err
 	return remaining, quit, err
 }
 
+func (t *deskTerminal) takeDrainedKey() missedKey {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	k := t.drainedKey
+	t.drainedKey = missedKey{}
+	return k
+}
+
 func (t *deskTerminal) publishPaint(prompt inputPrompt) error {
 	t.mu.Lock()
 	defer t.mu.Unlock()
 	if err := t.drainInput(); err != nil {
 		return err
+	}
+	if old := t.prompt.compose; old != prompt.compose {
+		if old != nil {
+			// Back to single keys: the parser starts afresh, inside a paste
+			// if the compose screen ended in one.
+			if t.parser != nil {
+				t.parser.Reset()
+			}
+			t.pasting, t.mouseBytes = old.pasting(), 0
+		}
+		if prompt.compose != nil {
+			prompt.compose.enter(t.pasting)
+		}
 	}
 	newGeneration := prompt.generation != t.prompt.generation
 	if newGeneration {
@@ -371,26 +425,98 @@ func isQuit(b []byte) bool {
 	return len(b) == 1 && (b[0] == 'q' || b[0] == 3 || b[0] == 4)
 }
 
-// bar draws a reversed row of text across the screen.
-func bar(dst []byte, row, cols int, text string) []byte {
-	var cells []deskgrid.Cell
-	for _, r := range deskgrid.FilterText(text) {
-		cells = append(cells, deskgrid.Cell{Rune: r, Attrs: deskgrid.Reverse})
-	}
-	for len(cells) < cols {
-		cells = append(cells, deskgrid.Cell{Rune: ' ', Attrs: deskgrid.Reverse})
-	}
-	return deskgrid.Draw(dst, deskgrid.Rect{Row: row, Col: 1, Rows: 1, Cols: cols}, &deskgrid.Grid{Rows: [][]deskgrid.Cell{cells}})
-}
-
-// Each published screen belongs to one reading of one connection. A key for
-// a superseded screen cannot act on a new selection or survive a reconnect.
+// Each published screen belongs to one reading of one connection, and to the
+// later ones that changed nothing (see unchanged). A key for a superseded
+// screen cannot act on a new selection or survive a reconnect.
 type deskScreen struct {
 	deskState
 	view       *View
+	play       *playback // the open recording, nil without one; paint then shows nothing else
+	viewError  string    // fixed broker text for this selection, independent of command receipts
 	waiting    string
 	submitting chan uint64 // receives the resize revision after the verified paint and flush
+	missed     keyNote     // the footer's word on a key typed at this screen; only the terminal loop's copy sets it
 }
+
+// keyNote is what the footer says about a key that the worker has not taken.
+type keyNote uint8
+
+const (
+	noKeyNote keyNote = iota
+	// keyMissed: a key was dropped and can no longer act, and no key waits that
+	// could.
+	keyMissed
+	// keyWaits: a key waits and can still act, because the worker has not taken
+	// a key of this screen yet. It hides a keyMissed for another key until the
+	// worker takes the one that waits.
+	keyWaits
+)
+
+// words is the note that goes before a footer's help.
+func (n keyNote) words() string {
+	if n == keyWaits {
+		return waitsNote
+	}
+	return missedNote
+}
+
+// atPrompt is the whole footer of a prompt that has no room for words ahead of
+// its keys.
+func (n keyNote) atPrompt() string {
+	if n == keyWaits {
+		return waitsPromptNote
+	}
+	return missedPromptNote
+}
+
+const (
+	// missedNote fits the narrowest screen, 24 columns.
+	missedNote = "Key missed. Press again."
+	waitsNote  = "Key waits."
+	// The footer of a prompt without room for the note ahead of its keys. Both
+	// are shorter than any confirmation line.
+	missedPromptNote = "Missed. y again, other key cancels"
+	waitsPromptNote  = "Waits. Other key cancels"
+)
+
+// wants reports whether k, which waits or was dropped, would mean something if it
+// were pressed now on this screen. A key that was typed at another prompt, or
+// before the prompt was shown, does not: the user has to read the prompt first.
+func (s *deskScreen) wants(k missedKey, now time.Time) bool {
+	switch {
+	case s.promptLive():
+		// A quit typed at this prompt has cancelled it.
+		return k.key == 'y' && k.prompt == s.generation
+	case s.compose != nil:
+		// The compose screen gives only its own keys and Ctrl-C and Ctrl-D.
+		return k.key == keyReview || k.key == keyComposeClose || k.key == 3 || k.key == 4
+	case isQuit([]byte{k.key}):
+		return true
+	case s.play != nil:
+		// p closes the recording, and the others are the keys of its player.
+		return k.key == 'p' || playKey(k.key)
+	case k.key == 0 || s.waiting != "" || s.submitting != nil:
+		return false
+	}
+	v := s.viewAt(now)
+	switch k.key {
+	case 'j', 'k':
+		return v.Select
+	case 'n':
+		return s.pending.canCycle()
+	case 'r':
+		return s.pending.current().Op != ""
+	case 'p':
+		return v.Play
+	}
+	for _, b := range bindings {
+		if b.key == k.key && v.Ops.has(b.op) {
+			return true
+		}
+	}
+	return false
+}
+
 type deskKey struct {
 	screen     *deskScreen
 	key        byte
@@ -403,14 +529,28 @@ func deskFrameFits(rows, cols int) bool { return rows >= 8 && cols >= 24 }
 // A receipt ends with the broker's hexadecimal command ID. Keep the ID
 // together when it fits on a row, including after a terminal resize.
 func noteRows(note string, cols int) []string {
+	if deskgrid.TextWidth(note) > cols {
+		if rows := splitNote(note, cols); rows != nil {
+			return rows
+		}
+	}
+	return []string{note}
+}
+
+// splitNote puts the command ID that ends note on rows of its own. It is nil for
+// a note without one.
+func splitNote(note string, cols int) []string {
 	split := strings.LastIndex(note, " (")
 	if split < 0 {
-		return []string{note}
+		return nil
 	}
 	result := note[:split]
 	id, closed := strings.CutSuffix(note[split+2:], ")")
-	if !closed || len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" || deskgrid.TextWidth(note) <= cols {
-		return []string{note}
+	if !closed || len(id) != 32 || strings.Trim(id, "0123456789abcdef") != "" {
+		return nil
+	}
+	if len(result) > cols {
+		result = strings.TrimPrefix(result, "lead.")
 	}
 	if len(id) > cols {
 		return []string{result, id[:cols], id[cols:]}
@@ -418,20 +558,131 @@ func noteRows(note string, cols int) []string {
 	return []string{result, id}
 }
 
+// removedProject is the first line of launchRows for a row that the daemon
+// marks as a removed project's.
+const removedProject = "Removed project"
+
+// launchRows describes the directory record, independent of the live pane.
+// Only fixed text and validated ASCII fields enter these bars. Never show a
+// partial epoch or intent, even when a receipt leaves only one free row.
+// A removed project's row says so first, and the rest gets the room left.
+func launchRows(row clientapi.DirectoryRow, room, cols int) []string {
+	if row.Target == "" || room <= 0 {
+		return nil
+	}
+	if row.Removed {
+		row.Removed = false
+		return append([]string{removedProject}, launchRows(row, room-1, cols)...)
+	}
+	const provider = "Provider unverified"
+	launch := "No launch recorded"
+	var intent string
+	switch {
+	case row.Launch != nil && row.Launch.Valid():
+		intent = "intent " + row.Launch.Intent
+		launch = fmt.Sprintf("Recorded launch epoch %d", row.Launch.Epoch)
+		if row.Stale {
+			launch = fmt.Sprintf("Stale launch epoch %d", row.Launch.Epoch)
+		} else if len(launch) > cols || (room == 1 && len(launch+"  "+intent+"  "+provider) > cols) {
+			// Keep the full intent on a short, 80-column screen.
+			launch = fmt.Sprintf("Launch epoch %d", row.Launch.Epoch)
+		}
+	case row.Stale:
+		launch = "Stale launch unknown"
+	case row.Launch != nil:
+		launch = "Launch unknown"
+	}
+	full := launch
+	if intent != "" {
+		full += "  " + intent
+	}
+	if line := full + "  " + provider; len(line) <= cols {
+		return []string{line}
+	}
+	summary := launch + "  " + provider
+	if room == 1 {
+		if len(summary) <= cols {
+			return []string{summary}
+		}
+		return []string{provider}
+	}
+	if len(full) <= cols {
+		return []string{full, provider}
+	}
+	if len(launch) > cols {
+		return []string{"Enlarge for launch", provider}
+	}
+	if len(intent) > cols {
+		intent = "Enlarge for intent"
+	}
+	if len(summary) <= cols {
+		return []string{summary, intent}
+	}
+	if room >= 3 {
+		return []string{launch, intent, provider}
+	}
+	return []string{launch, provider}
+}
+
+// At open, size the renderer for the ordinary one-line note. A wrapped
+// receipt or resize can temporarily clip the pane, down to zero rows.
+func deskPane(row clientapi.DirectoryRow, rows, cols, notes int) (deskgrid.Rect, []string) {
+	space := rows - 5 - notes // header, selection, card, confirmation and help
+	room := space
+	if room > 1 {
+		room-- // keep at least one line of output when possible
+	}
+	details := launchRows(row, room, cols)
+	return deskgrid.Rect{Row: 4, Col: 1, Rows: space - len(details), Cols: cols}, details
+}
+
+// bottomRows is the part of a grid that a pane of so many rows shows, and how
+// many rows are hidden above it. A grid can be taller than the pane, and a
+// prompt is at the end of what a lead wrote, so the part ends at the last row
+// with content unless that fits from the top. The grid is shared with its view:
+// the result has its own slice of the same rows.
+func bottomRows(g *deskgrid.Grid, rows int) (*deskgrid.Grid, int) {
+	if g == nil {
+		return nil, 0
+	}
+	end := len(g.Rows)
+	for end > 0 && blankRow(g.Rows[end-1]) {
+		end--
+	}
+	hidden := max(end-max(rows, 0), 0)
+	return &deskgrid.Grid{Rows: g.Rows[hidden:]}, hidden
+}
+
+// blankRow reports whether nothing of a row shows on a plain screen.
+func blankRow(row []deskgrid.Cell) bool {
+	for _, c := range row {
+		if c.Rune != ' ' && c.Rune != 0 || c.BG != deskgrid.Default ||
+			c.Attrs&(deskgrid.Reverse|deskgrid.Underline|deskgrid.Strike) != 0 {
+			return false
+		}
+	}
+	return true
+}
+
 func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 	if !deskFrameFits(rows, cols) {
 		return deskgrid.Text([]byte("\x1b[2J"), 1, 1, min(cols, 9999), "terminal too small")
 	}
+	if s.play != nil {
+		return s.paintPlayback(rows, cols, now)
+	}
 	rows, cols = min(rows, deskgrid.MaxRows), min(cols, deskgrid.MaxCols)
 	v := s.viewAt(now)
-	header := " ataniq-desk   view tier"
+	header := "ataniq-desk   view tier"
 	switch v.Header {
 	case headerLocked:
 		header += "   desk locked; unlock on the seat"
 	case headerWaiting:
 		header += "   " + s.waiting
 	case headerOpen:
-		header = fmt.Sprintf(" ataniq-desk   control window open   epoch %d", v.Epoch)
+		header = fmt.Sprintf("ataniq-desk   control window open   epoch %d", v.Epoch)
+	case headerRootStop:
+		header = fmt.Sprintf("ROOT stop-only   emergency window   epoch %d", v.Epoch)
 	case headerForeign:
 		header += "   control window unavailable"
 	case headerPending:
@@ -446,35 +697,75 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 		// connection-wide close.
 		header += "   window status unavailable"
 	}
-	// Lead cells occupy rows 4 through the row before the first note.
+	pending := s.pending.current()
+	notes, result := s.notes(v, cols)
+	firstNote := rows - 1 - len(notes)
+	pane, details := deskPane(s.row(), rows, cols, len(notes))
+	// Lead cells occupy rows 4 through the row before the launch details.
 	// Every other row is broker-owned and is painted after the pane.
 	var grid *deskgrid.Grid
+	// The compose screen and a send's confirmation take the pane, and the
+	// lead's output stays hidden while they show. The confirmation shows the
+	// whole text, or the footer asks for a larger terminal.
+	sending := s.promptLive() && s.confirm.Op == clientapi.OpLeadSend && v.Ops.has(s.confirm.Op)
 	label := "No lead selected"
-	if r := s.row(); r.Target != "" {
-		label = fmt.Sprintf("%d/%d   %s   %s", s.index+1, len(s.rows), r.LeadRole, r.Authority)
+	r := s.row()
+	if r.Target != "" {
+		lead := fmt.Sprintf("%d/%d   %s   ", s.index+1, len(s.rows), r.LeadRole)
+		label = lead + r.Authority
+		// The recording state goes after the whole view status and ahead of
+		// the row's identity, whose authority alone can fill the row.
+		if recording := s.recordingText(); recording != "" {
+			label = recording + "   " + label
+		}
+		// Keep view status ahead of long roles, including on the last
+		// repaint of a failed renderer before the worker drops the pane.
+		status := s.viewError
+		var greeting string
+		if s.view != nil && v.Ops.View {
+			status, grid = s.view.display()
+			if status == StateRunning {
+				status = "live output"
+				if grid == nil {
+					status = "waiting for screen"
+				} else if s.view.quiet(now) {
+					status += "   no update for 30s or more"
+				}
+				// Ahead of the role too: rows that are not shown matter more.
+				var hidden int
+				if grid, hidden = bottomRows(grid, pane.Rows); hidden == 1 {
+					status += "   1 row hidden above"
+				} else if hidden > 1 {
+					status += fmt.Sprintf("   %d rows hidden above", hidden)
+				}
+				greeting = "   (greeting matched lead and epoch only)"
+			}
+		}
+		if status != "" {
+			label = status + "   " + label
+		}
 		if r.Stale {
-			label += "   stale: " + r.StaleReason
+			label = "stale   " + label + "   " + r.StaleReason
+		}
+		// A long instance is cut where it does not fit, while the free row for
+		// notes shows the whole of it.
+		if short, whole := shortInstance(r.Authority), "Instance "+r.Authority; short != "" && notes[0] == "" &&
+			s.compose == nil && !sending && deskgrid.TextWidth(label) > cols && len(whole) <= cols {
+			label = strings.Replace(label, lead+r.Authority, lead+short, 1)
+			notes[0] = whole
+		}
+		if greeting != "" && deskgrid.TextWidth(label)+len(greeting) <= cols {
+			label += greeting
 		}
 	}
-	info := s.note
-	if s.view != nil {
-		if s.view.State() == StateRunning {
-			grid = s.view.Grid()
-			label += "   live output since attach"
-		} else {
-			info = s.view.State()
-		}
+	switch {
+	case s.compose != nil:
+		grid, label = s.compose.grid(pane.Rows, cols), "Message to "+r.LeadRole
+	case sending:
+		grid, label = s.send.grid(cols), "Review the message to "+r.LeadRole
 	}
-	if info == "" && v.NoteCountUnknown {
-		info = "Brake-stop unavailable: coordinator count unknown."
-	}
-	if v.NoteDialogWaiting {
-		info = "Waiting on a dialog nobody can answer here."
-	}
-	notes := noteRows(info, cols)
-	firstNote := rows - 1 - len(notes)
-	out := deskgrid.Draw(nil, deskgrid.Rect{Row: 4, Col: 1, Rows: firstNote - 4, Cols: cols}, grid)
-	out = bar(out, 1, cols, header)
+	out := deskgrid.Draw(nil, pane, grid)
+	out = styled(out, 1, cols, deskgrid.Bold, header)
 	out = deskgrid.Text(out, 2, 1, cols, label)
 	cardLine := ""
 	if v.Code {
@@ -483,76 +774,163 @@ func (s *deskScreen) paint(rows, cols int, now time.Time) []byte {
 			cardLine = "Seat card code: " + s.card.Code
 		}
 	}
-	out = bar(out, 3, cols, cardLine)
+	if cardLine != "" {
+		out = styled(out, 3, cols, deskgrid.Bold|deskgrid.Reverse, cardLine)
+	} else {
+		out = deskgrid.Text(out, 3, 1, cols, ruleText("", cols))
+	}
+	for i, detail := range details {
+		if i == 0 {
+			detail = ruleText(detail, cols) // it ends the pane
+		}
+		out = deskgrid.Text(out, firstNote-len(details)+i, 1, cols, detail)
+	}
+	weight := deskgrid.Attrs(0)
+	if result {
+		weight = deskgrid.Bold
+	}
 	for i, note := range notes {
-		out = deskgrid.Text(out, firstNote+i, 1, cols, note)
+		out = styled(out, firstNote+i, cols, weight, note)
 	}
-	line := ""
+	line, lineStyle := "", deskgrid.Bold
 	if s.promptLive() && v.Ops.has(s.confirm.Op) {
-		line = s.confirm.Line()
+		line, lineStyle = s.confirmationLine(), deskgrid.Reverse
 	}
-	help := "q quit"
-	if v.Select {
-		help = "j/k select   " + help
+	var help string
+	noteWidth := 0 // of a note on a key, with the space after it
+	if s.missed != noKeyNote {
+		noteWidth = len(s.missed.words()) + len(footerSpace)
 	}
 	if line != "" {
-		if s.fits(rows, cols) {
+		if s.fitsAt(rows, cols, now) {
 			help = "y confirm   any other key cancels"
 		} else {
 			help = "Enlarge terminal to confirm"
 		}
+	} else if s.compose != nil {
+		line, help = s.compose.status(), s.compose.footer(cols, s.missed)
 	} else {
-		var hints []string
-		for _, b := range bindings {
-			if v.Ops.has(b.op) {
-				hints = append(hints, string(b.key)+" "+b.label)
-			}
+		if pending.Op != "" {
+			line = s.note
 		}
-		if len(hints) > 0 {
-			help += "   " + strings.Join(hints, "   ")
+		if line == "" && s.unsent.open && (pending.Op != "" || s.note != "") {
+			// Another result has the row above.
+			line = s.unsentRow(cols, true)
 		}
+		help = footerKeys(s.keyHints(v), cols-noteWidth)
 	}
 	if s.submitting != nil {
-		help = "q quit"
+		help = quitHint
 	}
-	out = bar(out, rows-1, cols, line)
-	return bar(out, rows, cols, help)
+	if s.missed != noKeyNote && s.compose == nil {
+		// In the footer it hides no receipt, code or confirmation.
+		withNote := s.missed.words()
+		if help != "" {
+			withNote += footerSpace + help
+		}
+		switch {
+		case s.promptLive() && len(withNote) > cols:
+			help = s.missed.atPrompt() // the way to cancel stays visible
+		default:
+			help = withNote
+		}
+	}
+	if line == "" {
+		lineStyle = 0
+	}
+	out = styled(out, rows-1, cols, lineStyle, line)
+	return deskgrid.Text(out, rows, 1, cols, help)
 }
 
 // viewAt is deskState.viewAt for the screen, which also knows whether the
-// worker is waiting.
+// worker is waiting or submitting.
 func (s *deskScreen) viewAt(now time.Time) deskView {
 	in := s.deskState.viewInput(now)
-	in.Waiting = s.waiting != ""
+	in.Waiting, in.Submitting = s.waiting != "", s.submitting != nil
 	return deriveView(in)
 }
 
-func (s *deskScreen) fits(rows, cols int) bool {
-	return confirmationFits(rows, cols, len(s.confirm.Line()))
+func (s *deskScreen) fits(rows, cols int) bool { return s.fitsAt(rows, cols, time.Now()) }
+
+// fitsAt reports whether the confirmation fits completely: its line, and for
+// a send the whole text in the pane that paint gives it at now.
+func (s *deskScreen) fitsAt(rows, cols int, now time.Time) bool {
+	if !confirmationFits(rows, cols, len(s.confirmationLine())) {
+		return false
+	}
+	if s.confirm.Op != clientapi.OpLeadSend {
+		return true
+	}
+	rows, cols = min(rows, deskgrid.MaxRows), min(cols, deskgrid.MaxCols)
+	notes, _ := s.notes(s.viewAt(now), cols)
+	pane, _ := deskPane(s.row(), rows, cols, len(notes))
+	return len(s.send.grid(cols).Rows) <= pane.Rows
+}
+
+// notes are the rows above the confirmation line, and whether they are a result or
+// another word on what was done, not a standing hint. A result names its lead where
+// another one is selected.
+func (s *deskScreen) notes(v deskView, cols int) (rows []string, result bool) {
+	info, lead := s.note, s.noteLead()
+	result = info != ""
+	switch pending := s.pending.current(); {
+	case pending.Op != "":
+		info, lead, result = pending.message(), pending.lead(), true
+	case info == "" && s.unsent.open:
+		return []string{s.unsentRow(cols, false)}, true
+	case info == "" && v.NoteDialogWaiting:
+		info = "Waiting on a dialog nobody can answer here."
+	case info == "" && v.NoteStopCountUnknown:
+		info = "Root Stop needs a confirmed coordinator count."
+	case info == "" && v.NoteCountUnknown:
+		info = "Brake-stop unavailable: coordinator count unknown."
+	}
+	return s.resultRows(info, lead, cols), result
 }
 
 func confirmationFits(rows, cols, width int) bool {
 	return deskFrameFits(rows, cols) && width <= min(cols, deskgrid.MaxCols)
 }
 
+// bindings are in the order in which the footer shows them, within their groups.
+// keptKeys has the order in which a narrow footer keeps them.
 var bindings = []struct {
 	key       byte
 	label, op string
+	group     keyGroup
 }{
-	{'v', "view", viewwire.OpViewOpen}, {'w', "request window", clientapi.OpWindowRequest},
-	{'s', "request start", clientapi.OpStartRequest}, {'s', "start", clientapi.OpLeadStart},
-	{'x', "stop", clientapi.OpLeadStop}, {'b', "brake-stop", clientapi.OpBrakeStop},
-	{'c', "close window", clientapi.OpWindowClose}, {'L', "lock desk", clientapi.OpDeskLock},
+	{'v', "view", viewwire.OpViewOpen, keysLook}, {'w', "request window", clientapi.OpWindowRequest, keysWindow},
+	{'s', "request start", clientapi.OpStartRequest, keysLead}, {'s', "start", clientapi.OpLeadStart, keysLead},
+	{'x', "stop", clientapi.OpLeadStop, keysLead}, {'m', "message", clientapi.OpLeadSend, keysLead},
+	{'b', "brake-stop", clientapi.OpBrakeStop, keysLead},
+	{'i', "interrupt", clientapi.OpLeadInterrupt, keysLead},
+	{'c', "close window", clientapi.OpWindowClose, keysWindow}, {'L', "lock desk", clientapi.OpDeskLock, keysDesk},
 }
+
+// playHint is the footer's word on p, which is no binding: it asks the daemon for
+// nothing.
+const playHint = "p recording"
 
 // session keeps terminal hangup and quit responsive during a slow handshake,
 // directory read or start. The worker owns the connections and view lifetimes.
-func (terminal *deskTerminal) session(d *deps, conn net.Conn, dial func() (net.Conn, error), views *Views) error {
+func (terminal *deskTerminal) session(d *deps, conn net.Conn, dial func() (net.Conn, error), views *Views) (err error) {
 	restore, err := makeRaw(d.stdin)
 	if err != nil {
 		return err
 	}
-	defer restore()
+	var outcome deskOutcome
+	defer func() {
+		restore()
+		// The alternate screen is gone and the worker has handed back
+		// every pending ID, even if a terminal failure ended the loop.
+		if diagnostic := outcome.diagnostic(); diagnostic != "" {
+			if err != nil {
+				err = errors.New(diagnostic)
+			} else {
+				say(d, "%s", diagnostic)
+			}
+		}
+	}()
 	sigs, stop := d.signals()
 	defer stop()
 	ctx, cancel := context.WithCancel(context.Background())
@@ -561,7 +939,7 @@ func (terminal *deskTerminal) session(d *deps, conn net.Conn, dial func() (net.C
 	actions := make(chan deskKey)
 	ended := make(chan error, 1)
 	finished := make(chan struct{})
-	go func() { defer close(finished); ended <- manageDesk(ctx, conn, dial, views, updates, actions) }()
+	go func() { defer close(finished); ended <- outcome.manageDesk(ctx, conn, dial, views, updates, actions) }()
 	defer func() { cancel(); <-finished }()
 	return terminal.loop(d.stdout, sigs, keys, updates, actions, ended)
 }
@@ -580,6 +958,12 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 	var painted *deskScreen
 	var paintedPrompt inputPrompt
 	var changed <-chan struct{}
+	var held deskKey                       // a key the worker was not yet waiting for
+	var heldAt uint64                      // the paint that held was typed at
+	var heldDraft desk.Draft               // the compose screen's draft that held was typed at
+	var heldPrompt *confirmationGeneration // the prompt that held was typed at, if any
+	var deliver chan<- deskKey             // actions while held waits, otherwise nil
+	waiting := func() missedKey { return missedKey{held.key, heldPrompt, heldAt} }
 	ticks := t.ticks
 	if ticks == nil {
 		tick := time.NewTicker(time.Second)
@@ -596,6 +980,45 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			return nil, false
 		}
 	}
+	// missed is the key that the footer calls missed once no key waits: a dropped
+	// one, or the one that waits, in case it is retired. It lasts until the
+	// worker takes a key or this one would mean nothing. taken is the last key
+	// the worker took, at the paint takenAt. The same key again is only a repeat
+	// while the worker acts on that, and also later if it was typed at that paint,
+	// before its result was shown: pressed once more, a v would close its view.
+	var missed missedKey
+	var lost missedKey // a later key, dropped while held waited; missed once held is taken
+	var taken deskKey
+	var takenAt uint64
+	drop := func(k missedKey) bool {
+		repeat := k.key == taken.key && (taken.screen == s || k.generation <= takenAt)
+		if repeat || !s.wants(k, time.Now()) {
+			return false
+		}
+		missed = k
+		return true
+	}
+	// retire drops the key that waits, for good, if it can no longer act. A new
+	// screen retires it. A key typed at a prompt also goes with that prompt and
+	// with a resize. A cancel (key 0) stays: it wakes the worker, which then clears
+	// the dismissed prompt. On the compose screen it goes when the draft changes:
+	// the reader puts text in the draft before its message comes here.
+	retire := func(prompt inputPrompt) {
+		if deliver == nil {
+			return
+		}
+		gone := held.screen != s
+		if heldPrompt != nil && held.key != 0 {
+			gone = gone || heldPrompt.cancelled.Load() || held.resize != prompt.resize
+		}
+		if !gone && s.compose != nil {
+			draft, _, _ := s.compose.state()
+			gone = draft != heldDraft
+		}
+		if gone {
+			deliver = nil
+		}
+	}
 	for {
 		resize := t.resize.Load()
 		rows, cols, known := t.size(outputFD)
@@ -609,13 +1032,39 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		}
 		var prompt inputPrompt
 		if s.promptLive() {
-			width := len(s.confirm.Line())
+			width := len(s.confirmationLine())
 			prompt = inputPrompt{
-				generation: s.generation, fits: confirmationFits(rows, cols, width), lineWidth: width,
-				outputFD: outputFD, rows: rows, cols: cols, resize: resize,
+				generation: s.generation, fits: s.fitsAt(rows, cols, now), lineWidth: width,
+				exact: s.confirm.Op == clientapi.OpLeadSend, outputFD: outputFD, rows: rows, cols: cols, resize: resize,
+			}
+		} else if s.compose != nil {
+			prompt = inputPrompt{compose: s.compose}
+		}
+		// Only y is wanted at a prompt, and it cancels one that does not fit.
+		fits := prompt.generation == nil || prompt.fits
+		if missed.key != 0 && !(fits && s.wants(missed, now)) {
+			missed = missedKey{}
+			// The note can have been for a later key, dropped while held waited.
+			// Then held gets it back, also if this screen retires held now.
+			if fits && deliver != nil {
+				drop(waiting())
 			}
 		}
-		if _, err := out.Write(s.paint(rows, cols, now)); err != nil {
+		// Retire before the paint, so that a key that the footer calls missed can
+		// never act, and one that it says waits still can.
+		retire(prompt)
+		// The note is no part of the published screen or of its prompt, so it
+		// neither flushes input nor starts a new wait.
+		frame := *s
+		switch {
+		// Once the worker has taken a key of this screen, it publishes a new one,
+		// so a key held after that cannot act.
+		case deliver != nil && taken.screen != s && fits && s.wants(waiting(), now):
+			frame.missed = keyWaits
+		case missed.key != 0:
+			frame.missed = keyMissed
+		}
+		if _, err := out.Write(frame.paint(rows, cols, now)); err != nil {
 			return nil
 		}
 		if painted != s || paintedPrompt != prompt {
@@ -635,6 +1084,9 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 					s.submitting <- t.resize.Load()
 				}
 				painted, paintedPrompt = s, prompt
+				if drop(t.takeDrainedKey()) {
+					continue // show the note now, not at the next tick
+				}
 			case errInputBusy:
 				if s.generation != nil {
 					s.generation.cancelled.Store(true)
@@ -655,7 +1107,29 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 		if prompt.generation != nil && prompt.resize != t.resize.Load() {
 			continue // the flush observed another resize during this paint
 		}
+		// Look again after the paint, and for a resize still pending. The reader can
+		// have ended the prompt or changed the draft meanwhile. Its message then
+		// follows and repaints, so no paint is due here: one could flush the cancel
+		// that has to reach the worker. A signal or a cancellation can still come
+		// after this look, so the worker refuses such a key too: by its current
+		// screen, promptLive and the resize of the verified paint.
+		retire(prompt)
+		if deliver != nil && heldPrompt != nil && held.key != 0 {
+			if sig, pending := pendingSignal(); pending {
+				if sig != syscall.SIGWINCH {
+					return nil
+				}
+				t.resize.Add(1)
+				deliver = nil
+				continue
+			}
+		}
 		select {
+		case deliver <- held:
+			deliver = nil
+			if held.key != 0 {
+				taken, takenAt, missed = held, heldAt, lost
+			}
 		case <-dwell:
 		case sig := <-sigs:
 			if sig != syscall.SIGWINCH {
@@ -666,7 +1140,7 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			if k.err != nil {
 				return nil
 			}
-			if isQuit(k.data) && k.quitPrompt != nil && k.quitPrompt == s.generation {
+			if isQuit(k.data) && k.prompt != nil && k.prompt == s.generation {
 				return nil
 			}
 			if painted == nil {
@@ -676,7 +1150,11 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 			if isQuit(k.data) && samePaint {
 				return nil
 			}
-			if !samePaint || (prompt.generation != nil && prompt.resize != t.resize.Load()) {
+			if prompt.generation != nil && prompt.resize != t.resize.Load() {
+				continue
+			}
+			if !samePaint {
+				drop(k.missed())
 				continue
 			}
 			key := byte(0)
@@ -702,16 +1180,64 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 				s.generation.cancelled.Store(true)
 				key = 0 // this key cancels the prompt; it cannot open another
 			}
+			if s.compose != nil && key != keyReview && key != keyComposeClose {
+				// The reader put any text in the draft: paint it. A key that
+				// waits must not change the screen under someone who types on.
+				deliver = nil
+				continue
+			}
 			if deskFrameFits(rows, cols) {
+				if s.play != nil && key != 'p' {
+					// While a recording is shown the worker gets p and nothing else,
+					// not even a key 0. The player acts on no lead, so its keys also
+					// go past a p that waits. That p can still be dropped by a new
+					// screen, so it keeps its note.
+					if key != 0 {
+						s.play.key(key)
+						if deliver == nil {
+							missed = missedKey{}
+						}
+					}
+					continue
+				}
+				action := deskKey{s, key, rows, cols, prompt.resize}
+				typed := missedKey{key, k.prompt, k.generation}
+				if deliver == nil || !s.wants(waiting(), time.Now()) {
+					lost = missedKey{}
+				} else if key != held.key {
+					// Another key does not replace one that waits and would do
+					// something: after a j, an x would act on the row that the j
+					// was to leave. A key 0 without a prompt is such another key.
+					if drop(typed) {
+						lost = typed
+					}
+					continue
+				}
+				// Only the same key again takes the place of such a key. Any key
+				// takes that of one that would do nothing, such as a y whose prompt
+				// a cancel (key 0) has just ended.
+				deliver = nil
 				select {
-				case actions <- deskKey{s, key, rows, cols, prompt.resize}:
+				case actions <- action:
+					if key != 0 {
+						taken, takenAt, missed = action, k.generation, lost
+					}
 				default:
+					// The worker is reading, acts on an earlier key, or does not wait yet.
+					held, heldAt, heldPrompt, deliver = action, k.generation, prompt.generation, actions
+					if s.compose != nil {
+						heldDraft, _, _ = s.compose.state()
+					}
+					drop(typed)
 				}
 			}
 		case s = <-updates:
 			changed = nil
 			if s.view != nil {
 				changed = s.view.Updated()
+			}
+			if s.play != nil {
+				changed = s.play.Updated()
 			}
 		case <-changed:
 		case <-ticks:

@@ -1,0 +1,31 @@
+{
+ "source": "capture/launch-6/0012",
+ "description": "working after a command the guard hook refused",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 2,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Branch commit and check result",
+ "faint": [
+  {
+   "row": 8,
+   "from": 5,
+   "to": 6
+  },
+  {
+   "row": 9,
+   "from": 5,
+   "to": 6
+  }
+ ],
+ "want": {
+  "known": true,
+  "composer": true,
+  "composer_empty": true,
+  "cursor_in_composer": true,
+  "mode": "acceptEdits",
+  "working": true
+ }
+}

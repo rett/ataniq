@@ -12,11 +12,14 @@ import (
 
 // importDenied reports whether a non-test file of the pane, or of any package
 // under it, may not import p. The pane has no file, process or network
-// access, no system calls, cgo or unsafe, and imports no other package of
+// access, no system calls, cgo or unsafe, and imports only the snapshot codec of
 // this repository: not the replay (the cockpit joins the two), not a client
 // and nothing that changes state. Only direct imports are checked; test
 // files may import what they need.
 func importDenied(p string) bool {
+	if p == "ataniq/internal/terminalconsole/sessionpane/snapshotcodec" {
+		return false
+	}
 	switch p {
 	case "C", "os", "net", "syscall", "unsafe", "plugin", "io/ioutil", "path/filepath":
 		return true
@@ -32,6 +35,8 @@ func TestImportGuardRules(t *testing.T) {
 		imp    string
 		denied bool
 	}{
+		{"ataniq/internal/terminalconsole/sessionpane/snapshotcodec", false},
+		{"ataniq/internal/terminalconsole/sessionpane/snapshotcodec/sub", true},
 		{"os", true},
 		{"os/exec", true},
 		{"os/signal", true},
@@ -90,6 +95,9 @@ func TestImportGuard(t *testing.T) {
 			if err != nil {
 				return err
 			}
+			if strings.HasPrefix(filepath.ToSlash(path), "snapshotcodec/") && !codecDependency(p) {
+				t.Errorf("unexpected codec dependency %s in %s", p, path)
+			}
 			if importDenied(p) {
 				t.Errorf("%s imports %s", filepath.ToSlash(path), p)
 			}
@@ -102,4 +110,17 @@ func TestImportGuard(t *testing.T) {
 	if files == 0 {
 		t.Fatal("no Go files checked")
 	}
+}
+
+// codecDependency lists what the codec package may import: the standard
+// library packages it uses and the terminal emulator's packages. It imports no
+// other package of this repository, and no host or transport API, so that a
+// program can link the decoder without linking the pane.
+func codecDependency(p string) bool {
+	switch p {
+	case "fmt", "errors", "image/color", "strings", "unicode/utf8",
+		"github.com/charmbracelet/ultraviolet", "github.com/charmbracelet/x/ansi", "github.com/charmbracelet/x/vt":
+		return true
+	}
+	return false
 }

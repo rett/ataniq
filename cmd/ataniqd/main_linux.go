@@ -59,11 +59,11 @@ are refused at exit 2.
                           existing state folder and daemon lock and writes neither.
   check-key-add-rollback  check the stopped gate as the daemon user. Refuse
                           rollback if key-add.used or a key-add record exists
-                          or the control journal cannot be checked. Read only.
+                          or the sealed control journal cannot be verified. Read only.
   init     initialize the state root and its instance identity
-           --managed          leave journal creation to the first managed start
+           --managed          initialize sealed control, leaving the registry for first start
            --label TEXT       optional display label on first initialization
-           --restored         give a restored key a new store incarnation
+           --restored         give a restored key a new incarnation and seal control on a clean root
            --leave-old-journal  acknowledge the old journal will be unusable
   project-home   enroll or correct a project home with the daemon stopped
                  --home self uses this root's authority ID
@@ -94,8 +94,8 @@ are refused at exit 2.
   admin    root's commands of a managed daemon's admin socket, run as root
            on a managed host (refused in a tagged build): break-glass list
            shows the live desk control connections; break-glass open opens
-           a window of 1 to 30 minutes on one of them that allows the ops
-           given, never start; pair shows a one-time pairing code only as a
+           a window of 1 to 30 minutes on one of them that allows stop
+           only, never start, send or interrupt; pair shows a one-time pairing code only as a
            QR drawing and confirms the first seat credential on a typed yes.
            With --add, yes raises a card and waits for the seat's decision.
            desk unlock and desk brake-off act on the desk with that account.
@@ -221,6 +221,10 @@ func (a *app) run(args []string) int {
 	case "-h", "--help":
 		fmt.Fprint(a.stdout, usageText())
 		return leaddaemon.ExitOK
+	}
+	// The commands that only the dev launch build has.
+	if code, ok := a.devCommand(args); ok {
+		return code
 	}
 	// The command that only a build with the ataniq_ownerchannel tag has.
 	if code, ok := a.seatGateCommand(args); ok {

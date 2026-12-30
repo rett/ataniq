@@ -53,9 +53,9 @@ const (
 	// MaxPassFDs is the most descriptors the pass-through step places, of
 	// every kind together: the cap of the probe's pass-fds mode, which a test
 	// of the probe compares with this number. A plan needs one per bind row
-	// Ataniq supplies (23 in the bind table today), one per extra placeholder
-	// (the profile allows 64), the seccomp file and the report channel: 89 at
-	// most. 128 leaves room for rows the table gains. A plan above it is
+	// Ataniq supplies (29 at most in the bind table today), one per extra
+	// placeholder (the profile allows 64), the seccomp file and the report
+	// channel: 95 at most. 128 leaves room for rows the table gains. A plan above it is
 	// refused rather than left to fail in the step.
 	MaxPassFDs = 128
 )
@@ -209,6 +209,10 @@ type Options struct {
 	// --connect, and the probe inside gets both descriptor numbers and the
 	// binding it expects of the release. Without one every rule above stands.
 	Gate *Gate
+
+	// StrictDeliveryV2 requires a Gate and an independently pinned final
+	// probe. Only an explicit selection changes the probe command line.
+	StrictDeliveryV2 bool
 }
 
 // FileMode says how the pass-through step opens a file.
@@ -335,7 +339,7 @@ type Plan struct {
 	Bwrap []string
 	// Inner is the probe command line: /ataniq/probe --spec FILE --report-fd
 	// FD -- AGENT..., and with a gate /ataniq/probe --spec FILE --report-fd FD
-	// --release-fd FD2 --release-expect EPOCH:INTENT:DIGEST -- AGENT...
+	// --release-fd FD2 --release-expect EPOCH:INTENT:DIGEST [--strict-delivery-v2] -- AGENT...
 	Inner []string
 
 	// Env is the environment allowlist with values, sorted by name. The
@@ -434,8 +438,12 @@ func Build(in profile.Inputs, opt Options) (*Plan, error) {
 	}
 
 	files := wantFiles(in, opt)
+	network, err := in.NetworkPolicy()
+	if err != nil {
+		return nil, err
+	}
 	p := &Plan{
-		Pasta:   append([]string{opt.PastaPath}, sandboxnet.PastaArgs()...),
+		Pasta:   append([]string{opt.PastaPath}, network.PastaArgs()...),
 		PassFDs: passFDs(in.ProbeBinary, files, walks, opt.Gate),
 		Bwrap:   append([]string{opt.BwrapPath}, e.args...),
 		Inner:   probeCommand(opt, digest),
@@ -564,8 +572,11 @@ func probeCommand(opt Options, digest string) []string {
 	if g := opt.Gate; g != nil {
 		head := []string{profile.ProbeInside, "--spec", profile.SpecFileInside,
 			ProbeReportFD, strconv.Itoa(g.ReportFD), ProbeReleaseFD, strconv.Itoa(g.ReleaseFD),
-			ProbeReleaseExpect, g.bindingArg(digest), "--"}
-		return append(head, opt.AgentArgv...)
+			ProbeReleaseExpect, g.bindingArg(digest)}
+		if opt.StrictDeliveryV2 {
+			head = append(head, ProbeStrictDeliveryV2)
+		}
+		return append(append(head, "--"), opt.AgentArgv...)
 	}
 	return append([]string{profile.ProbeInside, "--spec", profile.SpecFileInside, ProbeReportFD, strconv.Itoa(opt.ReportFD), "--"}, opt.AgentArgv...)
 }
@@ -618,6 +629,9 @@ func (o Options) check(in profile.Inputs, f *facts) (string, error) {
 	}
 	if err := o.checkSeccomp(in); err != nil {
 		return "", err
+	}
+	if o.StrictDeliveryV2 && o.Gate == nil {
+		return "", refuse("strict delivery", "requires a gate")
 	}
 	if o.Gate != nil {
 		if err := o.checkGate(in, f.table); err != nil {
@@ -1098,9 +1112,15 @@ func notes(in profile.Inputs, opt Options, workDir string, left []string) []stri
 	} else {
 		n = append(n, NoteNoSeccomp)
 	}
-	if in.Identity == profile.IdentityOwner {
+	switch in.Identity {
+	case profile.IdentityOwner:
 		n = append(n, fmt.Sprintf("identity: the owner's ids %d:%d inside (the fallback mode)", in.OwnerUID, in.OwnerGID))
-	} else {
+	case profile.IdentityUser:
+		n = append(n, fmt.Sprintf("identity: the fixed user %s, uid %d and gid %d inside, mapped to the owner outside; the passwd and group files are the sandbox's own, not the host's", profile.UserName, profile.UserUID, profile.UserGID))
+		if instruction, skills, ok := profile.ManagedPlaces(in.Runtime, in.Identity); ok {
+			n = append(n, fmt.Sprintf("the instruction file and the skills are bound at %s and %s, on the read-only root; an empty file and an empty folder cover their places in the config folder", instruction, skills))
+		}
+	default:
 		n = append(n, "identity: uid and gid 0 inside, mapped to the owner outside; tools that run as UID 0 are untested")
 	}
 	if opt.Gate != nil {
@@ -1108,6 +1128,19 @@ func notes(in profile.Inputs, opt Options, workDir string, left []string) []stri
 	} else {
 		n = append(n, noteReport(opt.ReportFD), NotePWD(workDir))
 	}
-	n = append(n, "network: pasta arguments of sandboxnet.PastaArgs (outbound NAT, no port forwarding); outbound traffic is not narrowed", NoteSession)
+	n = append(n, noteNetwork(in), NoteSession)
 	return append(n, left...)
+}
+
+// noteNetwork is the note about the network policy.
+func noteNetwork(in profile.Inputs) string {
+	// The error is Validate's to report: Build and Verify refuse such inputs.
+	p, _ := in.NetworkPolicy()
+	if p.Name() == sandboxnet.PolicyOpen {
+		return "network: pasta arguments of sandboxnet.PastaArgs (outbound NAT, no port forwarding); outbound traffic is not narrowed"
+	}
+	if p.HasProxy() {
+		return fmt.Sprintf("network: policy %s: pasta gives IPv4 only, no DNS, and forwards one port, 127.0.0.1:%d inside to the host's egress proxy at 127.0.0.1:%d; the policy's address filter belongs to the workload unit, the root launcher sets it, and this plan does not show it", p.Name(), p.ProxyNSPort(), p.ProxyHostPort())
+	}
+	return fmt.Sprintf("network: policy %s: pasta gives IPv4 only, forwards DNS to the host's stub resolver and forwards no port; the policy's address filter belongs to the workload unit, the root launcher sets it, and this plan does not show it", p.Name())
 }

@@ -856,14 +856,15 @@ pairing), before anything is asked. A decision's challenge is asked only
 when the room of decisions holds it and its `seat.decide` as well: the room
 of the decision is kept for that one challenge, under a token the link gives
 before the challenge is asked, until the decision is sent, the seat app
-drops the challenge (a new tap of the same session takes its place, or the
-tap is burnt before its decision is sent), or the challenge's life ends (5
-minutes at most). Each challenge has its own room, so several sessions of
-one credential (a synced passkey in two browsers), and challenges asked at
-the same moment, each keep theirs. So a decision the phone signed is never
-refused for the gate's rate: strangers' logins and pairings, reads and other
-sessions' challenges cannot take its room, and a tap past it is told the desk
-is busy before any challenge is drawn or the passkey asked.
+drops the challenge (a new tap of the same session takes its place, the tap
+is burnt before its decision is sent, or the session ends with the decision
+pending), or the challenge's life ends (5 minutes at most). Each challenge has
+its own room, so several sessions of one credential (a synced passkey in two
+browsers), and challenges asked at the same moment, each keep theirs. So a
+decision the phone signed is never refused for the gate's rate: strangers'
+logins and pairings, reads and other sessions' challenges cannot take its
+room, and a tap past it is told the desk is busy before any challenge is drawn
+or the passkey asked.
 A login challenge is asked in the same way: only when anyone's room holds it
 and its `seat.login` as well, the room of the login kept for that one
 challenge until the login is sent or the challenge's life ends (5 minutes at
@@ -1101,9 +1102,42 @@ the bytes' digest is checked and the record decodes as the card asked for, so
 the seat never shows a card rendered elsewhere. A lead's text is shown as the
 desk console shows it, through the lead-text escaping, and then through
 `seatapp.Text`. Each page says that the desk runs a STAND-IN door on scratch
-state and that nothing on it is a real approval. The list and the path pages
+state and that nothing on it is a real approval; the list says it in the part of
+the project cards. The list and the path pages
 say that approve and deny are on a card's own page or at the desk; the Card
 page holds the decide form, and no other page has a decide control.
+
+The card list is headed "Now" and has two sources, each with its own result:
+the control requests of the desk (from the state the open window's strip reads,
+with one read for both) and the project cards (`owner.list`). The app keeps that
+state for 5 seconds, and what it reads can come from the seat link's own memory,
+which is kept for 20. So a control request on the page is at most about 25 seconds
+old. Not in this number are the time an answer of the gate travels and the time the
+page waits for its slower reads, each at most the 15 seconds of one read. An act of
+the seat and the decision of a control card drop both memories.
+
+| Result of a source | When | What the page says |
+| --- | --- | --- |
+| Answered | The read came back | The count and the rows, or `none waiting` |
+| Unavailable | The read failed, gave no answer in 15 seconds, or the seat cannot know whether the list is offered (no hello yet, or the link is down) | `unavailable`, with the seat's fixed words for the error and that this does not mean that none waits |
+| Not offered | The gate's hello lists no `control` or no `read` | `not offered` by this machine |
+
+- The reads run side by side, each with the time of one read, so a source that
+  hangs holds the page for that time at most and takes nothing from the other.
+- "Nothing was waiting at about TIME", with the time of the page, needs two answers,
+  both empty. When neither source answered, the same page has the status of the
+  failed read (503 and the like).
+- On ports without a hello (`GateOffers`), control that is not offered counts as
+  "not offered" only when the answer about the cards shows that the link is up.
+- A row of a control request has its kind, desk, times and id. The state names no
+  lead and pairs no start with a window, so the row does not either.
+- "Needs attention" holds the held cards, which stay in the count of the waiting
+  ones and are listed here alone, and the recent records of state `unknown`.
+  "Recent activity" holds the other records of the listing, with no total.
+- The page's stream and poll follow the version of the project cards alone. A new
+  control request does not reload the page, so while the desk's source answered the
+  page says under its heading how old the read can be and that new requests do not
+  appear by themselves.
 
 What the seat app does with a decision (G9, built):
 
@@ -1205,7 +1239,39 @@ How it is built (G9), where the points above left a choice:
   then names the action, the card, its project, what it does, its target and
   its revision (the binding's first 12 digits), and a second tap, on the
   confirm button, asks one assertion with `allowCredentials` holding only the
-  session's credential. `POST /api/decide` burns the kept decision first,
+  session's credential. The script takes no click of the confirm button for
+  700 ms after it appears, so that a second quick tap, or a click that comes
+  late, decides nothing. At 390 and 320 px the button also starts below the
+  place where Approve was, but it can stand where Deny was.
+  On a control card that only allows a desk operation (`window`, `renew`,
+  `start`, `unlock`) Approve is one press and hold, or a tap and the two steps.
+  The press asks the challenge once it has lasted 300 ms, so that a quick scroll
+  takes none of the room at the gate, and the release of a hold of 800 ms that
+  has its challenge asks the assertion within that same event, as phone browsers
+  require. A press of a finger, a mouse, Space or Enter that ends on the button
+  within 300 ms is a tap: it opens the two steps with a challenge of its own, and
+  the browser's click after it is not taken again. A click without a press, as a
+  screen reader may send, opens them too. So a phone that refuses the passkey
+  late, and a tool that sends a short tap, have a way to approve. No assistive
+  tool has been tried on a real phone. While a request, a hold or a confirmation
+  goes on, a tap opens nothing.
+  It is not proven that every phone browser takes the end of a long press for a
+  gesture of the user. So an assertion that a hold asked and that is refused
+  (`NotAllowedError`) within 700 ms, before the owner can have answered, opens
+  the two steps with a new challenge, whose confirm button is a plain tap; on a
+  page whose card changed it does not. A later refusal is a cancel whose words
+  name the tap, and a refusal of the confirm button's own is a cancel.
+  Any other end of the press sends nothing and forgets the challenge in the page:
+  a release between a tap and the hold, a move off the button, a scroll, a second
+  finger or key, a mouse whose pressed buttons are no longer exactly the main
+  one, and a hold that has been ready for 10 seconds. The seat drops the
+  challenge when the next one is asked or when it expires. The page asks its
+  challenges one after the other, so that the one the seat keeps is the last one
+  asked. The routes and what they check are the same for both ways. Where the
+  seat's words for a refusal speak of a tap (`challenge_expired`,
+  `challenge_stale`, `rate_limited`), a page with a button to hold shows words of
+  its own that say to try again.
+  `POST /api/decide` burns the kept decision first,
   takes the assertion only for its id and the session's credential, and
   sends the kept frame.
 - The largest bodies the page sends are 1230 bytes for a challenge (the
@@ -1232,7 +1298,7 @@ How it is built (G9), where the points above left a choice:
   `record-too-large` before its challenge is drawn (or, on `seat.decide`,
   before anything is journaled); the seat link takes that code as a certain
   refusal, and the phone says the same, "This is too large to send.".
-- Decision challenges are limited to 10 a minute per credential, and the
+- One credential gets at most 10 challenges a minute for decisions, and the
   seat link asks one only when the room of decisions at the gate (8 calls
   in 80 seconds, see [login](#login-seatlogin-challenge-and-seatlogin)) holds
   it and its decision: a decision the phone signed is never refused for the
@@ -1345,28 +1411,39 @@ offers until the next hello replaces them. Before the first hello, the seat
 shows the Desk link alone beside Cards. Login also follows the control offer.
 It checks again after 200 milliseconds if the offer is unknown and opens
 Desk if the first hello is still pending. Desk and its banner require a live
-offer. A gate offering control can omit `read`, so a failed authenticated
-card-list read keeps the navigation. The Leads pages also keep these links
-when the phone reaches its read limit for Leads.
+offer. A gate offering control can omit `read`: the card list then shows the
+desk's control requests and says that this machine offers no cards.
 
 On other ports "Projects" follows the card list's "New projects" part.
-The card list shows it when its `list` call says the interview is offered; a
-project page is made only when it is, so it always shows it; a Card page and a
-path page ask the daemon nothing of the interview and show it by the card
+The card list shows it when its `list` call says the interview is offered, or,
+when neither that call nor the cards' read reached the desk, by what the seat
+learned before; a project page is made only when it is, so it always shows it;
+a Card page and a path page ask the daemon nothing of the interview and show it by the card
 list's last answer, which the seat keeps in memory (a restart forgets it, and
 ends every session with it). So no page makes a call of the gate for the
-navigation. A public page (the status page, pairing, login) and other problem pages
-have no navigation, no skip link and no `aria-current`: they are made without
-a session, or without knowing of one, and every problem page links back to the cards. A retryable GET
+navigation.
+
+A problem page keeps the navigation while the session of its request is live.
+The links come from what the seat already learned (the last hello, or the
+ports' offers and the card list's last answer), without a call of the gate and
+without the banner of an open control window, whose state may need a read. The
+session is looked at and not marked used, so the page does not extend it. The
+section is that of the address. A section that is not offered has no link, so
+its problem page has no `aria-current`. That holds where the gate's hello is
+known (`GateOffers`); on a port without it the Projects link follows the last
+card list's answer and can stay until the next card list. A public page (the
+status page, pairing, login), and a problem page without a live session (one
+that ended while the page was made, or that the answer itself ended), have no
+navigation, no skip link and no `aria-current`. Every problem page links back to the cards. A retryable GET
 (busy, unreachable, a card or a conversation changed during the read, or
 rate-limited) also offers
 "Try this page again", a fresh read of the same address. The page inventory and `nav_test.go` hold every page to
 this.
 
-On a phone the navigation is a compact bar at the top, in the header above its
-rule and in the page's flow: the brand and the links on one row, or the links
-on a row of their own on a narrow screen. Each link is a 44 px target; the current
-one is in the text colour, bold, not underlined and with a bar under it, so it
+On a phone the navigation is a compact row at the top, in the header above its
+rule and in the page's flow: the links stand under the brand, on a panel as
+wide as the page, and wrap when they do not fit. Each link is a 44 px target; the
+current one is in the text colour, bold and with a bar under it, so it
 is told apart without colour. Nothing is fixed to the screen, so the bar never
 covers the content, the keyboard or the home indicator, and needs no safe-area
 inset.
@@ -1381,6 +1458,8 @@ and scrolls vertically when the links need more room. The content is a column be
 most 44rem wide for reading (a card, a project page, the plan) and 60rem for a
 list (the card list, the project list: a page whose content holds a list of
 cards, by `:has(.cards)`; a browser without `:has` keeps it at 44rem). The
+notices between the header and the content (an open control window, a new
+passkey) stand in the content's column, above it, at the column's width. The
 layout is CSS only: a page is the same markup in the same order at every
 width, so the order of reading and of Tab does not change, and below 60rem
 every page keeps the phone's layout. The public pages keep their one centred
@@ -1613,8 +1692,8 @@ in the pending set, so a page that named it would be told `gone` for a card
 that moved long ago, or that this session decided on the page before. Such a
 page carries `data-still` instead, polls for the status line only and never
 reloads. A page that sent its decision marks the document (`data-sent`) when
-its confirm button is tapped, and clears the mark when the card is known to be
-as it was; the script then withdraws the offer when the card is `gone` and
+its confirm button is tapped or its hold is released, and clears the mark when
+the card is known to be as it was; the script then withdraws the offer when the card is `gone` and
 does not show the line "decided elsewhere", since the page itself says what
 became of the decision. It polls once at a time, at least 2 seconds
 apart, and not while the page is hidden; it polls at once when the page is shown
@@ -4007,10 +4086,16 @@ The owner carries every fingerprint by hand, both ways, at the first exchange.
   login challenges hold for up to 5 minutes. While they keep it up the owner
   cannot pair a phone, or log in on one; a login the phone already answered
   is never refused for room, and the desk is never touched.
-- An ended session keeps its decision's room. A session that ends (logout,
-  idle time, eviction) with a decision challenge pending does not drop it:
-  the room of its decision is kept until the challenge's life ends (5
-  minutes), not let go at once.
+- A session that ran out can keep its decision's room for a while. A session
+  that ends with a decision challenge pending drops it, so its room is free at
+  once (a decision that was sent is never dropped by this). But the seat
+  notices an end by age (12 hours) only when it next looks at the session (a
+  request that names it, or its hint stream) or at the next login. Until then
+  the room is held, at most to the end of the challenge's life (5 minutes). An
+  end by idle time cannot leave it held: every tap marks the session used and a
+  challenge lives 5 minutes at most, less than the 30 minutes of idle time. A
+  restart of the seat forgets its sessions and that room together; the
+  daemon's own challenge then ends with its life.
 - The owner's abandoned logins cost room too. An unanswered login challenge,
   the owner's own included, keeps one call of the public room for up to 5
   minutes, so the owner's repeated cancelled logins can make a later login

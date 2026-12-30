@@ -36,7 +36,8 @@ import (
 // package may read (its brief, lead question 3).
 const goldenInputsFile = "../../managedprovision/testdata/inputs.golden"
 
-// goldenManaged reads and decodes the golden managed inputs file.
+// goldenManaged reads and decodes the golden managed inputs file, with a
+// provider host that the managed policy takes (withPolicyHost).
 func goldenManaged(t *testing.T) (managedprovision.Managed, []byte) {
 	t.Helper()
 	raw, err := os.ReadFile(goldenInputsFile)
@@ -47,7 +48,31 @@ func goldenManaged(t *testing.T) (managedprovision.Managed, []byte) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return m, raw
+	return withPolicyHost(t, m, raw)
+}
+
+// withPolicyHost is a golden managed file, m of the bytes raw, as the judge of
+// a managed start takes it. The goldens name a provider host under .invalid.
+// When the managed policy has an egress proxy, the copy names the first of its
+// tunnel hosts instead and is encoded again; without a proxy, any host is
+// taken and the golden itself comes back.
+func withPolicyHost(t *testing.T, m managedprovision.Managed, raw []byte) (managedprovision.Managed, []byte) {
+	t.Helper()
+	p := managedPolicyOf(t)
+	if !p.HasProxy() {
+		return m, raw
+	}
+	in, err := parseInputs(m.Inputs)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const key = `"provider_host":"`
+	old := key + in.ProviderHost + `"`
+	if n := strings.Count(string(m.Inputs), old); n != 1 {
+		t.Fatalf("the golden holds %d times %s", n, old)
+	}
+	m.Inputs = []byte(strings.Replace(string(m.Inputs), old, key+p.TunnelHosts()[0]+`"`, 1))
+	return m, encodeManaged(t, m)
 }
 
 // sampleTuple is a lead's launch of the project, epoch 3.
@@ -103,13 +128,54 @@ func (c pipeConn) CloseWrite() error { return c.Conn.Close() }
 type wHost struct {
 	*fakeSystem
 	ptrace string
+	// resolve, when set, is the resolver ResolveSources runs the sources
+	// through (mountpoints.ResolveSourcesWith); nil is the fake system's,
+	// which resolves every path to itself.
+	resolve func(string) (string, error)
+	// idRoot, when set, is a folder of the test's tree whose identity, and
+	// the identities below it, Identity reads from the real file system
+	// (identityBelow); every other path has none, as in the fake system.
+	idRoot string
 }
 
-func (h *wHost) Assert() assert.System { return wAssert{h.fakeSystem.assertSys, &h.ptrace} }
+func (h *wHost) Assert() assert.System {
+	return wAssert{h.fakeSystem.assertSys, &h.ptrace, h.idRoot}
+}
+
+// identityBelow is the identity of p as System.Identity reads it (lstat,
+// without following a link at its end) when p is root or lies below it, and
+// other's answer for every other path. An empty root is no root.
+func identityBelow(root, p string, other func(string) (assert.FileIdentity, error)) (assert.FileIdentity, error) {
+	if root == "" || (p != root && !strings.HasPrefix(p, root+"/")) {
+		return other(p)
+	}
+	var st unix.Stat_t
+	if err := unix.Lstat(p, &st); err != nil {
+		return assert.FileIdentity{}, err
+	}
+	return assert.FileIdentity{Device: st.Dev, Inode: st.Ino}, nil
+}
+
+// ResolveSources is the fake system's, or the real resolution of
+// mountpoints through h.resolve when the test gave one.
+func (h *wHost) ResolveSources(in profile.Inputs) (mountpoints.Resolution, error) {
+	if h.resolve == nil {
+		return h.fakeSystem.ResolveSources(in)
+	}
+	if err := h.hit("ResolveSources"); err != nil {
+		return mountpoints.Resolution{}, err
+	}
+	return mountpoints.ResolveSourcesWith(in, h.resolve, func(string) (string, error) { return "", syscall.EINVAL })
+}
 
 type wAssert struct {
 	*fakeAssertSystem
 	ptrace *string
+	idRoot string
+}
+
+func (a wAssert) Identity(p string) (assert.FileIdentity, error) {
+	return identityBelow(a.idRoot, p, a.fakeAssertSystem.Identity)
 }
 
 func (a wAssert) ReadFile(p string, limit int) ([]byte, error) {
@@ -253,7 +319,11 @@ func (r *wRig) expected() *plan.Plan {
 		t.Fatal(err)
 	}
 	mi, _ := JudgeManaged(r.m, r.raw, r.tup)
-	res, err := mountpoints.ResolveSourcesWith(pin, func(p string) (string, error) { return p, nil }, func(string) (string, error) { return "", syscall.EINVAL })
+	resolve := r.host.resolve
+	if resolve == nil {
+		resolve = func(p string) (string, error) { return p, nil }
+	}
+	res, err := mountpoints.ResolveSourcesWith(pin, resolve, func(string) (string, error) { return "", syscall.EINVAL })
 	present, _ := presentOf(pin, res, func(string) bool { return true })
 	walks, werr := mountpoints.PlanWalks(pin)
 	p, _, perr := buildManagedPlan(managedPlanInput{in: mi.Inputs, pin: pin, hostSources: res.HostSources(), present: present, walks: walks, gate: gateFor(r.hook, r.pinned, r.tup)})
@@ -577,13 +647,23 @@ type hHost struct {
 	canary  []*assert.Canary
 	sysctl  string
 	records []string
+	// resolve, when set, is the resolver of the rows of the host; nil
+	// resolves every path to itself.
+	resolve func(string) (string, error)
+	// idRoot is as wHost's: the folder whose identities Identity reads from
+	// the real file system.
+	idRoot string
 }
 
 func (h *hHost) CheckSources(Inputs, string, string) ([]ExeRecord, error) {
 	return []ExeRecord{{Name: "probe", Path: "/bin/probe", SHA256: strings.Repeat("0", 64)}}, h.srcErr
 }
 func (h *hHost) HostRows(pin profile.Inputs) (map[string]string, map[string]bool, error) {
-	res, err := mountpoints.ResolveSourcesWith(pin, func(p string) (string, error) { return p, nil }, func(string) (string, error) { return "", syscall.EINVAL })
+	resolve := h.resolve
+	if resolve == nil {
+		resolve = func(p string) (string, error) { return p, nil }
+	}
+	res, err := mountpoints.ResolveSourcesWith(pin, resolve, func(string) (string, error) { return "", syscall.EINVAL })
 	present, _ := presentOf(pin, res, func(string) bool { return true })
 	return res.HostSources(), present, err
 }
@@ -594,17 +674,24 @@ func (h *hHost) NewCanary() (*assert.Canary, error) {
 	}
 	return c, err
 }
-func (h *hHost) Assert() assert.System { return hAssert{h.sys.assertSys, h.log} }
+func (h *hHost) Assert() assert.System { return hAssert{h.sys.assertSys, h.log, h.idRoot} }
 func (h *hHost) Now() time.Time        { return h.sys.Now() }
 
 type hAssert struct {
 	*fakeAssertSystem
-	log *eventLog
+	log    *eventLog
+	idRoot string
 }
 
 func (a hAssert) ReadFile(p string, limit int) ([]byte, error) {
-	a.log.add("outside")
+	if p != profile.HostMachineIDFile { // read before any connection, for the user identity
+		a.log.add("outside")
+	}
 	return a.fakeAssertSystem.ReadFile(p, limit)
+}
+
+func (a hAssert) Identity(p string) (assert.FileIdentity, error) {
+	return identityBelow(a.idRoot, p, a.fakeAssertSystem.Identity)
 }
 
 // hRig is a holder over the starter's trees, with a scripted starter and
@@ -627,6 +714,10 @@ type hRig struct {
 	report                                     func(digest string) []byte
 	afterReport                                func(g *halfConn)
 	afterFrame                                 func(g *halfConn)
+
+	// starterRecordings is the recordings folder the scripted starter's
+	// command gives it (WorkloadConfig.RecordingsDir): its spec lists it.
+	starterRecordings string
 
 	starter             net.Conn
 	hStarter            *recConn
@@ -658,6 +749,7 @@ func newHRigWith(t *testing.T, edit func(r *wRig, m *managedprovision.Managed)) 
 		Unit:    assert.ManagedUnit{OwnCgroup: "/system.slice/ataniq-sample.slice/" + unit, HolderUnit: unit, Slice: "ataniq-sample.slice"},
 		Records: &fakeRecords{s: r.host.fakeSystem}, Release: r.rel, After: r.clock.after,
 	}
+	r.installLaunch(t)
 	r.report = r.honestLine
 	return r
 }
@@ -674,13 +766,25 @@ func (r *hRig) honestLine(digest string) []byte {
 }
 
 // honestReady is the ready an honest starter sends for the start frame.
+// machineID is the lead's machine id by the rule, from the fake host's.
+func (r *hRig) machineID() string {
+	id, err := profile.LeadMachineID([]byte(fakeHostID), r.m.Project, r.m.LayoutRole, r.m.Workspace)
+	if err != nil {
+		r.t.Error(err)
+	}
+	return id
+}
+
 func (r *hRig) honestReady(start startwire.Start) startwire.Ready {
 	p := r.expected()
 	pin, _ := r.pin()
 	mi, _ := JudgeManaged(r.m, r.raw, r.tup)
 	c := start.HolderFacts.Canary
-	facts := assert.HostFacts{HolderPaths: managedHolderPaths(r.hcfg.LaunchFolder, r.hook, pin), LoopbackTCP: c.TCP, LoopbackTCP2: c.TCP2,
+	facts := assert.HostFacts{HolderPaths: managedHolderPaths(r.hcfg.LaunchFolder, r.hook, r.starterRecordings, pin), LoopbackTCP: c.TCP, LoopbackTCP2: c.TCP2,
 		AbstractSocket: c.Abstract, ProviderHost: mi.Inputs.ProviderHost, ManagedMarker: mi.Inputs.Sources.ManagedMarker}
+	if pin.Identity.UserPlaces() {
+		facts.MachineID = r.machineID()
+	}
 	spec, err := specBytes(pin, p, facts, idsFromWire(start.HolderFacts.Identities), r.host.Assert())
 	if err != nil {
 		r.t.Error(err)
@@ -817,11 +921,15 @@ func (r *hRig) fireWait(w int) {
 
 // run runs the holder against the peer.
 func (r *hRig) run() (HolderStarted, error) {
+	return r.runContext(context.Background())
+}
+
+func (r *hRig) runContext(ctx context.Context) (HolderStarted, error) {
 	r.peerDone, r.ended = make(chan struct{}), make(chan struct{})
 	sc, hc := net.Pipe()
 	r.starter, r.hStarter = sc, &recConn{Conn: hc}
 	go r.peer(sc)
-	st, err := RunHolder(context.Background(), r.hcfg)
+	st, err := RunHolder(ctx, r.hcfg)
 	close(r.ended)
 	if err != nil {
 		sc.Close()

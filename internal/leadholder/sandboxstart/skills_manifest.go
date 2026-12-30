@@ -96,7 +96,7 @@ func VerifySkills(rule managedprovision.Rule, in Inputs, pins *managedprovision.
 	var walk func(*os.File, string, int) error
 	walk = func(dir *os.File, prefix string, depth int) error {
 		var st unix.Stat_t
-		if depth > managedprovision.MaxSkillDepth || unix.Fstat(int(dir.Fd()), &st) != nil || st.Mode&unix.S_IFMT != unix.S_IFDIR || st.Uid != rule.Owner || st.Mode&022 != 0 {
+		if unix.Fstat(int(dir.Fd()), &st) != nil || !skillFolderAllowed(st, rule.Owner, depth) {
 			return errSkillsDigest
 		}
 		for {
@@ -169,6 +169,15 @@ func VerifySkills(rule managedprovision.Rule, in Inputs, pins *managedprovision.
 		return errSkillsDigest
 	}
 	return nil
+}
+
+// skillFolderAllowed is the walk's rule for a folder it opened: a folder of the
+// owner's, not writable by others, at most MaxSkillDepth below the packs folder
+// (depth 0; a pack's folder is 1). The manifest refuses a file path of more
+// than MaxSkillDepth segments in its pack first, and the walk enters no folder
+// that the manifest does not declare, so the depth is a second guard.
+func skillFolderAllowed(st unix.Stat_t, owner uint32, depth int) bool {
+	return depth <= managedprovision.MaxSkillDepth && st.Mode&unix.S_IFMT == unix.S_IFDIR && st.Uid == owner && st.Mode&022 == 0
 }
 
 // checkSkillFile hashes at most the declared bytes through the opened descriptor.

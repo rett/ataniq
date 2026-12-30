@@ -68,6 +68,7 @@ L_INSTANCES=/etc/ataniq/launcher/instances # hostlayout LauncherInstances
 L_INSTANCE_RUN=/run/ataniq # hostlayout InstanceRun
 L_DESK_STATE=/var/lib/ataniq-desk # hostlayout DeskState
 L_DAEMON=ataniqd # hostlayout DaemonUser
+L_DAEMON_UNIT=ataniqd.service # hostlayout DaemonUnit
 L_HOME=ataniq-home # hostlayout HomeUser
 L_HOLDER_PREFIX=ataniq-h # hostlayout HolderUserPrefix
 L_WORKLOAD_PREFIX=ataniq-w # hostlayout WorkloadUserPrefix
@@ -78,9 +79,10 @@ L_LAUNCH_GROUP=ataniq-launch # hostlayout LaunchGroup
 L_DESK_PREFIX=ataniq-desk- # hostlayout DeskGroup + "-"
 L_DESK_CONF=/etc/ataniq/desk.conf # cmd/ataniq-desk confPath
 L_DEV_RUN_PREFIX=/run/ataniq-devlaunch- # hostlayout dev run prefix
+L_DEV_RECORDINGS=/var/lib/ataniq-devlaunch-recordings # hostlayout dev RecordingsDir
 export L_LIB L_DESK_EXE L_CONFIG L_DESKS L_INSTANCES L_INSTANCE_RUN L_DESK_STATE L_DAEMON L_HOME
 export L_HOLDER_PREFIX L_WORKLOAD_PREFIX L_DESK_OWNER L_DESK_GROUP L_HOMEGATE_GROUP L_LAUNCH_GROUP
-export L_DESK_PREFIX L_DESK_CONF L_DEV_RUN_PREFIX
+export L_DESK_PREFIX L_DESK_CONF L_DEV_RUN_PREFIX L_DEV_RECORDINGS L_DAEMON_UNIT
 
 say() { printf '%s\n' "$*"; }
 refuse() {
@@ -161,19 +163,19 @@ KIND_TABLE='1|finding|DeskOwnerMissing|the desk owner account does not exist. Cr
 13|finding|DeskInOtherGroup|a desk account is in a group other than its own and the desk group (a lead'\''s group, for one). Take it out of that group.
 14|finding|KeyFileWritable|the key file of a desk account is missing, is a link or not a regular file, is not root:root with mode 0644, or stands in a folder that is not root'\''s or that its group or others can write. Make it a regular file of root, mode 0644, in folders only root can write; the desk account must never be able to change its own keys.
 15|finding|HomeWritable|the home folder of a desk account is missing, is a link, is not owned by root, or can be written by its group or by others, or a folder above it can. Make the home a folder of root that nobody else can write, and empty.
-16|finding|DotfileWritable|something in a desk home is owned by the desk account, can be written by a group the account is in or by others, or is a link. Remove it as root, or make it root'\''s and not writable by the account; the home should hold nothing.
+16|finding|DotfileWritable|something in a desk home is owned by the desk account, can be written by a group the account is in or by others, is a link, or is a folder on another filesystem, which the check does not search (a mount, or a btrfs subvolume). Remove it as root, or make it root'\''s and not writable by the account; for a folder on another filesystem, take the mount away, or the folder. The home should hold nothing.
 17|finding|DeskStateFolder|the desk state folder is not root:root with mode 0755, or the folder of a desk account in it is missing, is not owned by that account, or has a mode other than 0700. Make it so.
 18|finding|DeskSocketFolderNotRootOwned|the desk folder in the instance'\''s runtime folder is missing, is a link, or is not owned by root, so a desk account could replace the socket. Make it a folder of root.
 19|finding|DeskSocketFolderGroup|the desk folder in the instance'\''s runtime folder has a group other than the desk group. Give it the desk group.
 20|finding|DeskSocketFolderMode|the desk folder in the instance'\''s runtime folder has a mode other than 0750. Make it 0750.
-21|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with the desk group and mode 0660, or the socket unit is missing or does not set its listen path, user, group, mode and descriptor name as the layout says (once each), or a drop-in folder or a shadowing copy of the unit stands in a unit path. Fix the unit as root, and have the system manager make the socket again.
+21|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with the desk group and mode 0660, or the socket unit is missing, stands below a folder that is a link, is not root'\''s or can be written by others (the check reads no unit through a link), or does not set its listen path, user, group, mode and descriptor name as the layout says (once each), or names a service other than the daemon'\''s or accepts connections one by one, or a drop-in that reaches the unit (in its own folder, in the folder of the units whose names start with ataniqd-, or in the folder of all socket units), a shadowing copy of the unit, a link that gives the unit a second name (an alias), or a folder for the drop-ins of all socket units that is on another filesystem, which the check does not search, stands in a unit path. Fix the unit as root, make the folders above it real folders of root that others cannot write, and have the system manager make the socket again.
 22|finding|DesksMapWorldReadable|the desk map can be read by others (the old rule was root:root 0644; the layout is now group ataniqd, mode 0640). Make it 0640 with the daemon'\''s group.
 23|finding|DesksMapMode|the desk map is missing, is a link or not a regular file, is not owned by root, has a group other than the daemon'\''s, can be written by its group or others, has a set-id or sticky bit, has a mode other than 0640, or stands below a folder that is not root'\''s or that others can write. Make it a regular file of root, the daemon'\''s group, mode 0640.
 24|finding|DesksMapGrammar|the desk map breaks the grammar the daemon reads: printable ASCII only, every line ending in a line feed, at most 16 KiB and 64 entries, each line empty, a comment or exactly a user number, an account, desk: and a name, and owner, with single spaces, and at least one entry, with no user number, account or name twice. The daemon would refuse the whole file. Make the file as the line it names says.
 25|finding|DesksMapAccountMismatch|a line of the desk map names an account that is not a desk account of this host, or whose user number is not the account'\''s, or a desk account has no line, or the line of the desk owner is not desk:owner. Make the map and the accounts agree.
 26|finding|DeskConfMode|desk.conf is missing, is a link or not a regular file, is not exactly root:root with mode 0644 (the desk binary runs as the desk account and must read it), or stands below a folder that is not root'\''s or that others can write. Make it so.
-27|finding|DeskConfGrammar|desk.conf breaks the grammar the desk binary reads: lines of key=value, blank lines and comments, the keys socket and uid once each and nothing else, an absolute clean socket path of at most 107 bytes, a positive uid that fits 32 bits, at most 4 KiB. Make the file as the reason says.
-28|finding|DeskConfDevSocket|desk.conf names a socket under the dev launch run folders, which is residue of a dev launch on a production host. Remove what the dev launch left, and write desk.conf again.
+27|finding|DeskConfGrammar|desk.conf breaks the grammar the desk binary reads, or holds a byte that is not printable ASCII, a tab, a carriage return or a line feed (the check refuses such a byte anywhere in the file, in a comment too): lines of key=value (spaces, tabs and carriage returns around key and value trimmed), blank lines and comments, the keys socket and uid once each, the optional key recordings at most once, with it the optional key playback at most once, whose only value is on, and nothing else, an absolute clean socket path of at most 107 bytes, a recordings path that is absolute and clean (no empty, . or .. element, no trailing slash, not the root alone), a positive uid that fits 32 bits, at most 4 KiB. Make the file as the reason says.
+28|finding|DeskConfDevSocket|desk.conf names a socket under the dev launch run folders, or a recordings folder that is the dev launch'\''s or lies below it, which is residue of a dev launch on a production host. Remove what the dev launch left, and write desk.conf again.
 29|finding|DeskConfTarget|desk.conf does not name the desk socket of this instance, or the user number of the daemon. Write it again with this instance'\''s desk socket path and the daemon'\''s number.
 30|finding|SshdMatchMissing|sshd has no Match block for the desk account of its own (one line, Match User and the account name, in the sshd configuration or a file it includes from sshd_config.d). Add the block, as the install steps say.
 31|finding|SshdForceCommand|sshd'\''s effective ForceCommand for a desk account is absent or is not the desk binary. Set it in the account'\''s Match block, so that every login runs the desk binary and nothing else.
@@ -324,9 +326,11 @@ rec_passwd() {
   ' "$RT/etc/passwd"
 }
 
-# desk_accounts prints "ok NAME UID HOME" for each desk account of /etc/passwd
-# (a name that starts with the desk prefix, or that a line of the desk map
-# names), and "bad NAME" for one whose name or home cannot be used as a path.
+# desk_accounts prints "ok NAME UID HOME" for each desk account of /etc/passwd (a
+# name that starts with the desk prefix and is longer than it) and for each
+# other account that a line of the desk map names, and "bad NAME" for one whose
+# name, or a desk account's home, cannot be used as a path. The HOME of an
+# account that is not a desk account is -: its home is never listed.
 desk_accounts() {
   da_p=$RT/etc/passwd
   [ -r "$da_p" ] || return 0
@@ -344,18 +348,22 @@ desk_accounts() {
         if (split(ln[i], w, " ") >= 2) named[w[2]] = 1
       }
     }
-    NF == 7 && $1 ~ /^[!-~]+$/ && ($1 in named || index($1, prefix) == 1) {
-      if ($1 ~ /^[a-z_][a-z0-9_-]*$/ && length($1) <= 32 && $3 ~ /^[0-9]+$/ && $6 ~ /^(\/[A-Za-z0-9_.-]+)+$/ && ("/" $6 "/") !~ /\/\.\.?\//) print "ok " $1 " " $3 " " $6
+    NF == 7 && $1 ~ /^[!-~]+$/ {
+      desk = index($1, prefix) == 1 && length($1) > length(prefix)
+      if (!desk && !($1 in named)) next
+      home = desk ? $6 : "-"
+      if ($1 ~ /^[a-z_][a-z0-9_-]*$/ && length($1) <= 32 && $3 ~ /^[0-9]+$/ && (!desk || (home ~ /^(\/[A-Za-z0-9_.-]+)+$/ && ("/" home "/") !~ /\/\.\.?\//))) print "ok " $1 " " $3 " " home
       else { s = $1; gsub(/[^!-~]/, "?", s); print "bad " s }
     }
   ' "$da_p"
 }
 
-# rec_deskhome prints the home folder of each desk account.
+# rec_deskhome prints the home folder of each desk account, and nothing for an
+# account that only the map names.
 rec_deskhome() {
   desk_accounts | while IFS=' ' read -r dh_k dh_n _ dh_h; do
     case $dh_k in
-      ok) printf 'deskhome %s %s\n' "$dh_n" "$dh_h" ;;
+      ok) [ "$dh_h" = - ] || printf 'deskhome %s %s\n' "$dh_n" "$dh_h" ;;
       *) printf 'badname account/%s\n' "$dh_n" ;;
     esac
   done
@@ -395,10 +403,12 @@ rec_group() {
   ' "$RT/etc/group"
 }
 
-# tf_find DIR DEPTH [TEST...] prints "TYPE<tab>PATH<tab>TARGET" for the entries
-# of DIR (below RT), at any depth when DEPTH is 0, else down to DEPTH, on one
-# filesystem, that match the find tests (PATH is relative to DIR, TARGET the
-# target of a link; a link is never followed). When an entry has a name or a
+# tf_find DIR DEPTH [TEST...] prints "TYPE<tab>PATH<tab>TARGET<tab>DEVICE" for
+# the entries of DIR (below RT), at any depth when DEPTH is 0, else down to
+# DEPTH, on one filesystem, that match the find tests (PATH is relative to DIR,
+# TARGET the target of a link, DEVICE the device number, which for a mount
+# point is that of what is mounted, so that a caller can tell a folder that
+# find did not go into; a link is never followed). When an entry has a name or a
 # link target that cannot be printed it prints "badname DIR" instead, and
 # nothing else; when find fails it prints "badline find DIR" after what it
 # listed.
@@ -415,8 +425,13 @@ tf_find() {
     return 0
   fi
   # shellcheck disable=SC2086
-  find "$RT$tf_d" -xdev -mindepth 1 $tf_depth "$@" -printf '%y\t%P\t%l\n' 2>/dev/null || printf 'badline find %s\n' "$tf_d"
+  find "$RT$tf_d" -xdev -mindepth 1 $tf_depth "$@" -printf '%y\t%P\t%l\t%D\n' 2>/dev/null || printf 'badline find %s\n' "$tf_d"
 }
+
+# folder_dev PATH prints the device number of PATH (below RT), as stat -c %d, and
+# fails when it cannot. It is one line so that a test can replace it: a test
+# cannot make a mount.
+folder_dev() { stat -c '%d' -- "$RT$1" 2>/dev/null; }
 
 # stat_one PATH [target] prints the stat record of PATH (below RT), from one
 # stat of it; a link is not followed, and with the word target its record ends
@@ -451,7 +466,10 @@ stat_one() {
 }
 
 # paths_list prints the paths whose stat the judges read, one a line (and a
-# badname or badline line for a folder it cannot list).
+# badname or badline line for a folder it cannot list, and, after the path of a
+# folder below a desk home that is on another filesystem than the home and so
+# was not searched, a line "homemount PATH", an at sign written as a plus sign;
+# a home whose device number cannot be read is a "badline find HOME").
 paths_list() {
   printf '%s\n' "$L_DESKS" "$L_DESK_CONF" /etc/systemd/system/ataniqd-desk.socket "$L_DESK_STATE"
   pl_i=$(inst_stem)
@@ -460,15 +478,32 @@ paths_list() {
   fi
   desk_accounts | while IFS=' ' read -r pl_k pl_n pl_u pl_h; do
     [ "$pl_k" = ok ] || continue
-    printf '%s\n' "$L_DESK_STATE/$pl_n" "/etc/ssh/authorized_keys/$pl_n" "$pl_h" "/etc/systemd/system/user@$pl_u.service"
+    printf '%s\n' "$L_DESK_STATE/$pl_n" "/etc/ssh/authorized_keys/$pl_n" "/etc/systemd/system/user@$pl_u.service"
+    # An account that only the map names has no home here.
+    [ "$pl_h" != - ] || continue
+    printf '%s\n' "$pl_h"
     if [ "$pl_h" = / ]; then
       say "badline home -"
       continue
     fi
-    tf_find "$pl_h" 0 | PL_H=$pl_h awk -F'\t' '
+    # find lists a folder that is a mount point (or a subvolume) with the device
+    # number of what is mounted and does not go into it, so a folder whose
+    # number is not the home's is on another filesystem and was not searched.
+    pl_dev=
+    if [ -d "$RT$pl_h" ]; then
+      if ! pl_dev=$(folder_dev "$pl_h") || [ -z "$pl_dev" ]; then
+        say "badline find $pl_h"
+        continue
+      fi
+    fi
+    tf_find "$pl_h" 0 | PL_H=$pl_h PL_D=$pl_dev awk -F'\t' '
       NR > 10000 { print "badline home -"; exit }
       /^badname / || /^badline / { print; next }
-      { print ENVIRON["PL_H"] "/" $2 }
+      {
+        p = ENVIRON["PL_H"] "/" $2
+        print p
+        if ($1 == "d" && ($4 "") != (ENVIRON["PL_D"] "")) { gsub(/@/, "+", p); print "homemount " p }
+      }
     '
   done
 }
@@ -476,11 +511,11 @@ paths_list() {
 # rec_stat prints the stat records of paths_list and of every ancestor.
 rec_stat() {
   paths_list | awk '
-    /^badname / || /^badline / { print; next }
+    /^badname / || /^badline / || /^homemount / { print; next }
     { n = split($0, a, "/"); acc = ""; print "/"; for (i = 2; i <= n; i++) { acc = acc "/" a[i]; print acc } }
   ' | sort -u | while IFS= read -r rs_p; do
     case $rs_p in
-      'badname '* | 'badline '*) printf '%s\n' "$rs_p" ;;
+      'badname '* | 'badline '* | 'homemount '*) printf '%s\n' "$rs_p" ;;
       /etc/systemd/system/user@*.service) stat_one "$rs_p" target ;;
       *) stat_one "$rs_p" ;;
     esac
@@ -514,9 +549,11 @@ rec_deskmap() {
   '
 }
 
-# rec_deskconf prints desk.conf as records: its size and its lines (a comment
-# line as # alone, a blank line as nothing), keeping tabs and carriage returns,
-# which the desk binary trims.
+# rec_deskconf prints desk.conf as records: its size, how many of its bytes are
+# neither printable ASCII nor a tab, a carriage return or a line feed, and its
+# lines (a comment line as # alone, a blank line as nothing), keeping tabs and
+# carriage returns, which the desk binary trims. A counted byte shows as ? in a
+# line, so only the count tells it from a question mark.
 rec_deskconf() {
   rc_f=$RT$L_DESK_CONF
   [ -f "$rc_f" ] && ! [ -L "$rc_f" ] || return 0
@@ -525,6 +562,7 @@ rec_deskconf() {
     return 0
   fi
   printf 'deskconfsize %s\n' "$rc_z"
+  printf 'deskconfbad %s\n' "$(($(tr -d '\n\t\r[:print:]' <"$rc_f" | wc -c) + 0))"
   tr -c '\n\t\r[:print:]' '?' <"$rc_f" | awk '
     NR > 4200 { print "badline deskconf -"; exit }
     { t = $0; gsub(/^[ \t\r]+|[ \t\r]+$/, "", t) }
@@ -534,10 +572,23 @@ rec_deskconf() {
   '
 }
 
-# rec_sockunit prints the [Socket] lines of the desk socket unit.
+# rec_sockunit prints the [Socket] lines of the desk socket unit. It reads
+# nothing, and prints no record, when the unit is a link or when /etc/systemd or
+# /etc/systemd/system is a link: the check does not read a file as root through
+# a link. Nor does it when one of the two folders or the unit is not root's or
+# can be written by its group or by others: the file is then somebody else's to
+# choose. The judge refuses such a unit by its stat records and does not judge
+# its lines. Under --tree the files belong to the user of the test, so the owner
+# is tested on a real host alone, the write bits in both.
 rec_sockunit() {
   su_f=$RT/etc/systemd/system/ataniqd-desk.socket
   [ -f "$su_f" ] && ! [ -L "$su_f" ] || return 0
+  ! [ -L "$RT/etc/systemd/system" ] && ! [ -L "$RT/etc/systemd" ] || return 0
+  for su_p in "$RT/etc/systemd" "$RT/etc/systemd/system" "$su_f"; do
+    su_s=$(stat -c '%u %a' -- "$su_p" 2>/dev/null) || return 0
+    [ -n "$RT" ] || [ "${su_s%% *}" = 0 ] || return 0
+    [ $((0${su_s#* } & 022)) -eq 0 ] || return 0
+  done
   if ! [ -r "$su_f" ]; then
     say "badline sockunit -"
     return 0
@@ -564,10 +615,23 @@ rec_sockunit() {
   ' "$su_f"
 }
 
-# rec_units prints the entries named ataniqd-desk.socket or ataniqd-desk.socket.d
-# in the system unit search paths, down to two levels (a folder of links to
-# units, such as a wants folder, included). Two search paths that are one folder
-# (a link) are read once.
+# rec_units prints the entries of the system unit search paths that make or
+# change the desk socket unit: those named ataniqd-desk.socket,
+# ataniqd-desk.socket.d or ataniqd-.socket.d (the drop-in folder of every socket
+# unit whose name starts with ataniqd-), down to two levels (a folder of links to
+# units, such as a wants folder, included); of the folder socket.d directly
+# in a search path (the drop-in folder of every socket unit), each *.conf file or
+# link, or socket.d itself when it is a link, which find does not follow; and
+# each link directly in a search path whose name ends in .socket and whose
+# target has ataniqd-desk.socket in it: that can be a second name (an alias) of
+# the unit. The target is neither resolved nor opened, and the drop-in folders
+# of the second name are not searched. A link of that kind lower down (in a
+# wants folder) is no alias and gives no record. A socket.d that is a folder on
+# another filesystem than its search path, which find does not go into, is a
+# record of kind d. A search path that is itself a link is searched through it,
+# as systemd does: that is what the /. after it is for, and no record holds it.
+# Two search paths that are one folder (a link) are read once, under the first
+# of them.
 rec_units() {
   ru_seen=
   for ru_d in /etc/systemd/system /etc/systemd/system.control /etc/systemd/system.attached \
@@ -580,8 +644,15 @@ rec_units() {
       *" $ru_id "*) continue ;;
     esac
     ru_seen="$ru_seen $ru_id"
-    tf_find "$ru_d" 2 \( -name ataniqd-desk.socket -o -name ataniqd-desk.socket.d \) | RU_D=$ru_d awk -F'\t' '
-      /^badname / || /^badline / { print; next }
+    tf_find "$ru_d/." 2 \( -name ataniqd-desk.socket -o -name ataniqd-desk.socket.d -o -name ataniqd-.socket.d \
+      -o -name socket.d -type l -o -path '*/socket.d/*.conf' \( -type f -o -type l \) \
+      -o -name '*.socket' -lname '*ataniqd-desk.socket*' \) | RU_D=$ru_d awk -F'\t' '
+      /^badname / || /^badline / { sub(/\/\.$/, ""); print; next }
+      # A socket.d that is not directly in the search path is no drop-in folder.
+      $2 ~ /\/socket\.d$/ { next }
+      $2 ~ /\.conf$/ && $2 !~ /^socket\.d\// { next }
+      # A link to a unit below the search path (a wants folder) is no second name.
+      $2 ~ /\// && $2 ~ /\.socket$/ && $2 !~ /(^|\/)ataniqd-desk\.socket$/ { next }
       {
         k = $1
         if (k != "d" && k != "f" && k != "l" && k != "s") k = "o"
@@ -589,6 +660,15 @@ rec_units() {
         else print "unit " k " " ENVIRON["RU_D"] "/" $2
       }
     '
+    # find does not go into a mount point, so a socket.d that is a folder on
+    # another filesystem than its search path was not searched: it is a record.
+    if [ -d "$RT$ru_d/socket.d" ] && ! [ -L "$RT$ru_d/socket.d" ]; then
+      if ru_sd=$(folder_dev "$ru_d/socket.d"); then
+        [ "$ru_sd" = "${ru_id%%:*}" ] || printf 'unit d %s/socket.d\n' "$ru_d"
+      else
+        printf 'badline find %s/socket.d\n' "$ru_d"
+      fi
+    fi
   done
 }
 
@@ -746,14 +826,21 @@ keep_names() {
 
 # rec_logind prints, in the order systemd applies them, the assignments of
 # KillUserProcesses, KillOnlyUsers, KillExcludeUsers and RemoveIPC in the
-# [Login] section of /etc/systemd/logind.conf and of the drop-ins of
-# logind.conf.d (the folders of /etc/systemd, /run/systemd,
-# /usr/local/lib/systemd and /usr/lib/systemd). A user name in a list that is
+# [Login] section of the main file and of the drop-ins of logind.conf.d (the
+# folders of /etc/systemd, /run/systemd, /usr/local/lib/systemd and
+# /usr/lib/systemd). The main file is the first logind.conf of those four
+# places, and the others are not read: an entry of any type counts, so an empty
+# file or a link to the null device hides them. A user name in a list that is
 # not a desk or service account is printed as -, an empty list as (empty).
 rec_logind() {
   rl_keep=$(keep_names)
   {
-    say /etc/systemd/logind.conf
+    for rl_d in /etc/systemd /run/systemd /usr/local/lib/systemd /usr/lib/systemd; do
+      if [ -e "$RT$rl_d/logind.conf" ] || [ -L "$RT$rl_d/logind.conf" ]; then
+        printf '%s\n' "$rl_d/logind.conf"
+        break
+      fi
+    done
     ordered_dropins /etc/systemd/logind.conf.d /run/systemd/logind.conf.d /usr/local/lib/systemd/logind.conf.d /usr/lib/systemd/logind.conf.d
   } | while IFS= read -r rl_p; do
     case $rl_p in
@@ -1028,13 +1115,22 @@ function mapparse(   i, t, f, nf, line) {
   if (nent == 0 && maperr == "") maperr = "the desk map has no entry"
 }
 # confparse fills conferr (the first reason desk.conf breaks the grammar of the
-# desk binary, or ""), confsock and confuid.
-function confparse(   i, t, p, k, v, n, e, j, z) {
+# desk binary, or holds a byte the listing cannot show, or ""), confsock and
+# confuid. The desk refuses a NUL in a path and accepts any other such byte
+# there. It accepts each of them in a comment, and trims those that it takes
+# for a blank (a form feed, a vertical tab, some blanks that are not ASCII) at
+# the ends of a line, a key and a value. The check refuses all of them
+# everywhere. The optional recordings and playback lines are
+# judged by the rule of the desk binary. The value of recordings is not kept, only the mark
+# confdevrec: it is the dev launch recordings folder, or lies below it.
+function confparse(   i, t, p, k, v, n, e, j, z, haverec, haveplay) {
   conferr = ""
   confsock = ""
   confuid = ""
+  confdevrec = 0
   if (!haveconf) return
   if (confsize > 4096) { conferr = "the file is over 4096 bytes"; return }
+  if (confbad > 0) { conferr = "the file holds a byte that is not printable ASCII, a tab, a carriage return or a line feed"; return }
   for (i = 1; i <= confmax; i++) {
     t = ctext[i]
     gsub(/^[ \t\r]+|[ \t\r]+$/, "", t)
@@ -1054,9 +1150,20 @@ function confparse(   i, t, p, k, v, n, e, j, z) {
       z = v; sub(/^0+/, "", z)
       if (v !~ /^[0-9]+$/ || z == "" || length(z) > 10 || z + 0 > 4294967295) { conferr = "uid is not a positive number that fits 32 bits"; return }
       haveuid = 1; confuid = z + 0
+    } else if (k == "recordings") {
+      if (haverec) { conferr = "recordings is given twice"; return }
+      n = split(v, e, "/")
+      if (length(v) < 2 || substr(v, 1, 1) != "/") { conferr = "recordings is not a clean absolute path"; return }
+      for (j = 2; j <= n; j++) if (e[j] == "" || e[j] == "." || e[j] == "..") { conferr = "recordings is not a clean absolute path"; return }
+      haverec = 1; confdevrec = v == DEVREC || index(v, DEVREC "/") == 1
+    } else if (k == "playback") {
+      if (haveplay) { conferr = "playback is given twice"; return }
+      if (v != "on") { conferr = "playback has a value that is not allowed"; return }
+      haveplay = 1
     } else { conferr = "unknown key " k; return }
   }
   if (!havesock || !haveuid) conferr = "socket and uid are both required"
+  else if (haveplay && !haverec) conferr = "playback is given without recordings"
 }
 # build is the first thing every judge does at the end of its input: it parses
 # the map and desk.conf and finds the desk accounts (those that start with the
@@ -1078,10 +1185,10 @@ function build(   i, j, o, n) {
 }
 BEGIN {
   LIBD = ENVIRON["L_LIB"]; DESKBIN = ENVIRON["L_LIB"] "/" ENVIRON["L_DESK_EXE"]
-  DAEMON = ENVIRON["L_DAEMON"]; HOMEU = ENVIRON["L_HOME"]; HPFX = ENVIRON["L_HOLDER_PREFIX"]; WPFX = ENVIRON["L_WORKLOAD_PREFIX"]
+  DAEMON = ENVIRON["L_DAEMON"]; DAEMONUNIT = ENVIRON["L_DAEMON_UNIT"]; HOMEU = ENVIRON["L_HOME"]; HPFX = ENVIRON["L_HOLDER_PREFIX"]; WPFX = ENVIRON["L_WORKLOAD_PREFIX"]
   OWNER = ENVIRON["L_DESK_OWNER"]; DESKG = ENVIRON["L_DESK_GROUP"]; HOMEGATEG = ENVIRON["L_HOMEGATE_GROUP"]; LAUNCHG = ENVIRON["L_LAUNCH_GROUP"]
   DPFX = ENVIRON["L_DESK_PREFIX"]; INSTRUN = ENVIRON["L_INSTANCE_RUN"]; DESKS = ENVIRON["L_DESKS"]; DESKCONF = ENVIRON["L_DESK_CONF"]
-  DESKSTATE = ENVIRON["L_DESK_STATE"]; DEVRUN = ENVIRON["L_DEV_RUN_PREFIX"]
+  DESKSTATE = ENVIRON["L_DESK_STATE"]; DEVRUN = ENVIRON["L_DEV_RUN_PREFIX"]; DEVREC = ENVIRON["L_DEV_RECORDINGS"]
   SOCKUNIT = "/etc/systemd/system/ataniqd-desk.socket"
 }
 /^[ \t]*$/ || /^#/ { next }
@@ -1094,12 +1201,14 @@ $1 == "sshdmatch" { t = $0; sub(/^sshdmatch [^ ]+ [0-9]+ ?/, "", t); matches[t] 
 $1 == "keyline" { nk++; kacct[nk] = $2; kline[nk] = $3; kopts[nk] = $4; ktype[nk] = $5; ksha[nk] = $6 }
 $1 == "group" { split($2, f, ":"); ngr++; gname[ngr] = f[1]; ggid[f[1]] = f[2] + 0; gmem[f[1]] = f[3]; if (!((f[2] + 0) in gnm)) gnm[f[2] + 0] = f[1] }
 $1 == "stat" { sk[$6] = $2; if ($2 != "missing" && $2 != "unreadable") { su[$6] = $3 + 0; sg[$6] = $4 + 0; sm[$6] = $5 }; if (NF == 8) starget[$6] = $8 }
+$1 == "homemount" { nhm++; hmount[nhm] = $2 }
 $1 == "deskmap" { t = $0; sub(/^deskmap [0-9]+ ?/, "", t); mtext[$2 + 0] = t; if ($2 + 0 > maxline) maxline = $2 + 0 }
 $1 == "deskmapsize" { mapsize = $2 + 0; havemap = 1 }
 $1 == "deskmapeof" { mapeof = $2 }
 $1 == "deskmapbad" { mapbad = $2 + 0 }
 $1 == "deskconf" { t = $0; sub(/^deskconf [0-9]+ ?/, "", t); ctext[$2 + 0] = t; if ($2 + 0 > confmax) confmax = $2 + 0 }
 $1 == "deskconfsize" { confsize = $2 + 0; haveconf = 1 }
+$1 == "deskconfbad" { confbad = $2 + 0 }
 $1 == "sockunit" { v = $0; sub(/^sockunit [^ ]+ /, "", v); nkv[$2]++; kv[$2, nkv[$2]] = v }
 $1 == "unit" { nu++; ukind[nu] = $2; upath[nu] = $3; utarget[nu] = ""; if ($2 == "l") { t = $0; sub(/^unit l [^ ]+ -> /, "", t); utarget[nu] = t } }
 '
@@ -1138,8 +1247,9 @@ judge_syntax() {
         if ($2 ~ /^(d|f|l|s|o)$/) ok = (NF == 6 || ($2 == "l" && NF == 8 && $7 == "->")) && isnum($3) && isnum($4) && $5 ~ /^[0-7]+$/ && length($5) <= 4 && $6 ~ /^\//
         else if ($2 == "missing" || $2 == "unreadable") ok = NF == 6 && $3 == "-" && $4 == "-" && $5 == "-" && $6 ~ /^\//
       }
+      else if (w == "homemount") ok = NF == 2 && $2 ~ /^\//
       else if (w == "deskmap" || w == "deskconf") ok = NF >= 2 && isnum($2)
-      else if (w == "deskmapsize" || w == "deskmapbad" || w == "deskconfsize") ok = NF == 2 && isnum($2)
+      else if (w == "deskmapsize" || w == "deskmapbad" || w == "deskconfsize" || w == "deskconfbad") ok = NF == 2 && isnum($2)
       else if (w == "deskmapeof") ok = NF == 2 && $2 ~ /^(lf|nolf|empty)$/
       else if (w == "sockunit") ok = NF >= 3
       else if (w == "unit") {
@@ -1266,6 +1376,10 @@ judge_files() {
         if (v != w) finding("DeskSocketNotFromManager", "the unit ataniqd-desk.socket sets " key "=" kv[key, i] ", not " key "=" want)
       }
     }
+    # sockgiven KEY WANT: the unit may leave the key out; each value it gives is WANT.
+    function sockgiven(key, want,   i) {
+      for (i = 1; i <= nkv[key] + 0; i++) if (kv[key, i] != want) finding("DeskSocketNotFromManager", "the unit ataniqd-desk.socket sets " key "=" kv[key, i] ", not " key "=" want)
+    }
     function base(p) { sub(/^.*\//, "", p); return p }
     function ends(s, t) { return length(s) >= length(t) && substr(s, length(s) - length(t) + 1) == t }
     # ingroups ACCOUNT G: the account is in the group with the number G (as its primary group, or listed).
@@ -1313,6 +1427,8 @@ judge_files() {
           else if (ow(sm[p])) finding("DotfileWritable", p " is writable by others (mode " sm[p] ")")
           else if (gw(sm[p]) && ingroups(a, sg[p])) finding("DotfileWritable", p " is writable by its group " who(sg[p]) ", which " a " is in")
         }
+        # A folder that find did not go into: what is below it is in no record.
+        for (hm = 1; hm <= nhm; hm++) if (index(hmount[hm], h "/") == 1) finding("DotfileWritable", hmount[hm] " is on another filesystem than the home " h ", and the check does not look into it: what is below it cannot be judged")
       }
       endsection()
       # --- the state folder
@@ -1347,23 +1463,41 @@ judge_files() {
       }
       if (gone(SOCKUNIT)) finding("DeskSocketNotFromManager", SOCKUNIT " is missing")
       else if (here(SOCKUNIT)) {
+        # A unit below a folder that is a link, or that is not owned by root or
+        # that others can write, is one that somebody else can replace after
+        # the check; the collector did not read it through a link.
+        r = upper(SOCKUNIT)
+        if (r != "") finding("DeskSocketNotFromManager", SOCKUNIT ": " r)
         if (sk[SOCKUNIT] != "f") finding("DeskSocketNotFromManager", SOCKUNIT " is " kindname(sk[SOCKUNIT]) ", not a regular file")
         else if (su[SOCKUNIT] != 0 || gw(sm[SOCKUNIT]) || ow(sm[SOCKUNIT])) finding("DeskSocketNotFromManager", SOCKUNIT " is not root-owned, or can be written by its group or by others (uid " su[SOCKUNIT] ", mode " sm[SOCKUNIT] ")")
-        else {
+        else if (r == "") {
           if (instok) sockcount("ListenStream", INSTRUN "/" inst "/desk/desk.sock")
           sockcount("SocketUser", "root")
           sockcount("SocketGroup", DESKG)
           sockcount("SocketMode", "0660")
           sockcount("FileDescriptorName", "ataniq-desk")
+          sockgiven("Service", DAEMONUNIT)
+          sockgiven("Accept", "no")
           for (k in nkv) if (substr(k, 1, 6) == "Listen" && k != "ListenStream") finding("DeskSocketNotFromManager", "the unit ataniqd-desk.socket sets " k ", another way to listen")
         }
       }
       else if (unlisted(SOCKUNIT)) finding("DeskSocketNotFromManager", SOCKUNIT " is not in the listing, so it cannot be judged")
       for (i = 1; i <= nu; i++) {
         b = base(upath[i])
+        dir = upath[i]; sub(/\/[^\/]*$/, "", dir)
+        if (b == "ataniqd-.socket.d") { finding("DeskSocketNotFromManager", upath[i] " is a drop-in folder of every socket unit whose name starts with ataniqd-, which could change what ataniqd-desk.socket sets"); continue }
+        if (b == "socket.d" && ukind[i] == "l") { finding("DeskSocketNotFromManager", upath[i] " is a link, and the check does not follow links: the drop-ins of every socket unit in it cannot be judged"); continue }
+        if (b == "socket.d" && ukind[i] == "d") { finding("DeskSocketNotFromManager", upath[i] " is on another filesystem than its unit path, and the check does not look into it: the drop-ins of every socket unit in it cannot be judged"); continue }
+        # Systemd tidies a link target first, so a target that has the unit as
+        # one of its parts may name it (ataniqd-desk.socket/. does too).
+        if (ukind[i] == "l" && ends(b, ".socket") && b != "ataniqd-desk.socket" && index("/" utarget[i] "/", "/ataniqd-desk.socket/")) { finding("DeskSocketNotFromManager", upath[i] " is a second name (an alias) of ataniqd-desk.socket: systemd applies the drop-ins of that name to the unit too"); continue }
+        if (base(dir) == "socket.d" && ends(b, ".conf")) {
+          # A link to the null device sets nothing.
+          if (ukind[i] != "l" || utarget[i] != "/dev/null") finding("DeskSocketNotFromManager", upath[i] " is a drop-in of every socket unit of the host, which could change what ataniqd-desk.socket sets")
+          continue
+        }
         sb = ends(b, ".socket.d") ? substr(b, 1, length(b) - 2) : b
         if (sb != "ataniqd-desk.socket") continue
-        dir = upath[i]; sub(/\/[^\/]*$/, "", dir)
         if (sb != b) finding("DeskSocketNotFromManager", upath[i] " is a drop-in folder of " sb ", which could change what the unit sets")
         else if (dir == "/etc/systemd/system.control" || dir == "/run/systemd/system.control" || dir == "/run/systemd/transient" || dir == "/run/systemd/generator.early" || (dir == "/etc/systemd/system" && ukind[i] != "f")) finding("DeskSocketNotFromManager", upath[i] " is a copy or a link of " sb " that systemd reads before " SOCKUNIT)
       }
@@ -1397,6 +1531,7 @@ judge_files() {
           for (i = 1; i <= nent; i++) {
             a = ment_acct[i]
             if (!(a in puid)) finding("DesksMapAccountMismatch", "line " ment_line[i] " of the desk map names the account " a ", which is not in /etc/passwd")
+            else if (a == DPFX) finding("DesksMapAccountMismatch", "line " ment_line[i] " of the desk map names the account " a ", which is the desk prefix with no name after it")
             else if (index(a, DPFX) != 1) finding("DesksMapAccountMismatch", "line " ment_line[i] " of the desk map names the account " a ", which does not start with " DPFX)
             else if (!(i in mapsvc) && puid[a] != ment_uid[i]) finding("DesksMapAccountMismatch", "line " ment_line[i] " of the desk map gives " a " the user number " ment_uid[i] ", and its number is " puid[a])
             if (a == OWNER && ment_name[i] != "owner") finding("DesksMapAccountMismatch", "line " ment_line[i] " of the desk map names " a " as desk:" ment_name[i] ", not desk:owner")
@@ -1424,6 +1559,7 @@ judge_files() {
           if (!(DAEMON in puid)) finding("DeskConfTarget", "the account " DAEMON " does not exist, so desk.conf\047s uid cannot be checked")
           else if (confuid + 0 != puid[DAEMON]) finding("DeskConfTarget", "desk.conf names the uid " confuid ", and " DAEMON " has " puid[DAEMON])
         }
+        if (conferr == "" && confdevrec) finding("DeskConfDevSocket", "desk.conf names a recordings folder that is " DEVREC " or lies below it, which is a dev launch folder: remove what the dev launch left")
       }
       endsection()
       finish()

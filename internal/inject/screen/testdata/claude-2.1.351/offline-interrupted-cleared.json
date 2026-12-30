@@ -1,0 +1,19 @@
+{
+ "source": "offline/interrupt-cleared",
+ "description": "empty composer after the text that came back was deleted, the short footer; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 2,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [],
+ "want": {
+  "known": true,
+  "composer": true,
+  "composer_empty": true,
+  "cursor_in_composer": true,
+  "mode": "acceptEdits"
+ }
+}

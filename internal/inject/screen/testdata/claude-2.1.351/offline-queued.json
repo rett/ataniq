@@ -1,0 +1,27 @@
+{
+ "source": "offline/queued-message",
+ "description": "a client that works, with one message queued: a faint hint in the empty composer; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 2,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [
+  {
+   "row": 21,
+   "from": 2,
+   "to": 34
+  }
+ ],
+ "want": {
+  "known": true,
+  "composer": true,
+  "composer_empty": true,
+  "cursor_in_composer": true,
+  "mode": "acceptEdits",
+  "working": true,
+  "placeholder": true
+ }
+}

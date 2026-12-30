@@ -108,6 +108,42 @@ func TestStopContextAllIgnored(t *testing.T) {
 	}
 }
 
+// TestCommandContextLeavesSignalsToTheStreamReaders: the context of connect,
+// serve and classify does not take a stop signal, so that its default action
+// ends the process; the context of every other command ends on it. The backstop keeps
+// the signal from ending the test binary.
+func TestCommandContextLeavesSignalsToTheStreamReaders(t *testing.T) {
+	backstop := make(chan os.Signal, 1)
+	signal.Notify(backstop, syscall.SIGTERM)
+	defer signal.Stop(backstop)
+	readers := map[string]bool{"connect": true, "serve": true, "classify": true}
+	for _, args := range [][]string{{"connect", "--measure"}, {"serve"}, {"classify", "--allow-empty"}, {"fetch"}, {"verify"}, {}} {
+		ctx, stop := commandContext(args)
+		if err := syscall.Kill(os.Getpid(), syscall.SIGTERM); err != nil {
+			t.Fatal(err)
+		}
+		select {
+		case <-backstop:
+		case <-time.After(10 * time.Second):
+			t.Fatal("the terminate did not arrive")
+		}
+		if len(args) > 0 && readers[args[0]] {
+			select {
+			case <-ctx.Done():
+				t.Errorf("%q: the context took the terminate", args)
+			case <-time.After(300 * time.Millisecond):
+			}
+		} else {
+			select {
+			case <-ctx.Done():
+			case <-time.After(10 * time.Second):
+				t.Errorf("%q: the context did not end on a terminate", args)
+			}
+		}
+		stop()
+	}
+}
+
 // ignoreHangUp ignores hang-up for the test and restores the default after.
 func ignoreHangUp(t *testing.T) {
 	t.Helper()

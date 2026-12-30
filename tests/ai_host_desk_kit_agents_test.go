@@ -241,8 +241,7 @@ func deskKitAgentRule(t *testing.T) {
 		"Go tests use only fixture cases and temporary trees and run `--check` only where its arguments are refused",
 		"Owner by hand as root", "read-only check",
 		"--fixtures DIR", "--tree DIR", "AI host sitting S5 and again after the hardware-key sitting",
-		"The read-only check reads `/etc/shadow` as root",
-		"Under `--check` the only program it runs beyond the listing tools is `sshd -T -C`, sshd's read-only test mode",
+		"The read-only check reads `/etc/shadow` as root. Beyond the listing tools it runs only `sshd -T -C`, sshd's read-only test mode",
 		"creates, changes and starts nothing", "It runs no `systemctl`, `busctl`, `systemd-run`, `loginctl`, `sudo`, `su`, `runuser`, `ssh`, `ssh-keygen`, `sysctl` or `crontab` in any mode",
 		"`./tests/ -run DeskKit`", "(deploy/ai-host/desk/README.md)")
 	forbidPhrases(t, row, "ap14-level1", "svc-users")
@@ -641,6 +640,7 @@ func deskKitPathsFromHostLayout(t *testing.T) {
 		{"L_INSTANCE_RUN", "InstanceRun", field("InstanceRun"), "# hostlayout InstanceRun"},
 		{"L_DESK_STATE", "DeskState", field("DeskState"), "# hostlayout DeskState"},
 		{"L_DAEMON", "DaemonUser", field("DaemonUser"), "# hostlayout DaemonUser"},
+		{"L_DAEMON_UNIT", "DaemonUnit", field("DaemonUnit"), "# hostlayout DaemonUnit"},
 		{"L_HOME", "HomeUser", field("HomeUser"), "# hostlayout HomeUser"},
 		{"L_HOLDER_PREFIX", "HolderUserPrefix", field("HolderUserPrefix"), "# hostlayout HolderUserPrefix"},
 		{"L_WORKLOAD_PREFIX", "WorkloadUserPrefix", field("WorkloadUserPrefix"), "# hostlayout WorkloadUserPrefix"},
@@ -651,6 +651,7 @@ func deskKitPathsFromHostLayout(t *testing.T) {
 		{"L_DESK_PREFIX", "DeskGroup", field("DeskGroup") + "-", `# hostlayout DeskGroup + "-"`},
 		{"L_DESK_CONF", "confPath", deskKitConfPath(t), "# cmd/ataniq-desk confPath"},
 		{"L_DEV_RUN_PREFIX", "dev run prefix", "/run/ataniq-devlaunch-", "# hostlayout dev run prefix"},
+		{"L_DEV_RECORDINGS", "dev RecordingsDir", dev["RecordingsDir"], "# hostlayout dev RecordingsDir"},
 	}
 	data, err := os.ReadFile(filepath.Join(root(t), deskKitScript))
 	if err != nil {

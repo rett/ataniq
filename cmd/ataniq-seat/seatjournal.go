@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -289,6 +290,7 @@ type chain struct {
 
 	records, approves, denies, acts int
 	keyAddUsed                      bool // a decision kind or refusal unreadable by an older seat
+	newerMode                       bool // a decided start card with a permission mode unreadable by an older seat
 }
 
 func newChain(keep bool) *chain {
@@ -451,6 +453,20 @@ func usesKeyAdd(e entry) bool {
 	return false
 }
 
+// usesNewerMode reports whether e decides a start card whose permission mode
+// has a capital letter, which an older seat reads as damage. Only the rollback
+// check asks: the mode has no marker. check has decoded the card, so one that
+// does not decode here is not expected, and counts as unreadable.
+func usesNewerMode(e entry) bool {
+	r, ok := e.(*jDecision)
+	if !ok || r.CardKind != controlcard.KindStart {
+		return false
+	}
+	card, err := controlcard.Decode(r.Card)
+	return err != nil || card.Start == nil || strings.ContainsFunc(card.Start.Provider.PermissionMode,
+		func(c rune) bool { return c >= 'A' && c <= 'Z' })
+}
+
 // apply takes a record that check returned and the line it was read from
 // (without its newline) into the chain.
 func (c *chain) apply(e entry, line []byte) {
@@ -458,6 +474,7 @@ func (c *chain) apply(e entry, line []byte) {
 	c.prev = record.Digest(line)
 	c.records++
 	c.keyAddUsed = c.keyAddUsed || usesKeyAdd(e)
+	c.newerMode = c.newerMode || usesNewerMode(e)
 	switch r := e.(type) {
 	case *jDecision:
 		s := &decSummary{seq: r.Seq, at: r.At, gate: r.Gate, cardID: r.CardID, cardKind: r.CardKind, sha: r.CardSHA256,

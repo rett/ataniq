@@ -32,8 +32,12 @@ var ErrImport = errors.New("mirror: the upstream branch was not imported")
 // is there is moved forward and never rewound, and a branch that has diverged
 // is an error. Tags are not carried. The mirror's own settings check every
 // object that arrives (transfer.fsckObjects). After the fetch the ref must
-// resolve to a commit, or the error wraps [ErrImport].
+// resolve to a commit, or the error wraps [ErrImport]. A mirror opened with
+// [OwnedBy] is [ErrReadOnly], and nothing else happens.
 func (m *Mirror) ImportUpstream(ctx context.Context, source, branch string) error {
+	if m.readOnly {
+		return ErrReadOnly
+	}
 	if err := checkAbsClean("source", source); err != nil {
 		return err
 	}

@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"syscall"
 	"testing"
 	"time"
@@ -55,6 +56,84 @@ func TestKeyAddAppendOrder(t *testing.T) {
 	}
 	j = mustOpen(t, dir, opts)
 	refuse(all...)
+}
+
+// Encode each line independently so even an impossible history is canonical.
+func keyAddHistory(t *testing.T, reasons ...string) []byte {
+	t.Helper()
+	var b bytes.Buffer
+	b.WriteString(mustEncode(t, sample(KindHeader, 1)))
+	b.WriteString(mustEncode(t, sample(KindRun, 2)))
+	for i, reason := range reasons {
+		r := keyAddRecord(reason)
+		r.N = uint64(i + 3)
+		b.WriteString(mustEncode(t, r))
+	}
+	return b.Bytes()
+}
+
+func TestKeyAddReplayRejectsBadOrder(t *testing.T) {
+	for _, reasons := range [][]string{
+		{"approved"}, {"applied"}, {"void"}, {"denied"}, {"expired"}, {"withdrawn"},
+		{"raised", "raised"},
+		{"raised", "applied"},
+		{"raised", "approved", "raised"},
+		{"raised", "approved", "approved"},
+		{"raised", "approved", "denied"},
+		{"raised", "approved", "expired"},
+		{"raised", "approved", "withdrawn"},
+		{"raised", "denied", "denied"},
+		{"raised", "expired", "expired"},
+		{"raised", "withdrawn", "withdrawn"},
+		{"raised", "approved", "applied", "applied"},
+		{"raised", "approved", "void", "void"},
+		{"raised", "void", "void"},
+		{"raised", "denied", "approved"},
+		{"raised", "approved", "applied", "void"},
+		{"raised", "approved", "applied", "raised"},
+	} {
+		t.Run(strings.Join(reasons, "-"), func(t *testing.T) {
+			data := keyAddHistory(t, reasons...)
+			visited := 0
+			err := Replay(bytes.NewReader(data), func(Record) error {
+				visited++
+				return nil
+			})
+			// Header, run and all but the last key-add are valid.
+			if !errors.Is(err, ErrCorrupt) || visited != len(reasons)+1 {
+				t.Errorf("Replay visited %d records, error %v", visited, err)
+			}
+
+			dir := newDir(t)
+			writeFile(t, dir, data)
+			if j, err := Open(dir, testOpts()); j != nil || !errors.Is(err, ErrCorrupt) {
+				if j != nil {
+					_ = j.Close()
+				}
+				t.Fatalf("Open: %v", err)
+			}
+			if !bytes.Equal(fileBytes(t, dir), data) {
+				t.Fatal("Open changed the corrupt journal")
+			}
+			if _, err := os.Lstat(filepath.Join(dir, keyAddMarker)); !os.IsNotExist(err) {
+				t.Fatalf("marker after failed Open: %v", err)
+			}
+		})
+	}
+}
+
+func TestKeyAddReplayHistoricalVoid(t *testing.T) {
+	data := keyAddHistory(t, "raised", "void")
+	if err := Replay(bytes.NewReader(data), nil); err != nil {
+		t.Fatal(err)
+	}
+	dir := newDir(t)
+	writeFile(t, dir, data)
+	j := mustOpen(t, dir, testOpts())
+	checkOpenKeyAdds(t, j)
+	if err := j.Event(keyAddRecord("raised")); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("reused voided card: %v", err)
+	}
 }
 
 func TestOpenKeyAddsEnds(t *testing.T) {

@@ -169,6 +169,9 @@ func (h *deskOperations) requestStart(p clientapi.Principal, conn clientapi.Conn
 	if g.Start.Key.Home != h.m.starter.home || !h.m.starter.registryHolds(g) {
 		return nil, controlForbidden
 	}
+	if err := planRequestEgress(project, planRoleWord, h.m.logf); err != nil {
+		return nil, controlForbidden
+	}
 	ready := false
 	ref, err := cards.RaiseStart(p, conn, g.Epoch, cmd.Nonce, g.Start, func(approve bool, dec controlcard.Decision, decidedAt time.Time) error {
 		s.requests.Lock()
@@ -355,6 +358,7 @@ func (h *deskOperations) start(ctx context.Context, p clientapi.Principal, conn 
 		// the drive could not prove its outcome and reports no launch.
 		h.m.desk.EndStart(adm)
 		h.m.grantLaunchChanged(g, res.Launch)
+		h.m.logf("%s", formatResult(g, res))
 		done <- h.finish(adm, out)
 	}()
 	select {

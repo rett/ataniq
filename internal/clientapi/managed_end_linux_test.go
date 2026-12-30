@@ -5,6 +5,8 @@ package clientapi
 import (
 	"context"
 	"encoding/json"
+	"fmt"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -84,7 +86,7 @@ func (d *endDesk) control(t *testing.T, p Principal) (*deskPeer, ConnID) {
 // it with its ID.
 func (d *endDesk) viewOf(t *testing.T, p Principal, parent ConnID, token string) (*deskPeer, ConnID) {
 	t.Helper()
-	d.gate.grant(token, ViewGrant{Parent: parent, Target: "a"})
+	d.gate.grant(token, ViewGrant{Parent: parent, Target: "a", Launch: "L1"})
 	peer := d.open(t, p, openView(token))
 	select {
 	case v := <-d.view:
@@ -101,6 +103,33 @@ func wantEnded(t *testing.T, peers ...*deskPeer) {
 		if !p.waitClosed(10*time.Second) || !p.waitEnded(10*time.Second) {
 			t.Fatalf("stream %d did not end", i)
 		}
+	}
+}
+
+func TestBoundDeskViewGrant(t *testing.T) {
+	p := Principal{Issuer: "home", ClientID: "desk:owner"}
+	d := newEndDesk(t, p)
+	_, parent := d.control(t, p)
+	grant := ViewGrant{Parent: parent, Target: "lead"}
+	d.gate.grant("empty", grant)
+	peer := serveDeskAs(t, t.Context(), d.m, p)
+	if r := peer.ask(openView("empty")); r.OK || r.Error == nil || r.Error.Code != CodeForbidden {
+		t.Fatal("accepted a grant without a launch")
+	}
+	wantEnded(t, peer)
+	grant.Launch = "7/0123456789abcdef0123456789abcdef"
+	d.gate.grant("bound", grant)
+	d.open(t, p, openView("bound"))
+	select {
+	case stream := <-d.view:
+		if stream.Parent() != parent || stream.Target() != grant.Target || stream.Launch() != grant.Launch {
+			t.Fatal("stream lost the grant binding")
+		}
+		if strings.Contains(fmt.Sprintf("%v %#v %v %#v", grant, grant, stream, stream), grant.Launch[2:]) {
+			t.Fatal("formatted grant or stream exposed the launch intent")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("stream not served")
 	}
 }
 
@@ -281,7 +310,7 @@ func TestManagedEnd(t *testing.T) {
 			close(release)
 			t.Fatal("the gate was not asked")
 		}
-		d.gate.grant("one", ViewGrant{Parent: id, Target: "a"})
+		d.gate.grant("one", ViewGrant{Parent: id, Target: "a", Launch: "L1"})
 		view := serveDeskAs(t, context.Background(), d.m, alice)
 		if r := view.ask(openView("one")); r.OK || r.Error == nil || r.Error.Code != CodeForbidden {
 			close(release)

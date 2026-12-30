@@ -7,7 +7,9 @@ do, and each step names the one that holds the detail.
 
 It describes only what exists today: scratch leads, the console's leads view,
 `ataniqd run --scratch`, `ataniq-canary scratch-init` and `scratch-clean`, the
-canary run kit's owner-only scripts, and the install kit of the managed layout (section 7). Everything here is provisional and
+canary run kit's owner-only scripts, the install kit of the managed layout (section 7),
+sending from the managed desk of a dev launch build (sections 2.7 and 2.8),
+and the dev agent kit's renewal of a managed Claude lead's login (section 3.4). Everything here is provisional and
 unqualified, and it all runs on throwaway repositories (see [the scratch leads
 guide](scratch-leads.md)). **A step that depends on something that is not built
 is labelled "Not built yet".** Read those as a plan, not as something to type.
@@ -386,6 +388,74 @@ lead leaves the epoch's one message **spent**.
   provisioned: that is the wrong tool (see section 6). If it fails, go to
   section 6.
 
+### 2.7 The desk does not offer `m`
+
+This part is about the managed desk, not the console's leads view.
+
+- You see: a managed lead runs and its control window is open, but the desk's
+  footer has no `m message`, and `m` does nothing.
+- It proves: one of three things. Unresolved commands withhold `m`: six messages
+  and interrupts together, or one stop, start or brake-stop. Or the window is from before the lead started,
+  so it holds only stop and start. Or the daemon offers no sending for this lead.
+- Do: first look at the footer. If it shows `n pending` or `r receipt`, the desk
+  has unresolved commands. Press `n` to show each ID and `r` to read its receipt.
+  Once enough of them are settled, the footer shows `m message` again. If it
+  shows neither, or if fewer commands than those are left and `m` is still
+  missing, press `c` and `y` to close the window. Press `w` to ask for a new one.
+  Read the seat card before you approve it. If it says that the desk may send
+  messages, approve it: the footer then shows `m message`.
+- If it does not work: if the card says nothing about messages, the daemon offers
+  no sending, and another window will not help. Only a daemon of the dev launch
+  build with a phase 2 waiver offers it, and only for a lead whose holder takes
+  messages (see
+  [when send is offered](desk-control.md#when-send-is-offered)).
+
+### 2.8 The lead's composer holds text
+
+This part is about the managed desk, not the console's leads view.
+
+- You see: `not sent: the composer holds other text; stop and start the lead`.
+- It proves: the lead was at rest, its composer holds text, and nothing was
+  written. The text can be a message of the desk that got no Enter, a message that
+  the client put back after an interrupt, or something a person typed. The line
+  does not say which.
+- Do: look at the lead's view, and note the text if you need it. Note your draft
+  too: it belongs to this launch, and `m` on the next one opens an empty draft. Then
+  stop the lead with `x` and start it again with `s` (see
+  [managed lead stops](desk-control.md#managed-lead-stops)). The new launch has an
+  empty composer. Sending to it needs a window opened after its start: close the old
+  one with `c`, ask for a new one with `w`, and write the message with `m`.
+- If it does not work: if the new launch says the same, look at its view again and
+  go to section 6.
+
+No text goes by itself today. The lead's holder can take its own earlier text out
+of the composer before a send, but only for a version of the agent that has a
+removal key, and no version has one yet. Once a version has one, the two lists below
+say what to expect. They are no promise. The holder knows only what the screen shows,
+not who typed it. It compares a text without blanks and line breaks, and a marker by
+its number of lines alone. See the paragraph "What cannot be told apart" in
+[the injection guide](lead-injection.md#removing-the-callers-own-text).
+
+- These normally go at the next send: the message that this launch's holder pasted
+  last, whole or as the client's marker for it, also when the client put it back after
+  an interrupt. What looks the same goes too: the same text typed by a person, and
+  the marker of another paste with the same number of lines. The desk then says
+  `sent; an earlier message was still in the composer and was removed`. After
+  `not sent: removing an earlier message from the composer; send again` part of it
+  may still be there: send the draft again, and the holder goes on. In that state
+  typed characters that begin the message can go with it.
+- These normally stay, and need the stop and start above: other text that a person
+  typed; the holder's message with characters added to it; an older message than the
+  last one; a text over more than 12 rows; and a marker when the holder did not see
+  one right after its own paste. A blank that a person added at the end normally keeps
+  the text there too, but the screen does not always show it. A blank between two
+  words is not compared. For some of them the desk says
+  `not sent: the lead is working or not at its prompt`: look at the view when a lead at
+  rest gets that line.
+
+So, with such a version, look at the view before you send, and note any text in the
+composer that you still need.
+
 ## 3. A revoked or expired agent login
 
 This section covers a live agent logged in inside a lead's sandbox. The stand-in
@@ -407,11 +477,15 @@ are the canary's, applied here and not confirmed on a scratch lead.
 
 ### 3.2 The before and after check on the provider's account page
 
-Revocation is unverified so far. In pass B run 1 the account page listed Claude
-Code logins as rows named Unknown and none could be matched to the login made in
-the pass. The owner believes that login had already been revoked, which is why
-nothing matched. That belief is not verified, and whether the page can revoke a
-single login is not known. So every login is checked before and after.
+One Claude Code login can be ended alone. The owner has done it on the provider's
+account page for the login of a managed lead, and their other sessions stayed. A
+lead's login is one of the Claude Code entries there. It is not a web, desktop or
+phone session, and ending such a session leaves the lead's login working. How
+soon the provider refuses an ended login is not known. In pass B run 1 the page
+listed Claude Code logins as rows named Unknown and none could be matched to the
+login made in the pass. The owner believes that login had already been revoked,
+which is why nothing matched. That belief is not verified. So every login is
+checked before and after.
 
 1. **Before you log in:** on the provider's account page, write down the rows
    the page lists now. (The kit's step 5 asks for the word `confirmed` for
@@ -422,17 +496,23 @@ single login is not known. So every login is checked before and after.
 3. **After the login:** reload the account page. Note the new row and its
    last-active time. It should fall in the time you logged in. (The kit's step
    15.)
-4. **To revoke:** revoke only that row. If you cannot tell which row it is, say
-   so plainly (the kit accepts `cannot-identify: <what you see>`, and counts it
-   as a finding). A separate throwaway account for the login makes this easy: on
-   it, "log out of all devices" revokes the login completely.
+4. **To revoke:** revoke only that row, the Claude Code entry with the time you
+   noted. Do not end a web, desktop or phone session in its place. If you cannot
+   tell which row it is, say so plainly (the kit accepts
+   `cannot-identify: <what you see>`, and counts it as a finding). A separate
+   throwaway account for the login makes this easy: on it, "log out of all
+   devices" revokes the login completely.
 5. **Confirm after the revoke:** the row is gone from the page. While the lead
    is still running, also press `v` and look (send nothing): the session in the
    sandbox should no longer work. The run kit's step 23 comes after the sandbox
    was stopped, so there only the row can be confirmed.
-6. **If the row is still there, or the session still works:** the revoke did not
-   take. Do it again in the provider's console, and check again. If it still
-   does not work, stop the lead (step 1.7) and go to section 6. Use "log out
+6. **If the row is still there, or the session still works:** how soon the
+   provider refuses an ended login has not been observed, so a session that
+   still works may only be a delay. If the row is gone, wait a few minutes and
+   look again (send nothing) before you conclude anything. If the row is still
+   there, or the session still works after that wait, the revoke did not take.
+   Do it again in the provider's console, and check again. If it still does not
+   work, stop the lead (step 1.7) and go to section 6. Use "log out
    of all devices" only on a separate throwaway account that is used for this
    login alone, never on an account that holds your own sessions.
 
@@ -445,6 +525,65 @@ single login is not known. So every login is checked before and after.
 - It proves: the new row on the account page, and a screen that works.
 - If it does not work: stop the lead (step 1.7). A lead with no working login
   cannot be used. Go to section 6.
+
+### 3.4 Renew a managed Claude lead's login
+
+A managed Claude lead of the dev agent kit uses one login of your own account,
+and that login lasts about four weeks. Renew it before it ends, best when the
+lead stops for another reason anyway. The kit prints the steps in the `STEPS`
+file of the lead's first `--write`, after `start`: `renew-sign-in`,
+`renew-swap`, `renew-end-old`, and `renew-call-off` for when you stop halfway.
+They are yours alone. No agent types one. Type them in your own terminal on the
+host, not recorded, with no agent session attached. The detail is in
+[the agent kit's guide](../qualification/devlaunch/README.md#the-owners-sign-in).
+
+1. **Stop the lead** at the desk. You see it stopped and both of its units gone.
+2. **`renew-sign-in`.** The first command must print only the line
+   `leads: listed`. If it lists a unit, or does not print that line, stop: a
+   lead may still run on this host. The second makes the fresh folder
+   `sign-in` in the workspace. If it says the folder exists, an earlier
+   renewal left it. If that renewal had printed `the new login is in place`,
+   type only the third command of `renew-swap` again, and end no entry on the
+   account's page for that folder: the lead's folder already holds that login.
+   Otherwise do `renew-call-off` first. Once `the sign-in folder is gone` was
+   printed, begin this step again. Before the third, write down the
+   Claude Code entries on your account's page and note the time. The third is
+   the sign-in: paste the code, and copy neither the address nor the code
+   anywhere. The fourth must print the workload user's ids and
+   `600 regular file`. The fifth shows the new login's state: write down its end
+   date for the next renewal. The sixth lists the names in the fresh folder: it
+   must show only `.credentials.json` and `.claude.json`, and may show
+   `backups`. On any other name go on to neither `renew-swap` nor
+   `renew-call-off`: end the new entry on the account's page, remove nothing by
+   hand and tell the lead the name, never what is in it. The folder then stays,
+   and a later renewal waits until the kit knows that name. Reload the
+   account's page: the new entry with your noted time must be there.
+3. **`renew-swap`.** The first command again prints only `leads: listed`. The
+   second must print `the new login is in place`. The third must print
+   `the sign-in folder is gone`. If the third names anything else, stop, remove
+   nothing by hand and tell the lead the name, never what is in it. The folder
+   then stays, and a later renewal waits until the kit knows that name. Once
+   `the new login is in place` was printed, do not do `renew-call-off`: it ends
+   the new login. If the third did not print its words, the lead stays stopped
+   until you have decided whether it may start. A started lead cannot read what
+   stays in that folder.
+4. **Start the lead** with its usual start card and the seat decision. Press `v`
+   and look (send nothing): the agent must work. Nobody has seen yet whether
+   the client takes a moved login, so look closely the first time.
+5. **`renew-end-old`.** End the old Claude Code entry on the account's page, the
+   one with the time of the earlier sign-in, never the new one. Reload: the old
+   entry is gone, the new one and your other sessions are still there.
+
+- It proves: the page shows the new entry and no old one, and the lead works
+  with the new login. It does not prove that the old stored login stopped
+  working.
+- If it does not work before the swap: do `renew-call-off`. End the new entry
+  on the account's page, then its command must print
+  `the sign-in folder is gone`. The lead's folder was not touched, and the lead
+  keeps its old login.
+- If the lead does not take the new login after the swap: stop the lead, end
+  both entries, the old and the new, do `remove-login` of the same `STEPS`, and
+  tell the lead.
 
 ## 4. Stop everything safely
 
@@ -519,6 +658,19 @@ one. Never use `pkill`, `killall`, `pkill -f` or a pattern of any kind.
 
 Do not delete `<state root>` or `<runtime root>` to finish. They are not in the
 way, and deleting them while a lead runs breaks what the lead has bound.
+
+### 4.6 A managed lead that does not end
+
+The steps above are for scratch leads. A managed lead is stopped at the desk (see
+[managed lead stops](desk-control.md#managed-lead-stops)). Two cases need the
+owner as root. Each has its own runbook in the lead daemon guide, and neither has
+been run on a host:
+
+- The daemon cannot be started and a lead must end:
+  [ending the managed leads while the daemon is down](lead-daemon.md#ending-the-managed-leads-of-one-instance-while-the-daemon-is-down).
+- The daemon runs, and after a stop its status shows the lead `unknown` with the
+  reason `unbound-unit`:
+  [ending a unit that does not match its launch](lead-daemon.md#ending-a-unit-that-does-not-match-its-launch).
 
 ## 5. The planned handoff and cutover, and the rollback
 

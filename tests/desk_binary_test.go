@@ -23,10 +23,12 @@ var deskAllowedOwn = []string{
 	deskInternal + "peercred",
 	deskInternal + "clientapi",
 	deskInternal + "leadholder/wire",
+	deskInternal + "leadrecord",
 	deskInternal + "terminalconsole/leadctl/desk",
 	deskInternal + "viewwire",
 	deskInternal + "sandboxfilter",
 	deskInternal + "terminalconsole/deskgrid",
+	deskInternal + "terminalconsole/sessionpane/snapshotcodec",
 }
 
 // deskForbidden are the packages and folders the closure never holds, named so
@@ -238,7 +240,7 @@ func TestDeskBuild(t *testing.T) {
 	if !phony {
 		t.Error("desk-build must be phony")
 	}
-	requireInstructionImport(t, "CLAUDE.md")
+	requireInstructionImport(t, instructionEntry)
 	requirePhrases(t, instructionRow(t, "make desk-build"), "`build/desk/`", "(docs/desk-control.md)")
 	requirePhrases(t, agentInstructions(t), "An agent never runs the built desk binary")
 }

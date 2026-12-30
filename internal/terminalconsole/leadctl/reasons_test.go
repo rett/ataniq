@@ -200,7 +200,7 @@ func TestReasonReader(t *testing.T) {
 		for _, c := range daemonCodes(t) {
 			codes[c] = true
 		}
-		for _, c := range []string{"status-lost", "restart-closing", "holder-peer", "ptrace-scope", "dev-local-release",
+		for _, c := range []string{"status-lost", "restart-closing", "holder-peer", "ptrace-scope", "vsock-mode", "dev-local-release",
 			"target-moved", "holder-gate-silent", "holder-launch-auth-failed", "holder-build-mismatch"} {
 			if !codes[c] {
 				t.Errorf("the reader does not see %q", c)
@@ -469,7 +469,7 @@ func holderResults(t *testing.T) (combos []deliveryKey, outcomes, reasons, writt
 			}
 		}
 	}
-	if len(combos) < 10 || len(outcomes) != 4 || len(reasons) != 6 || len(writtens) != 4 {
+	if len(combos) < 10 || len(outcomes) != 4 || len(reasons) != 7 || len(writtens) != 4 {
 		t.Fatalf("read %d combinations, %d outcomes, %d reasons, %d amounts: the holder's wire was not read",
 			len(combos), len(outcomes), len(reasons), len(writtens))
 	}
@@ -529,7 +529,7 @@ func TestEveryResultTheHolderCanSendHasWords(t *testing.T) {
 	// The exported words are the holder's.
 	for want, got := range map[string][]string{
 		"outcome": {OutcomeSubmitted, OutcomeNotNow, OutcomeRefused, OutcomeUncertain},
-		"reason":  {ReasonNotReady, ReasonBlocked, ReasonUntested, ReasonText, ReasonNotSubmitted, ReasonDied},
+		"reason":  {ReasonNotReady, ReasonBlocked, ReasonComposer, ReasonUntested, ReasonText, ReasonNotSubmitted, ReasonDied},
 		"written": {WrittenNothing, WrittenPartial, WrittenWhole, WrittenUnknown},
 	} {
 		src := map[string][]string{"outcome": outcomes, "reason": reasons, "written": writtens}[want]

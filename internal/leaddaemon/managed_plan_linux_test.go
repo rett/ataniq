@@ -3,6 +3,7 @@ package leaddaemon
 import (
 	"errors"
 	"fmt"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -18,6 +19,7 @@ import (
 	"ataniq/internal/hostlayout"
 	"ataniq/internal/leadregistry"
 	"ataniq/internal/leadrole"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/managedprovision"
 )
 
@@ -32,12 +34,37 @@ const (
 	mpWorkspace = "/srv/sample/ws"
 )
 
+// mpManagedPolicy is the network policy of managed starts, whatever
+// sandboxnet.ManagedPolicy names.
+func mpManagedPolicy() sandboxnet.Policy {
+	p, err := sandboxnet.LookupPolicy(sandboxnet.ManagedPolicy)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+// mpWords is a network policy without a proxy that states the given card
+// words.
+type mpWords struct{ text, revision string }
+
+func (w mpWords) CardText() string            { return w.text }
+func (w mpWords) CardEgressRevision() string  { return w.revision }
+func (mpWords) HasProxy() bool                { return false }
+func (mpWords) Ready() bool                   { return true }
+func (mpWords) ProxyHostAddr() netip.AddrPort { return netip.AddrPort{} }
+func (mpWords) ProxyHostPort() uint16         { return 0 }
+func (mpWords) RefusalProbe() string          { return "" }
+func (mpWords) EgressSignature() string       { return "" }
+
+// mpCard is a card whose egress words are those of the managed policy.
 func mpCard() managedprovision.Card {
+	policy := mpManagedPolicy()
 	return managedprovision.Card{
 		Definition: managedprovision.CardDefinition{Revision: "7"},
 		Provider: managedprovision.CardProvider{Name: "example", Build: "sample 1.2.3", PermissionMode: "default", Class: "ask",
 			RemoteControlOff: true, WorkspaceHooksOff: true, HookSettingsReadOnly: true},
-		Sandbox: managedprovision.CardSandbox{Profile: "sample-profile", Revision: "4", Egress: "sample-egress", EgressRevision: "2"},
+		Sandbox: managedprovision.CardSandbox{Profile: "sample-profile", Revision: "4", Egress: policy.CardText(), EgressRevision: policy.CardEgressRevision()},
 		Budget:  "sample budget",
 	}
 }
@@ -168,7 +195,7 @@ func newMPWorld(t *testing.T) *mpWorld {
 	w.snap = directoryView{present: true}
 	w.put("tools", mpFile(t, "tools", mpWorkspace, mpCard()), 0o644)
 	w.p = &startPlanner{reg: w, startAllowed: w.startAllowed, dir: mpDir{w}, readInputs: w.read, authority: mpAuthority,
-		logf: func(f string, a ...any) { w.log = append(w.log, fmt.Sprintf(f, a...)) }, rootWords: true}
+		logf: func(f string, a ...any) { w.log = append(w.log, fmt.Sprintf(f, a...)) }, rootWords: true, network: mpManagedPolicy()}
 	return w
 }
 
@@ -254,6 +281,8 @@ func TestManagedPlan(t *testing.T) {
 		p := newManagedPlanner(w, w.startAllowed, mpDir{w}, w.read, mpAuthority, nil)
 		if want := hostlayout.Mode == "devlaunch"; p.rootWords != want {
 			t.Fatalf("rootWords = %v in the %q build", p.rootWords, hostlayout.Mode)
+		} else if (p.checkRecord != nil) != want {
+			t.Fatalf("a record check is set: %v in the %q build", p.checkRecord != nil, hostlayout.Mode)
 		}
 		if w.counts() != [6]int{} {
 			t.Fatalf("making the planner called a port: %v", w.counts())
@@ -297,7 +326,8 @@ func TestManagedPlan(t *testing.T) {
 				Definition:    controlcard.Definition{Revision: "7", SHA256: managedprovision.Digest(w.lastRaw)},
 				Provider: controlcard.Provider{Name: "example", Build: "sample 1.2.3", PermissionMode: "default", Class: "ask",
 					RemoteControlOff: true, WorkspaceHooksOff: true, HookSettingsReadOnly: true},
-				Sandbox:   controlcard.Sandbox{Profile: "sample-profile", Revision: "4", Egress: "sample-egress", EgressRevision: "2"},
+				Sandbox: controlcard.Sandbox{Profile: "sample-profile", Revision: "4",
+					Egress: mpManagedPolicy().CardText(), EgressRevision: mpManagedPolicy().CardEgressRevision()},
 				Workspace: mpWorkspace,
 				Budget:    "sample budget",
 			}}
@@ -343,6 +373,11 @@ func TestManagedPlan(t *testing.T) {
 				c.Provider.Name, c.Provider.PermissionMode, c.Provider.Class = word, word, word
 				return c
 			}(),
+			"every capital in the mode": func() managedprovision.Card {
+				c := mpCard()
+				c.Provider.PermissionMode = "ABCDEFGHIJKLMNOPQRSTUVWXYZ-a0z9b"
+				return c
+			}(),
 			"labels at 96 bytes": func() managedprovision.Card {
 				c := mpCard()
 				c.Provider.Build, c.Sandbox.Profile, c.Sandbox.Egress, c.Budget = label, label, label, label
@@ -355,6 +390,9 @@ func TestManagedPlan(t *testing.T) {
 			}(),
 		} {
 			w.put("tools", mpFile(t, "tools", mpWorkspace, c), 0o644)
+			// The network policy states the file's egress words, so that the
+			// words at their bounds are the grammars' alone.
+			w.p.network = mpWords{c.Sandbox.Egress, c.Sandbox.EgressRevision}
 			plan, err := w.plan()
 			if err != nil {
 				t.Fatalf("%s: %v", name, err)
@@ -362,8 +400,12 @@ func TestManagedPlan(t *testing.T) {
 			if _, err := controlcard.Encode(mpCardLiteral(plan.Start)); err != nil {
 				t.Errorf("%s: the card refuses what the file takes: %v", name, err)
 			}
+			if plan.Start.Provider.PermissionMode != c.Provider.PermissionMode {
+				t.Errorf("%s: the card shows the mode %q", name, plan.Start.Provider.PermissionMode)
+			}
 		}
 		// What the card's check refuses, the file refuses too.
+		w.p.network = mpManagedPolicy()
 		w.put("tools", mpFile(t, "tools", mpWorkspace, mpCard()), 0o644)
 		good, err := w.plan()
 		if err != nil {
@@ -382,6 +424,10 @@ func TestManagedPlan(t *testing.T) {
 			{"an empty budget", func(c *managedprovision.Card) { c.Budget = "" }, func(s *controlcard.Start) { s.Budget = "" }},
 			{"a control byte", func(c *managedprovision.Card) { c.Budget = "a\x01b" }, func(s *controlcard.Start) { s.Budget = "a\x01b" }},
 			{"an upper-case name", func(c *managedprovision.Card) { c.Provider.Name = "Example" }, func(s *controlcard.Start) { s.Provider.Name = "Example" }},
+			{"an upper-case class", func(c *managedprovision.Card) { c.Provider.Class = "Ask" }, func(s *controlcard.Start) { s.Provider.Class = "Ask" }},
+			{"a 33-byte mode", func(c *managedprovision.Card) { c.Provider.PermissionMode = word + "A" }, func(s *controlcard.Start) { s.Provider.PermissionMode = word + "A" }},
+			{"an empty mode", func(c *managedprovision.Card) { c.Provider.PermissionMode = "" }, func(s *controlcard.Start) { s.Provider.PermissionMode = "" }},
+			{"a mode outside ASCII", func(c *managedprovision.Card) { c.Provider.PermissionMode = "a\u212ab" }, func(s *controlcard.Start) { s.Provider.PermissionMode = "a\u212ab" }},
 			{"a 33-byte class", func(c *managedprovision.Card) { c.Provider.Class = word + "a" }, func(s *controlcard.Start) { s.Provider.Class = word + "a" }},
 			{"a spaced mode", func(c *managedprovision.Card) { c.Provider.PermissionMode = "a b" }, func(s *controlcard.Start) { s.Provider.PermissionMode = "a b" }},
 			{"revision 01", func(c *managedprovision.Card) { c.Definition.Revision = "01" }, func(s *controlcard.Start) { s.Definition.Revision = "01" }},
@@ -399,6 +445,40 @@ func TestManagedPlan(t *testing.T) {
 			}
 			if _, err := controlcard.Encode(mpCardLiteral(s)); err == nil {
 				t.Errorf("%s: the card takes it", c.name)
+			}
+		}
+	})
+
+	// The two word grammars agree on every byte, for each of the three words,
+	// and a capital is for the mode alone.
+	t.Run("CardGrammarsAgreeOnEveryByte", func(t *testing.T) {
+		w := newMPWorld(t)
+		good, err := w.plan()
+		if err != nil {
+			t.Fatal(err)
+		}
+		for b := 0; b < 256; b++ {
+			v := "a" + string([]byte{byte(b)}) + "z"
+			lower := b >= 'a' && b <= 'z' || b >= '0' && b <= '9' || b == '-'
+			for name, m := range map[string]struct {
+				want bool
+				file func(*managedprovision.CardProvider)
+				card func(*controlcard.Provider)
+			}{
+				"name":  {lower, func(p *managedprovision.CardProvider) { p.Name = v }, func(p *controlcard.Provider) { p.Name = v }},
+				"class": {lower, func(p *managedprovision.CardProvider) { p.Class = v }, func(p *controlcard.Provider) { p.Class = v }},
+				"mode": {lower || b >= 'A' && b <= 'Z', func(p *managedprovision.CardProvider) { p.PermissionMode = v },
+					func(p *controlcard.Provider) { p.PermissionMode = v }},
+			} {
+				c, s := mpCard(), good.Start
+				m.file(&c.Provider)
+				m.card(&s.Provider)
+				if _, err := managedprovision.DraftCard("tools", mpWorkspace, []byte(`{}`), mpAgent(), mpProfile, c); (err == nil) != m.want {
+					t.Errorf("byte %#02x in the %s: the file says %v, want taken %v", b, name, err, m.want)
+				}
+				if _, err := controlcard.Encode(mpCardLiteral(s)); (err == nil) != m.want {
+					t.Errorf("byte %#02x in the %s: the card says %v, want taken %v", b, name, err, m.want)
+				}
 			}
 		}
 	})
@@ -617,12 +697,38 @@ func TestManagedPlan(t *testing.T) {
 		w.refusedAs("another epoch", err, ErrPlanInvalid, "registry-moved")
 	})
 
+	t.Run("RecordCheck", func(t *testing.T) {
+		w := newMPWorld(t)
+		var answer error
+		calls := 0
+		w.p.checkRecord = func(r leadregistry.Requested, m managedprovision.Managed) error {
+			calls++
+			if r != w.entry.Requested || m.Project != "tools" || m.Card == nil {
+				t.Errorf("compared %+v with the file of %q", r, m.Project)
+			}
+			return answer
+		}
+		if _, err := w.plan(); err != nil || calls != 1 {
+			t.Fatalf("an equal record: %v, %d calls", err, calls)
+		}
+		answer = ErrPlanRecord
+		_, err := w.plan()
+		w.refusedAs("another record", err, ErrPlanRecord, "record-differs, run define again")
+		if !errors.Is(err, ErrPlanInvalid) || !strings.Contains(err.Error(), "run define again") {
+			t.Errorf("the refusal is %v", err)
+		}
+		w.log, answer = nil, errors.New("sent-code")
+		_, err = w.plan()
+		w.refusedAs("a file without a record", err, ErrPlanInvalid, "sent-code")
+	})
+
 	t.Run("RootWordsUnchanged", func(t *testing.T) {
 		w := newMPWorld(t)
 		c := mpCard()
 		c.Budget = strings.Repeat("a b ", 24)
 		c.Provider.Build = "zzmark build end"
 		c.Sandbox.Egress = " leading and trailing "
+		w.p.network = mpWords{c.Sandbox.Egress, c.Sandbox.EgressRevision}
 		w.put("tools", mpFile(t, "tools", mpWorkspace, c), 0o644)
 		plan, err := w.plan()
 		if err != nil || len(c.Budget) != 96 || plan.Start.Budget != c.Budget || plan.Start.Provider.Build != c.Provider.Build ||

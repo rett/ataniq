@@ -1,0 +1,13 @@
+# Made by agent-kit.sh --collector: the exchange socket of the project sample.
+[Socket]
+ListenStream=/run/ataniq-devlaunch-exchange/sample/lead.sock
+SocketUser=sample-collector
+SocketGroup=root
+SocketMode=0600
+DirectoryMode=0755
+Accept=yes
+MaxConnections=2
+RemoveOnStop=yes
+
+[Install]
+WantedBy=sockets.target

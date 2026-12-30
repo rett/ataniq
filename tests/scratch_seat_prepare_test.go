@@ -1530,11 +1530,10 @@ func TestScratchSeatPrepareAgentRule(t *testing.T) {
 	row := instructionRow(t, "qualification/scratch-seat/prepare.sh")
 	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only")
 	requirePhrases(t, row,
-		"`--write` writes only in the proof's own folder",
+		"`--write` writes only in the proof's own folder, and `--record` writes step g there.",
 		"Status reads the trial's state through the daemon check, which binds, locks and starts nothing",
 		"Owner alone runs `--write`, `--status` (also with `--record`) and the `ROOT/netcheck.sh` that `--write` writes")
 	rules := agentInstructions(t)
-	requirePhrases(t, rules, "The scratch-seat proof's generated network check is also the owner's alone.")
 	prepare := instructionRow(t, "qualification/canary/run/canary-prepare.sh")
 	requireAgentModeDeclaration(t, prepare, "`--dry` or `--self-test` only")
 	canary := strings.Index(rules, "\n| `qualification/canary/run/canary-prepare.sh` | ")

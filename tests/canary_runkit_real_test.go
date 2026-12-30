@@ -224,7 +224,7 @@ func canaryRealKit(t *testing.T) *canaryPF {
 		}
 		canaryWrite(t, p.runDir, name, string(data))
 	}
-	screens := "internal/inject/screen/testdata/claude-2.1.325"
+	screens := "internal/inject/screen/testdata/claude-2.1.351"
 	entries, err := os.ReadDir(filepath.Join(root(t), screens))
 	if err != nil {
 		t.Fatal(err)
@@ -334,10 +334,10 @@ func TestCanaryRunKitFailedPrepareSaysHowToRemoveTheHalfMadeRoot(t *testing.T) {
 }
 
 // The two replay screens the kit copies are the two the holder's accepting
-// path takes (cmd/ataniq-holder/canary_fixture_path_test.go): the third
-// recording of a collapsed paste, because the other two carry a damaged title
-// that reads as a busy agent. The names are read out of the script and of that
-// test, so that neither can change alone.
+// path takes (cmd/ataniq-holder/canary_fixture_path_test.go): an empty
+// composer, and the recording of a collapsed paste whose marker stands alone.
+// The names are read out of the script and of that test, so that neither can
+// change alone.
 func TestCanaryRunKitReplayScreensAreTheHoldersAcceptingPathScreens(t *testing.T) {
 	holder, err := os.ReadFile(filepath.Join(root(t), "cmd/ataniq-holder/canary_fixture_path_test.go"))
 	if err != nil {

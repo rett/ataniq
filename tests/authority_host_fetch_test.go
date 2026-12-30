@@ -9,18 +9,20 @@ package tests
 // unit's steps as the real one would (the probe, then the gate with the
 // helper's FIFO as its input) and keeps systemd's record of them for the
 // stub of systemctl show, but keeps no sandbox. The stubs record their
-// arguments in one file, so the order of the calls is checked. The test
-// needs no root, no network and no terminal.
+// arguments in one file, one whole line per call (ahfRec), so the order of
+// the calls is checked. The test needs no root, no network and no terminal.
 
 import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io/fs"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"syscall"
@@ -48,8 +50,17 @@ const (
 	ahfArchive = "release archive of " + ahfID + "\x1b[2J\n"
 )
 
-// ahfRec is the recording function of the stubs.
-const ahfRec = `rec() { { printf '%s' "$1"; shift; for a in "$@"; do printf ' [%s]' "$a"; done; printf '\n'; } >>'@CALLS@'; }
+// ahfRec is the recording functions of the stubs: put TEXT adds the line TEXT
+// to the calls, rec NAME ARG... the line of a call. Two stubs can run at the
+// same time (the unit's and the one the helper runs meanwhile), and a shell
+// may write a long line in parts, so a line is written under an exclusive
+// lock on the calls file: no line has a part of another's in it, however long
+// it is. The lock is flock's, on a descriptor that is open only while put
+// runs, so the kernel drops it when a stub is killed. Both functions return
+// only when the line is in the file: what a stub starts or lets go on after
+// them comes later in the calls.
+const ahfRec = `put() { { flock 9 && printf '%s\n' "$1" >&9; } 9>>'@CALLS@' || { printf '%s: not recorded: %s\n' "$0" "$1" >&2; exit 96; }; }
+rec() { r=$1; shift; for a in "$@"; do r="$r [$a]"; done; put "$r"; }
 `
 
 const (
@@ -57,7 +68,7 @@ const (
 CTL='@CTL@'
 ` + ahfRec + `rec systemd-run "$@"
 t=no; [ -t 0 ] && t=yes
-printf 'systemd-run-stdin tty=%s\n' "$t" >>'@CALLS@'
+put "systemd-run-stdin tty=$t"
 unit='' pre=''
 while [ $# -gt 0 ]; do
   case $1 in
@@ -124,10 +135,14 @@ CTL='@CTL@'
   # show prints the fields of ctl/show-pin when a test pins them, else the
   # record the stub of systemd-run keeps (active, running and the probe's
   # record with status=0 once the probe passed); its last arguments are in
-  # ctl/show-args.
+  # ctl/show-args. A pinned record is of a unit that was started: show waits
+  # for the unit's gate (ctl/main.pid) before it prints one, so that the
+  # helper never goes on while the stub of systemd-run still records its
+  # call. For a unit that has not started in a minute the pin does not count.
   show)
     printf '%s\n' "$*" >"$CTL/show-args"
-    if [ -f "$CTL/show-pin" ]; then cat "$CTL/show-pin"; else cat "$CTL/show" 2>/dev/null || printf 'ActiveState=inactive\nSubState=dead\n'; fi
+    i=0; while [ -f "$CTL/show-pin" ] && [ ! -f "$CTL/main.pid" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
+    if [ -f "$CTL/show-pin" ] && [ -f "$CTL/main.pid" ]; then cat "$CTL/show-pin"; else cat "$CTL/show" 2>/dev/null || printf 'ActiveState=inactive\nSubState=dead\n'; fi
     exit 0 ;;
   stop) rec systemctl "$@"; [ ! -f "$CTL/main.pid" ] || kill "$(cat "$CTL/main.pid")" 2>/dev/null; exit 0 ;;
 esac
@@ -151,12 +166,12 @@ CTL='@CTL@'
 esac
 rec sftp "$@"
 t=no; [ -t 0 ] && t=yes
-printf 'sftp-stdin bytes=%s tty=%s\n' "$(cat | wc -c)" "$t" >>'@CALLS@'
+put "sftp-stdin bytes=$(cat | wc -c) tty=$t"
 b='' prev=''
 for a; do [ "$prev" != -b ] || b=$a; prev=$a; done
 read -r cmd src dest <"$b"
-printf 'batch [%s] [%s] [%s]\n' "$cmd" "$src" "$dest" >>'@CALLS@'
-printf 'sftp-cred key=%s known=%s\n' "$(cat "$CREDENTIALS_DIRECTORY/fetch-key")" "$(cat "$CREDENTIALS_DIRECTORY/known_hosts")" >>'@CALLS@'
+rec batch "$cmd" "$src" "$dest"
+put "sftp-cred key=$(cat "$CREDENTIALS_DIRECTORY/fetch-key") known=$(cat "$CREDENTIALS_DIRECTORY/known_hosts")"
 if [ -f "$CTL/sftp-rc" ]; then cat "$CTL/sftp-msg" >&2; exit "$(cat "$CTL/sftp-rc")"; fi
 cat "$CTL/export/${src##*/}" >"$dest"
 `
@@ -171,12 +186,30 @@ for a; do [ "$prev" != --counter-jump ] || j=$a; prev=$a; done
 case $1 in stage | --dry | --from)
   [ ! -f "$CTL/jump" ] || [ "$j" = "$(cat "$CTL/jump")" ] || { printf '%s: FAILED: counter-jump\n' "$1"; exit 1; } ;;
 esac
+# flood VERB: when ctl/flood names VERB, waits until the stub of cat has gone
+# (ctl/vis-gone), then writes more than a pipe holds; a write that fails
+# leaves ctl/flood-broken, one that was all written ctl/flood-done.
+flood() {
+  w=''; [ ! -f "$CTL/flood" ] || read -r w <"$CTL/flood"
+  [ "$w" = "$1" ] || return 0
+  i=0; while [ ! -f "$CTL/vis-gone" ] && [ "$i" -lt 100 ]; do sleep 0.1; i=$((i + 1)); done
+  i=0; while [ "$i" -lt 400 ]; do printf '%0512d\n' 0 || { : >"$CTL/flood-broken"; exit 3; }; i=$((i + 1)); done
+  : >"$CTL/flood-done"
+}
+# stages WORD: records WORD and the folders below the stage folder, in the
+# order of the shell's glob, so that a case sees which stages are there when
+# the switch starts and when the status is asked for.
+stages() {
+  set -- "$1"
+  for d in '@STAGES@'/*; do [ ! -d "$d" ] || set -- "$@" "${d##*/}"; done
+  rec "$@"
+}
 case $1 in
   netproof)
     if [ -f "$CTL/netproof-fail" ]; then printf 'netproof: REFUSED: no program attached\033[2J\nresult: no proof\n'; exit 1; fi
     echo "netproof ok: unit $2"; exit 0 ;;
   stage)
-    printf 'stage-input sha=%s\n' "$(sha256sum <"$4" | cut -c1-64)" >>'@CALLS@'
+    put "stage-input sha=$(sha256sum <"$4" | cut -c1-64)"
     n=$(cat "$CTL/stage-n" 2>/dev/null || echo 0); n=$((n + 1)); echo "$n" >"$CTL/stage-n"
     d='@STAGES@'/$2.$(printf '%016x' "$n")
     mkdir -p "$d/bin"
@@ -187,21 +220,23 @@ case $1 in
     printf '%s\necho RAN >>%s\n' '@SHEBANG@' "'@CALLS@'" >"$d/bin/run-me"; chmod 755 "$d/bin/run-me"
     printf 'stage: summary of %s\033[31m red\n' "$2"
     exit 0 ;;
-  status) echo "status: nothing owed"; exit 0 ;;
+  status) stages status-stages; echo "status: nothing owed"; flood status; exit 0 ;;
   --dry)
-    printf 'dry-sig %s\n' "$([ -f "$3/SHA256SUMS.sig" ] && echo yes || echo no)" >>'@CALLS@'
+    put "dry-sig $([ -f "$3/SHA256SUMS.sig" ] && echo yes || echo no)"
     # dry-die: the step dies before it writes its status, as when the
     # helper's subshell around it is killed: the stub kills that subshell.
     if [ -f "$CTL/dry-die" ]; then kill -KILL "$PPID"; exit 0; fi
     if [ -f "$CTL/dry-fail" ]; then printf 'dry: FAILED\033[2J\n'; exit 1; fi
     printf 'dry run ok\033[2J\n'; exit 0 ;;
   --from)
+    stages switch-stages
     if [ -f "$CTL/switch-wait" ]; then
       : >"$CTL/switch-ready"; i=0
       while [ -f "$CTL/switch-wait" ] && [ "$i" -lt 600 ]; do sleep 0.1; i=$((i + 1)); done
       : >"$CTL/switch-survived"
     fi
     printf '\033[2Jswitch noise\n'
+    flood --from
     exit "$(cat "$CTL/switch-rc" 2>/dev/null || echo 0)" ;;
 esac
 exit 2
@@ -280,6 +315,45 @@ func ahfStubText(body, name, shebang, ctl, calls, stages string) string {
 	return fill.Replace(strings.ReplaceAll(body, "@NAME@", name))
 }
 
+// ahfQuote quotes s as one word of the shell.
+func ahfQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
+// ahfHandOver fills in what a stub needs to hand over to the real tool:
+// @REAL@ is the tool and @PATH@, a quoted word, the PATH of the test. The
+// real tool may be a wrapper that runs the next tool of its name on PATH: on
+// the helper's own PATH, which holds only the fixture's tools, that is the
+// stub again.
+func ahfHandOver(stub, real string) string {
+	return strings.NewReplacer("@REAL@", real, "@PATH@", ahfQuote(os.Getenv("PATH"))).Replace(stub)
+}
+
+// ahfWrapTool puts such a wrapper of the tool first on the PATH of the test.
+// It runs the next tool of its name after its own folder, with the PATH after
+// that folder, and stops when it is started from itself more than three
+// times.
+func ahfWrapTool(t *testing.T, name string) {
+	t.Helper()
+	ahfTool(t, name)
+	const wrapper = `self=@SELF@
+AHF_WRAPPED=$((${AHF_WRAPPED:-0} + 1))
+if [ "$AHF_WRAPPED" -gt 4 ]; then
+  echo "the wrapper of @NAME@ was started from itself more than 3 times, last with PATH=$PATH" >&2
+  exit 97
+fi
+next=:$PATH:
+case $next in *":$self:"*) next=:${next#*":$self:"} ;; esac
+next=${next#:}
+PATH=${next%:}
+export AHF_WRAPPED PATH
+exec @NAME@ "$@"
+`
+	dir := t.TempDir()
+	ahfWrite(t, filepath.Join(dir, name), testShebang+strings.NewReplacer("@SELF@", ahfQuote(dir), "@NAME@", name).Replace(wrapper), 0o755)
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+}
+
 func newAhf(t *testing.T) *ahfFix {
 	t.Helper()
 	base := t.TempDir()
@@ -352,6 +426,7 @@ func (f *ahfFix) run(stdin string, args ...string) (string, int) {
 	cmd := f.command(stdin, args...)
 	var out bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &out
+	cmd.WaitDelay = 5 * time.Second
 	if err := cmd.Start(); err != nil {
 		f.t.Fatal(err)
 	}
@@ -365,11 +440,54 @@ func (f *ahfFix) run(stdin string, args ...string) (string, int) {
 			f.t.Fatalf("the helper did not run: %v", err)
 		}
 		return out.String(), 0
-	case <-time.After(60 * time.Second):
+	case <-time.After(kitScriptPatience):
 		_ = cmd.Process.Kill()
+		<-done // the copying of the output has ended, so the buffer is quiet
 		f.t.Fatalf("the helper did not end:\n%s", out.String())
 	}
 	return "", -1
+}
+
+// ahfPatience is how long a case waits for a helper it has started to come to
+// a prompt, or to end: a bound for a helper that hangs, not a time a case
+// measures.
+const ahfPatience = 2 * time.Minute
+
+// reach waits until reached says that the started helper is where the case
+// wants it. A helper that ends first is reported at once, with its output;
+// missing says what was not reached.
+func (f *ahfFix) reach(cmd *exec.Cmd, done <-chan error, out *lockedBuf, missing string, reached func() bool) {
+	f.t.Helper()
+	limit := time.NewTimer(ahfPatience)
+	defer limit.Stop()
+	tick := time.NewTicker(50 * time.Millisecond)
+	defer tick.Stop()
+	for !reached() {
+		select {
+		case err := <-done:
+			f.t.Fatalf("%s: the helper ended first: %v\n%s", missing, err, out.String())
+		case <-limit.C:
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+			f.t.Fatalf("%s\n%s", missing, out.String())
+		case <-tick.C:
+		}
+	}
+}
+
+// end waits for the started helper to end and returns how it ended; late says
+// that it did not.
+func (f *ahfFix) end(cmd *exec.Cmd, done <-chan error, out *lockedBuf, late string) error {
+	f.t.Helper()
+	limit := time.NewTimer(ahfPatience)
+	defer limit.Stop()
+	select {
+	case err := <-done:
+		return err
+	case <-limit.C:
+		_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
+		f.t.Fatalf("%s\n%s", late, out.String())
+	}
+	return nil
 }
 
 func (f *ahfFix) callLines() []string {
@@ -562,6 +680,64 @@ func TestAuthorityHostFetch(t *testing.T) {
 		}
 		if f.exists(f.state) || f.exists(f.runf) {
 			t.Error("--self-test made a folder")
+		}
+	})
+
+	// The cases read the order of the calls from the lines of one file, so a
+	// line must be whole also when stubs record at the same time: here four
+	// at once, each a few calls one after the other, with a line longer than
+	// a shell writes in one go.
+	t.Run("RecordsOfStubsAtTheSameTimeAreWhole", func(t *testing.T) {
+		f := newAhf(t)
+		const stubs, calls = 4, 5
+		var wg sync.WaitGroup
+		want, errs := make([][]string, stubs), make([]error, stubs)
+		for i := range stubs {
+			name := []string{"mount", "umount"}[i%2]
+			var runs []*exec.Cmd
+			for n := range calls {
+				args := []string{"stub" + strconv.Itoa(i), "call" + strconv.Itoa(n)}
+				for a := range 60 {
+					args = append(args, strings.Repeat(string(rune('a'+i)), 100+a))
+				}
+				args = append(args, strings.Repeat(string(rune('A'+i)), 100_000), "end")
+				cmd := exec.Command(filepath.Join(f.root, "usr/bin", name), args...)
+				cmd.Env = []string{"PATH=" + filepath.Join(f.root, "usr/bin")}
+				runs = append(runs, cmd)
+				want[i] = append(want[i], name+" ["+strings.Join(args, "] [")+"]")
+			}
+			wg.Go(func() {
+				for _, cmd := range runs {
+					if out, err := cmd.CombinedOutput(); err != nil {
+						errs[i] = fmt.Errorf("%w: %.500s", err, out)
+						return
+					}
+				}
+			})
+		}
+		wg.Wait()
+		for i, err := range errs {
+			if err != nil {
+				t.Fatalf("stub %d: %v", i, err)
+			}
+		}
+		// Every line is the next call of one of the stubs, and none is
+		// missing.
+		lines := f.callLines()
+		for n, line := range lines {
+			whole := false
+			for i := range want {
+				if len(want[i]) != 0 && line == want[i][0] {
+					want[i], whole = want[i][1:], true
+					break
+				}
+			}
+			if !whole {
+				t.Fatalf("line %d of %d is not a whole record in its order: %d bytes, %.60q ... %.60q", n+1, len(lines), len(line), line, line[max(0, len(line)-60):])
+			}
+		}
+		if len(lines) != stubs*calls {
+			t.Errorf("%d records, want %d", len(lines), stubs*calls)
 		}
 	})
 
@@ -998,6 +1174,11 @@ func TestAuthorityHostFetch(t *testing.T) {
 		if p, s := f.index("ah-switch [netproof]"), f.index("sftp "); p < 0 || s < p {
 			t.Errorf("sftp did not start after the proof: %v", f.callLines())
 		}
+		// The pinned record is there only once the unit runs its gate, so the
+		// unit's own calls come before the proof.
+		if u, c, p := f.index("systemd-run-stdin "), f.index("probe-connect "), f.index("ah-switch [netproof]"); u < 0 || c < u || p < c {
+			t.Errorf("the pinned record was given before the unit was started: %v", f.callLines())
+		}
 		// The record the stub of systemd-run keeps is the default: after the
 		// probe passed, active, running and the probe's record with status=0.
 		g := newAhf(t)
@@ -1009,9 +1190,9 @@ func TestAuthorityHostFetch(t *testing.T) {
 		}
 	})
 
-	// Real ssh and sftp end each line they log with "\r\n": the probe strips
-	// the carriage return before its whole-line match, so a blocked connect
-	// reads as refused on a real host.
+	// Real ssh and sftp end each line they log with "\r\n": the probe's
+	// whole-line match allows one control byte at the end of the line, so a
+	// blocked connect reads as refused on a real host.
 	t.Run("ProbeAcceptsRefusalLinesEndingInCR", func(t *testing.T) {
 		for _, e := range []string{"Operation not permitted", "Connection timed out"} {
 			f := newAhf(t)
@@ -1033,10 +1214,13 @@ func TestAuthorityHostFetch(t *testing.T) {
 		}
 	})
 
-	// The strip widens nothing: a line naming any other error, ending in
-	// "\r\n" as real ssh prints it, is still not a refusal.
+	// The one control byte at the end widens nothing: a line naming any other
+	// error, ending in "\r\n" as real ssh prints it, is still not a refusal,
+	// and neither is ssh's line with a carriage return in its middle or a
+	// second one at its end (only ssh's own line is a refusal).
 	t.Run("ProbeRefusesOtherErrorsEndingInCR", func(t *testing.T) {
-		for _, e := range []string{"Connection refused", "Network is unreachable", "No route to host", "Operation not permitted here", "Connection timed out after 3 s"} {
+		for _, e := range []string{"Connection refused", "Network is unreachable", "No route to host", "Operation not permitted here", "Connection timed out after 3 s",
+			"Operation not\r permitted", "Connection timed out\r", "Operation not permitted\r\r"} {
 			f := newAhf(t)
 			f.ctlSet("probe-err", e)
 			out, code := f.run("yes\n", ahfID)
@@ -1216,10 +1400,12 @@ func TestAuthorityHostFetch(t *testing.T) {
 				t.Errorf("%s: exit %d\n%s", c.ctl, code, out)
 			}
 			f.never("ah-switch [--from]")
-			if !f.kept() || len(f.stageDirs()) != 1 {
-				t.Errorf("%s: the stage is not kept: %v", c.ctl, f.stageDirs())
+			dirs := f.stageDirs()
+			if !f.kept() || len(dirs) != 1 {
+				t.Errorf("%s: the stage is not kept: %v", c.ctl, dirs)
+				continue
 			}
-			sig := filepath.Join(f.stageDirs()[0], "SHA256SUMS.sig")
+			sig := filepath.Join(dirs[0], "SHA256SUMS.sig")
 			if c.ctl != "dry-fail" && f.exists(sig) {
 				t.Errorf("%s: a signature is left", c.ctl)
 			}
@@ -1252,6 +1438,120 @@ func TestAuthorityHostFetch(t *testing.T) {
 		ahfVisible(t, out)
 	})
 
+	// The helper never goes on to a signature or a yes when the owner was not
+	// shown what they decide on. The fixture's cat is a stub that counts its
+	// calls as cat -v without a file (what vis runs), prints a part of its
+	// input and exits 1 on the call a control file names, and else runs the
+	// real cat. With --local FILE the calls are the stage 1, the dry run 2,
+	// the switch 3 and the status 4. The switch's result never depends on the
+	// terminal: a switch that was made is not reported as failed.
+	unshown := func(t *testing.T) {
+		realCat := ahfTool(t, "cat")
+		const catStub = `#!/bin/sh
+CTL='@CTL@'
+if [ $# = 1 ] && [ "$1" = -v ]; then
+  n=0; [ ! -f "$CTL/vis-n" ] || read -r n <"$CTL/vis-n"
+  n=$((n + 1)); echo "$n" >"$CTL/vis-n"
+  k=0; [ ! -f "$CTL/vis-fail" ] || read -r k <"$CTL/vis-fail"
+  if [ "$n" = "$k" ]; then IFS= read -r l; printf '%s\n' "$l" | PATH=@PATH@ '@REAL@' -v; : >"$CTL/vis-gone"; exit 1; fi
+fi
+PATH=@PATH@ exec '@REAL@' "$@"
+`
+		newFix := func(fail int, extra string) *ahfFix {
+			f := newAhf(t)
+			cat := filepath.Join(f.root, "usr/bin/cat")
+			if err := os.Remove(cat); err != nil {
+				t.Fatal(err)
+			}
+			ahfWrite(t, cat, ahfHandOver(ahfStubText(catStub, "cat", testShebang, f.ctl, f.calls, f.stages), realCat), 0o755)
+			f.ctlSet("vis-fail", strconv.Itoa(fail)+"\n")
+			if extra != "" {
+				f.ctlSet(extra, "")
+			}
+			return f
+		}
+		calls := func(f *ahfFix) string {
+			data, _ := os.ReadFile(filepath.Join(f.ctl, "vis-n"))
+			return strings.TrimSpace(string(data))
+		}
+
+		// The stage's output: nothing is signed, the stage is gone.
+		f := newFix(1, "")
+		out, code := f.run("yes\n", "--local", f.local, ahfID)
+		f.refused(out, code, 1, "the stage's output could not be written to the terminal whole: nothing was signed")
+		f.never("ssh-keygen", "ah-switch [--dry]", "ah-switch [--from]")
+		if n := calls(f); n != "1" {
+			t.Errorf("the helper went on after the stage's output: %s calls of cat -v", n)
+		}
+		f.clean()
+
+		// The dry run's output: no question, the signed stage and its marker
+		// are kept for --resume.
+		f = newFix(2, "")
+		out, code = f.run("yes\n", "--local", f.local, ahfID)
+		if want := "the dry run's output could not be shown whole: nothing changed; the signed stage is kept for ah-fetch --resume " + ahfID; code != 1 || !strings.Contains(out, want) {
+			t.Errorf("want exit 1 and %q, got exit %d:\n%s", want, code, out)
+		}
+		f.never("ah-switch [--from]")
+		ahfVisible(t, out)
+		if strings.Contains(out, "switch to "+ahfID+" now?") {
+			t.Errorf("the question was asked after a dry run that was not shown whole:\n%s", out)
+		}
+		if dirs := f.stageDirs(); !f.kept() || len(dirs) != 1 || !f.exists(filepath.Join(dirs[0], "SHA256SUMS.sig")) {
+			t.Errorf("the signed stage and its marker are not kept: %v", dirs)
+		}
+
+		// The switch and the status: the result of the switch is the command's.
+		// After the failing cat has gone, the command writes more than a pipe
+		// holds (over 64 KiB): vis reads its input to the end, so no write
+		// fails (a broken pipe included) and the result stays the command's.
+		for _, c := range []struct {
+			fail  int
+			flood string
+		}{{3, "--from"}, {4, "status"}} {
+			fail := c.fail
+			f = newFix(fail, "")
+			f.ctlSet("flood", c.flood+"\n")
+			out, code = f.run("yes\n", "--local", f.local, ahfID)
+			if f.exists(filepath.Join(f.ctl, "flood-broken")) || !f.exists(filepath.Join(f.ctl, "flood-done")) {
+				t.Errorf("call %d of cat -v failed: a write of %s failed or did not end (the helper stopped reading)", fail, c.flood)
+			}
+			if code != 0 || !strings.Contains(f.log(), " switched\n") {
+				t.Errorf("call %d of cat -v failed: exit %d, log %q:\n%s", fail, code, f.log(), out)
+			}
+			if n := len(f.called("ah-switch [--from]")); n != 1 {
+				t.Errorf("call %d of cat -v failed: want the switch called once, have %d", fail, n)
+			}
+			if n := calls(f); n != "4" {
+				t.Errorf("call %d of cat -v failed: %s calls of cat -v, want 4", fail, n)
+			}
+			f.clean()
+		}
+
+		// A failure of the command itself keeps its own message, which is looked
+		// at first.
+		f = newFix(1, "stage-fail")
+		out, code = f.run("yes\n", "--local", f.local, ahfID)
+		f.refused(out, code, 1, "ah-switch stage refused the release (exit 1): nothing was signed")
+		if strings.Contains(out, "could not be written") {
+			t.Errorf("the stage's own failure is reported as a terminal's:\n%s", out)
+		}
+		f = newFix(2, "dry-fail")
+		out, code = f.run("yes\n", "--local", f.local, ahfID)
+		if code != 1 || !strings.Contains(out, "the dry run failed (ah-switch exit 1): nothing changed") {
+			t.Errorf("the dry run's own failure has not its own message: exit %d\n%s", code, out)
+		}
+		if strings.Contains(out, "could not be shown whole") || !f.kept() {
+			t.Errorf("the dry run's own failure is reported as a terminal's, or its stage is not kept:\n%s", out)
+		}
+	}
+	t.Run("UnshownOutputStopsBeforeTheYes", unshown)
+	// The same where the cat of the machine is a wrapper.
+	t.Run("UnshownOutputStopsBeforeTheYesBehindAWrapper", func(t *testing.T) {
+		ahfWrapTool(t, "cat")
+		unshown(t)
+	})
+
 	t.Run("InterruptAtPassphraseRemovesStage", func(t *testing.T) {
 		// Ctrl-C at the passphrase prompt: the terminal sends SIGINT to the
 		// foreground group, ssh-keygen and the helper. The run ends (130),
@@ -1261,7 +1561,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 		f.ctlSet("sign-wait", "")
 		cmd := f.command("yes\n", ahfID)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		var out bytes.Buffer
+		var out lockedBuf
 		cmd.Stdout, cmd.Stderr = &out, &out
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -1269,27 +1569,16 @@ func TestAuthorityHostFetch(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- cmd.Wait() }()
 		ready := filepath.Join(f.ctl, "sign-ready")
-		for i := 0; i < 300 && !f.exists(ready); i++ {
-			time.Sleep(50 * time.Millisecond)
-		}
-		if !f.exists(ready) {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			t.Fatalf("the passphrase prompt was not reached\n%s", out.String())
-		}
+		f.reach(cmd, done, &out, "the passphrase prompt was not reached", func() bool { return f.exists(ready) })
 		if len(f.stageDirs()) != 1 {
 			t.Fatalf("no stage at the prompt: %v", f.stageDirs())
 		}
 		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
 			t.Fatal(err)
 		}
-		select {
-		case err := <-done:
-			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 130 {
-				t.Errorf("want exit 130, got %v\n%s", err, out.String())
-			}
-		case <-time.After(20 * time.Second):
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			t.Fatalf("the helper did not end\n%s", out.String())
+		ended := f.end(cmd, done, &out, "the helper did not end")
+		if exit, ok := ended.(*exec.ExitError); !ok || exit.ExitCode() != 130 {
+			t.Errorf("want exit 130, got %v\n%s", ended, out.String())
 		}
 		f.never("ah-switch [--dry]", "ah-switch [--from]", "ssh-keygen [-Y] [verify]")
 		if f.kept() {
@@ -1322,27 +1611,16 @@ func TestAuthorityHostFetch(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- cmd.Wait() }()
 		question := "switch to " + ahfID + " now?"
-		for i := 0; i < 300 && !strings.Contains(out.String(), question); i++ {
-			time.Sleep(50 * time.Millisecond)
-		}
-		if !strings.Contains(out.String(), question) {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			t.Fatalf("the question was not reached\n%s", out.String())
-		}
+		f.reach(cmd, done, &out, "the question was not reached", func() bool { return strings.Contains(out.String(), question) })
 		if len(f.stageDirs()) != 1 {
 			t.Fatalf("no stage at the question: %v", f.stageDirs())
 		}
 		if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
 			t.Fatal(err)
 		}
-		select {
-		case err := <-done:
-			if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 130 {
-				t.Errorf("want exit 130, got %v\n%s", err, out.String())
-			}
-		case <-time.After(20 * time.Second):
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			t.Fatalf("the helper did not end\n%s", out.String())
+		ended := f.end(cmd, done, &out, "the helper did not end")
+		if exit, ok := ended.(*exec.ExitError); !ok || exit.ExitCode() != 130 {
+			t.Errorf("want exit 130, got %v\n%s", ended, out.String())
 		}
 		_ = in.Close()
 		if len(f.called("ah-switch [--dry]")) != 1 {
@@ -1404,24 +1682,13 @@ func TestAuthorityHostFetch(t *testing.T) {
 				}
 				return strings.Contains(out.String(), "switch to "+ahfID+" now?")
 			}
-			for i := 0; i < 300 && !reached(); i++ {
-				time.Sleep(50 * time.Millisecond)
-			}
-			if !reached() {
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-				t.Fatalf("%s: the prompt was not reached\n%s", c.name, out.String())
-			}
+			f.reach(cmd, done, &out, c.name+": the prompt was not reached", reached)
 			if err := syscall.Kill(-cmd.Process.Pid, syscall.SIGINT); err != nil {
 				t.Fatal(err)
 			}
-			select {
-			case err := <-done:
-				if exit, ok := err.(*exec.ExitError); !ok || exit.ExitCode() != 130 {
-					t.Errorf("%s: want exit 130, got %v\n%s", c.name, err, out.String())
-				}
-			case <-time.After(20 * time.Second):
-				_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-				t.Fatalf("%s: the helper did not end\n%s", c.name, out.String())
+			ended := f.end(cmd, done, &out, c.name+": the helper did not end")
+			if exit, ok := ended.(*exec.ExitError); !ok || exit.ExitCode() != 130 {
+				t.Errorf("%s: want exit 130, got %v\n%s", c.name, ended, out.String())
 			}
 			_ = in.Close()
 			f.never("ah-switch [--from]")
@@ -1488,7 +1755,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 		f.ctlSet("switch-wait", "")
 		cmd := f.command("yes\n", ahfID)
 		cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-		var out bytes.Buffer
+		var out lockedBuf
 		cmd.Stdout, cmd.Stderr = &out, &out
 		if err := cmd.Start(); err != nil {
 			t.Fatal(err)
@@ -1496,13 +1763,7 @@ func TestAuthorityHostFetch(t *testing.T) {
 		done := make(chan error, 1)
 		go func() { done <- cmd.Wait() }()
 		ready := filepath.Join(f.ctl, "switch-ready")
-		for i := 0; i < 300 && !f.exists(ready); i++ {
-			time.Sleep(50 * time.Millisecond)
-		}
-		if !f.exists(ready) {
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			t.Fatalf("the switch did not start\n%s", out.String())
-		}
+		f.reach(cmd, done, &out, "the switch did not start", func() bool { return f.exists(ready) })
 		for _, sig := range []syscall.Signal{syscall.SIGHUP, syscall.SIGINT, syscall.SIGTERM} {
 			if err := syscall.Kill(-cmd.Process.Pid, sig); err != nil {
 				t.Fatal(err)
@@ -1517,14 +1778,8 @@ func TestAuthorityHostFetch(t *testing.T) {
 		if err := os.Remove(filepath.Join(f.ctl, "switch-wait")); err != nil {
 			t.Fatal(err)
 		}
-		select {
-		case err := <-done:
-			if err != nil {
-				t.Errorf("the helper: %v\n%s", err, out.String())
-			}
-		case <-time.After(20 * time.Second):
-			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
-			t.Fatalf("the helper did not end\n%s", out.String())
+		if err := f.end(cmd, done, &out, "the helper did not end"); err != nil {
+			t.Errorf("the helper: %v\n%s", err, out.String())
 		}
 		if !f.exists(filepath.Join(f.ctl, "switch-survived")) {
 			t.Error("the switch did not live through the hangup")
@@ -1546,6 +1801,110 @@ func TestAuthorityHostFetch(t *testing.T) {
 			t.Errorf("exit %d\n%s", code, out2)
 		}
 		g.clean()
+	})
+
+	// The stage that was switched to is removed after the switch, passed or
+	// failed, and before the status is asked for, so that the status does not
+	// name a stage that is about to go. The stub of the switch records the
+	// folders below the stage folder when the switch starts and when the status
+	// is asked for. A stage of another release stays and is seen by both.
+	t.Run("StageIsGoneBeforeTheStatus", func(t *testing.T) {
+		const other = "0018-bbbbbbb.0000000000000009"
+		for _, mode := range []string{"pull", "local", "resume"} {
+			for _, rc := range []string{"0", "1"} {
+				name := mode + " switch-rc " + rc
+				f := newAhf(t)
+				if err := os.MkdirAll(filepath.Join(f.stages, other), 0o755); err != nil {
+					t.Fatal(err)
+				}
+				args, first := []string{ahfID}, ahfID+".0000000000000001"
+				switch mode {
+				case "local":
+					args = []string{"--local", f.local, ahfID}
+				case "resume":
+					// The answer no keeps the stage; the resume stages it again.
+					if out, code := f.run("no\n", ahfID); code != 1 || !f.kept() {
+						t.Fatalf("%s: the first run: exit %d\n%s", name, code, out)
+					}
+					args, first = []string{"--resume", ahfID}, ahfID+".0000000000000002"
+				}
+				f.ctlSet("switch-rc", rc)
+				out, code := f.run("yes\n", args...)
+				if want := map[string]int{"0": 0, "1": 1}[rc]; code != want {
+					t.Errorf("%s: exit %d, want %d\n%s", name, code, want, out)
+				}
+				if got, want := f.called("switch-stages"), "switch-stages ["+first+"] ["+other+"]"; len(got) != 1 || got[0] != want {
+					t.Errorf("%s: the stages when the switch starts: %v, want %v", name, got, want)
+				}
+				if got, want := f.called("status-stages"), "status-stages ["+other+"]"; len(got) != 1 || got[0] != want {
+					t.Errorf("%s: the stages when the status is asked for: %v, want %v", name, got, want)
+				}
+				if sw, st := f.index("ah-switch [--from]"), f.index("status-stages"); sw < 0 || st < sw {
+					t.Errorf("%s: the switch is call %d and the status call %d", name, sw, st)
+				}
+				if dirs := f.stageDirs(); len(dirs) != 1 || dirs[0] != filepath.Join(f.stages, other) {
+					t.Errorf("%s: stages left: %v", name, dirs)
+				}
+				entries, _ := os.ReadDir(f.state)
+				for _, e := range entries {
+					if e.Name() != "log" {
+						t.Errorf("%s: left in the state folder: %s", name, e.Name())
+					}
+				}
+				end := map[string]string{"0": " switched\n", "1": " switch-failed\n"}[rc]
+				if !strings.HasSuffix(f.log(), end) {
+					t.Errorf("%s: log %q does not end with %q", name, f.log(), end)
+				}
+			}
+		}
+	})
+
+	// A stage that could not be removed after the switch is still there for
+	// the status, which names it, and is tried again as the helper ends. The
+	// fixture's rm is a stub that fails once on a stage and else runs the real
+	// rm. The removal never changes the result of the switch.
+	stageStays := func(t *testing.T) {
+		realRm := ahfTool(t, "rm")
+		const rmStub = `#!/bin/sh
+CTL='@CTL@'
+if [ $# = 3 ] && [ "$1" = -rf ] && [ "$2" = -- ] && [ -f "$CTL/rm-fail" ]; then
+  case $3 in
+    '@STAGES@'/*) PATH=@PATH@ '@REAL@' -f "$CTL/rm-fail"; echo "rm: cannot remove $3: stub" >&2; exit 1 ;;
+  esac
+fi
+PATH=@PATH@ exec '@REAL@' "$@"
+`
+		for _, rc := range []string{"0", "1"} {
+			f := newAhf(t)
+			rm := filepath.Join(f.root, "usr/bin/rm")
+			if err := os.Remove(rm); err != nil {
+				t.Fatal(err)
+			}
+			ahfWrite(t, rm, ahfHandOver(ahfStubText(rmStub, "rm", testShebang, f.ctl, f.calls, f.stages), realRm), 0o755)
+			f.ctlSet("rm-fail", "")
+			f.ctlSet("switch-rc", rc)
+			out, code := f.run("yes\n", "--local", f.local, ahfID)
+			if want := map[string]int{"0": 0, "1": 1}[rc]; code != want {
+				t.Errorf("switch-rc %s: exit %d, want %d\n%s", rc, code, want, out)
+			}
+			if f.exists(filepath.Join(f.ctl, "rm-fail")) {
+				t.Errorf("switch-rc %s: the removal of the stage never failed", rc)
+			}
+			if got, want := f.called("status-stages"), "status-stages ["+ahfID+".0000000000000001]"; len(got) != 1 || got[0] != want {
+				t.Errorf("switch-rc %s: the stages when the status is asked for: %v, want %v", rc, got, want)
+			}
+			end := map[string]string{"0": " switched\n", "1": " switch-failed\n"}[rc]
+			if !strings.HasSuffix(f.log(), end) {
+				t.Errorf("switch-rc %s: log %q does not end with %q", rc, f.log(), end)
+			}
+			f.clean()
+		}
+	}
+	t.Run("StageThatStaysIsNamedAndTriedAgain", stageStays)
+	// The same where the rm of the machine is a wrapper.
+	t.Run("StageThatStaysIsNamedAndTriedAgainBehindAWrapper", func(t *testing.T) {
+		ahfWrapTool(t, "rm")
+		stageStays(t)
 	})
 
 	t.Run("HelperNoticeAfterSwitch", func(t *testing.T) {

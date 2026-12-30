@@ -19,6 +19,8 @@ const (
 	// ProbeReleaseExpect is the probe's option for the binding it expects of
 	// the release frame: EPOCH:INTENT:DIGEST.
 	ProbeReleaseExpect = "--release-expect"
+	// ProbeStrictDeliveryV2 selects the private delivery exchange before release.
+	ProbeStrictDeliveryV2 = "--strict-delivery-v2"
 )
 
 // NoteGate is the note of a plan with a gate, in place of the report channel's.

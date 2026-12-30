@@ -223,6 +223,9 @@ func (p *replayer) accept(r Record) error {
 	case p.runs == 0:
 		return fmt.Errorf("a %s record before the first run record", r.Kind)
 	case r.Kind == KindKeyAdd:
+		if err := p.index.checkKeyAdd(r, true); err != nil {
+			return err
+		}
 		p.keyAddUsed = true
 	case r.Kind == KindAdmitted:
 		a := admittedOf(r)
@@ -385,10 +388,17 @@ func (j *Journal) Break() {
 // caller holds j.mu and has set the record's kind, time and fields; the
 // journal numbers the line. A refusal of the record or of the size writes
 // nothing and leaves the journal usable; a failed write, sync or name check
-// breaks it.
+// breaks it. A new break-glass record holds exactly the operation stop,
+// because a break-glass window can hold nothing else; any other operation list
+// is a refusal of the record. The rule is here and not in Encode, which Decode
+// uses to check a line again, so a journal with an older line that names send
+// or interrupt still opens.
 func (j *Journal) appendLocked(r Record) error {
 	if err := j.usable(); err != nil {
 		return err
+	}
+	if r.Kind == KindBreakGlass && (len(r.Ops) != 1 || r.Ops[0] != OpStop) {
+		return invalid("break-glass: a new record holds the operation stop only")
 	}
 	r.N = j.n + 1
 	line, err := Encode(r)
@@ -402,7 +412,7 @@ func (j *Journal) appendLocked(r Record) error {
 		return fmt.Errorf("%w: the file of %d bytes takes no further %d", ErrFull, j.s.size, len(line))
 	}
 	if r.Kind == KindKeyAdd {
-		if err := j.index.checkKeyAdd(r); err != nil {
+		if err := j.index.checkKeyAdd(r, false); err != nil {
 			return err
 		}
 		// A marker refusal leaves the journal untouched and safe to retry.
@@ -517,9 +527,9 @@ type journalIndex struct {
 	endedAdds map[string]bool
 }
 
-// checkKeyAdd runs before append, under the journal lock. Replay can still
-// read older journals that closed an unapproved card with void.
-func (i *journalIndex) checkKeyAdd(r Record) error {
+// checkKeyAdd validates a transition before observe updates the index.
+// Only replay accepts older journals that closed a raised card with void.
+func (i *journalIndex) checkKeyAdd(r Record, replay bool) error {
 	card, open := i.keyAdds[r.CardID]
 	switch r.Reason {
 	case "raised":
@@ -532,6 +542,9 @@ func (i *journalIndex) checkKeyAdd(r Record) error {
 		}
 	case "applied", "void":
 		if open && card.Reason == "approved" {
+			return nil
+		}
+		if replay && r.Reason == "void" && open && card.Reason == "raised" {
 			return nil
 		}
 	}

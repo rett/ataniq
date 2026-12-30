@@ -12,9 +12,9 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-// confPath is the root-owned file that names the daemon's desk socket and the
-// user it runs as. It is a constant of the build: no argument, variable or
-// file the desk user can write chooses it.
+// confPath is the root-owned file that names the daemon's desk socket, the
+// user it runs as and, optionally, the recordings folder. It is a constant of
+// the build: no argument, variable or file the desk user can write chooses it.
 const confPath = "/etc/ataniq/desk.conf"
 
 // maxConfBytes bounds the file, and maxSocketPath is the longest path a unix
@@ -30,13 +30,21 @@ type conf struct {
 	socket string
 	// uid is the user the daemon runs as; the socket's peer must be it.
 	uid uint32
+	// recordings is the folder of the holders' recordings, an absolute clean
+	// path, or empty when the file does not name one: the desk then reads
+	// no recording state.
+	recordings string
+	// playback is whether the desk may play the recordings in that folder. The
+	// file never has it without recordings.
+	playback bool
 }
 
 // readConf reads and checks the file at path: a regular file that was opened
 // without following a link, owned by owner (root in a real run), writable by
 // no one else, at most maxConfBytes. The file is lines of key=value, with
 // blank lines and lines starting # ignored; the keys are socket and uid, each
-// once, and nothing else is accepted.
+// once, and the optional recordings and playback, each at most once. No other
+// key is accepted.
 func readConf(path string, owner uint32) (conf, error) {
 	fd, err := unix.Open(path, unix.O_RDONLY|unix.O_NOFOLLOW|unix.O_CLOEXEC|unix.O_NONBLOCK, 0)
 	if err != nil {
@@ -68,9 +76,12 @@ func readConf(path string, owner uint32) (conf, error) {
 	return parseConf(string(data))
 }
 
+// parseConf reads the lines of the file. socket and uid are required, once
+// each; recordings may be given once, and only with it playback once, whose one
+// value is on. An error names a key or a rule, never the value given.
 func parseConf(text string) (conf, error) {
 	var c conf
-	var haveSocket, haveUID bool
+	var haveSocket, haveUID, haveRecordings, havePlayback bool
 	sc := bufio.NewScanner(strings.NewReader(text))
 	for sc.Scan() {
 		line := strings.TrimSpace(sc.Text())
@@ -100,6 +111,22 @@ func parseConf(text string) (conf, error) {
 				return conf{}, errors.New("desk configuration: uid is not a positive number")
 			}
 			c.uid, haveUID = uint32(n), true
+		case "recordings":
+			if haveRecordings {
+				return conf{}, errors.New("desk configuration: recordings given twice")
+			}
+			if !cleanAbsolute(value) {
+				return conf{}, errors.New("desk configuration: recordings is not a clean absolute path")
+			}
+			c.recordings, haveRecordings = value, true
+		case "playback":
+			if havePlayback {
+				return conf{}, errors.New("desk configuration: playback given twice")
+			}
+			if value != "on" {
+				return conf{}, errors.New("desk configuration: playback has a value that is not allowed")
+			}
+			c.playback, havePlayback = true, true
 		default:
 			return conf{}, fmt.Errorf("desk configuration: unknown key %q", key)
 		}
@@ -109,6 +136,9 @@ func parseConf(text string) (conf, error) {
 	}
 	if !haveSocket || !haveUID {
 		return conf{}, errors.New("desk configuration: socket and uid are both required")
+	}
+	if havePlayback && !haveRecordings {
+		return conf{}, errors.New("desk configuration: playback without recordings")
 	}
 	return c, nil
 }
@@ -125,4 +155,18 @@ func checkSocketPath(p string) error {
 		}
 	}
 	return nil
+}
+
+// cleanAbsolute reports whether p is an absolute path with no NUL, no empty,
+// "." or ".." element and no trailing slash. The root alone is none.
+func cleanAbsolute(p string) bool {
+	if len(p) < 2 || p[0] != '/' || strings.ContainsRune(p, 0) || strings.HasSuffix(p, "/") {
+		return false
+	}
+	for _, e := range strings.Split(p[1:], "/") {
+		if e == "" || e == "." || e == ".." {
+			return false
+		}
+	}
+	return true
 }

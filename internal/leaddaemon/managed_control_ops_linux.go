@@ -22,9 +22,14 @@ import (
 
 type deskOperations struct {
 	clientapi.ManagedHandler
-	m         *managedDaemon
-	starts    *deskStarts
-	replyTime func() (elapsed, wall time.Time)
+	m      *managedDaemon
+	starts *deskStarts
+	// sends is lead.send: nil in every build and run that composes no send.
+	sends *managedSends
+	// interrupts is lead.interrupt: nil in every build and run that composes
+	// no interrupt.
+	interrupts *managedInterrupts
+	replyTime  func() (elapsed, wall time.Time)
 }
 
 func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapabilities, error) {
@@ -41,13 +46,18 @@ func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapa
 	if !st.HasConn || st.Conn != conn {
 		return caps, nil
 	}
-	var current map[deskcontrol.TargetRef]bool
+	var current map[string]clientapi.DirectoryRow
 	if st.Window != nil && !st.Locked {
-		current = make(map[deskcontrol.TargetRef]bool)
+		current = make(map[string]clientapi.DirectoryRow)
 		for _, row := range h.m.rowsOf(p) {
 			if rowLaunchKnown(row) {
-				current[deskcontrol.TargetRef{Target: deskcontrol.Target(row.Target), Launch: rowLaunch(row)}] = true
+				current[row.Target] = row
 			}
+		}
+		// Reading the directory can outlive the window or the parent.
+		st = h.m.desk.State(p)
+		if !st.HasConn || st.Conn != conn {
+			return caps, nil
 		}
 	}
 	for target, ops := range caps {
@@ -67,9 +77,17 @@ func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapa
 		if !st.BrakeOff {
 			ops = append(ops, clientapi.OpBrakeStop)
 		}
-		if w := st.Window; !st.Locked && w != nil && w.Conn == conn {
+		row, known := current[target]
+		if w := st.Window; known && !st.Locked && w != nil && w.Conn == conn {
+			if w.BreakGlass {
+				if _, ok := h.rootStopStatus(st, p, conn, row); ok {
+					ops = append(ops, clientapi.OpWindowStopStatus, clientapi.OpLeadStop)
+				}
+				caps[target] = ops
+				continue
+			}
 			for _, ref := range w.Targets {
-				if string(ref.Target) != target || !current[ref] {
+				if string(ref.Target) != target || ref.Launch != rowLaunch(row) {
 					continue
 				}
 				if h.starts != nil && slices.Contains(w.Ops, deskcontrol.OpStart) {
@@ -80,6 +98,12 @@ func (h *deskOperations) Capabilities(ctx context.Context) (clientapi.TargetCapa
 				}
 				if ref.Launch != "" && slices.Contains(w.Ops, deskcontrol.OpStop) {
 					ops = append(ops, clientapi.OpLeadStop)
+				}
+				if ref.Launch != "" && h.sends != nil && slices.Contains(w.Ops, deskcontrol.OpSend) {
+					ops = append(ops, clientapi.OpLeadSend)
+				}
+				if ref.Launch != "" && h.interrupts != nil && slices.Contains(w.Ops, deskcontrol.OpInterrupt) {
+					ops = append(ops, clientapi.OpLeadInterrupt)
 				}
 			}
 		}
@@ -92,8 +116,14 @@ var controlForbidden = &clientapi.ErrorBody{Code: clientapi.CodeForbidden, Messa
 
 func (h *deskOperations) HandleManaged(ctx context.Context, target, op string, raw json.RawMessage) (any, *clientapi.ErrorBody) {
 	switch op {
-	case clientapi.OpWindowRequest, clientapi.OpWindowStatus, clientapi.OpWindowClose, clientapi.OpDeskLock:
+	case clientapi.OpWindowRequest, clientapi.OpWindowStatus, clientapi.OpWindowStopStatus, clientapi.OpWindowClose, clientapi.OpDeskLock:
 		return h.windowOperation(ctx, target, op, raw)
+	}
+	if op == clientapi.OpLeadSend && h.sends != nil {
+		return h.send(ctx, target, raw)
+	}
+	if op == clientapi.OpLeadInterrupt && h.interrupts != nil {
+		return h.interrupt(ctx, target, raw)
 	}
 	if op != clientapi.OpLeadStop && op != clientapi.OpBrakeStop && op != clientapi.OpLeadStart && op != clientapi.OpStartRequest {
 		return h.ManagedHandler.HandleManaged(ctx, target, op, raw)
@@ -244,28 +274,64 @@ func (h *deskOperations) finish(adm deskcontrol.Admission, out clientapi.LeadRec
 }
 
 func (h *deskOperations) RecoverReceipt(ctx context.Context, target, op string, params json.RawMessage) *clientapi.Admitted {
-	if op != clientapi.OpBrakeStop && op != clientapi.OpLeadStop && op != clientapi.OpLeadStart && op != clientapi.OpStartRequest {
-		return nil
-	}
 	p, pok := clientapi.PrincipalFromContext(ctx)
 	conn, cok := clientapi.ConnFromContext(ctx)
 	if !pok || !cok {
 		return nil
 	}
-	cmd, err := clientapi.DecodeLeadCommand(op, params)
-	if err == nil {
-		kind := deskcontrol.OpStop
-		if op == clientapi.OpLeadStart {
-			kind = deskcontrol.OpStart
+	// Never advertise lead.receipt as a dispatch capability. A miss, even
+	// for a malformed lookup, must not count against the live window.
+	if op == clientapi.OpReceiptLookup {
+		q, err := clientapi.DecodeReceiptLookup(params)
+		if err != nil {
+			return nil
 		}
-		if op == clientapi.OpBrakeStop {
-			kind = deskcontrol.OpBrakeStop
+		return h.lookupReceipt(p, target, q.Op, q.Command)
+	}
+	if op == clientapi.OpLeadSend && h.sends != nil {
+		if s, err := clientapi.DecodeLeadSend(params); err == nil {
+			if receipt := h.lookupReceipt(p, target, op, s.Command()); receipt != nil {
+				return receipt
+			}
 		}
-		old, _ := h.previous(p, commandAdmission(cmd, target, kind), cmd.Card)
-		if old.receipt != nil {
-			return old.receipt
+		h.m.desk.NoteRefusal(p, conn)
+		return nil
+	}
+	if op != clientapi.OpBrakeStop && op != clientapi.OpLeadStop && op != clientapi.OpLeadStart && op != clientapi.OpStartRequest &&
+		(op != clientapi.OpLeadInterrupt || h.interrupts == nil) {
+		return nil
+	}
+	if cmd, err := clientapi.DecodeLeadCommand(op, params); err == nil {
+		if receipt := h.lookupReceipt(p, target, op, cmd); receipt != nil {
+			return receipt
 		}
 	}
 	h.m.desk.NoteRefusal(p, conn)
 	return nil
+}
+
+func (h *deskOperations) lookupReceipt(p clientapi.Principal, target, op string, cmd clientapi.LeadCommand) *clientapi.Admitted {
+	var kind deskcontrol.Op
+	switch op {
+	case clientapi.OpLeadStart:
+		kind = deskcontrol.OpStart
+	case clientapi.OpLeadStop:
+		kind = deskcontrol.OpStop
+	case clientapi.OpBrakeStop:
+		kind = deskcontrol.OpBrakeStop
+	case clientapi.OpLeadSend:
+		if h.sends == nil {
+			return nil
+		}
+		kind = deskcontrol.OpSend
+	case clientapi.OpLeadInterrupt:
+		if h.interrupts == nil {
+			return nil
+		}
+		kind = deskcontrol.OpInterrupt
+	default:
+		return nil
+	}
+	old, _ := h.previous(p, commandAdmission(cmd, target, kind), cmd.Card)
+	return old.receipt
 }

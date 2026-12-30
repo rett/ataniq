@@ -1,0 +1,1 @@
+refused: usage --memory-dir is the self-test's own: the sample files stand in for it

@@ -1,0 +1,5 @@
+dir / 0 0 755 20 4096 1690000000 directory
+dir /var 0 0 755 12 4096 1690000000 directory
+dir /var/lib 0 0 755 40 4096 1690000000 directory
+dir /var/lib/ataniq-devlaunch-recordings 0 0 755 4 4096 1690000000 directory
+self /var/lib/ataniq-devlaunch-recordings/alpha absent

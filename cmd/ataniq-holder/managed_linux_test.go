@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -308,9 +309,10 @@ func TestManagedHolder(t *testing.T) {
 	})
 
 	// The installed record's phase must allow a start. activation.Verify refuses
-	// every phase that would fail the holder's check today (release 1 or 2, the
-	// dev launch waiver 1), so the check is defence in depth against a later
-	// phase, and these cases reach it through the activation seam: the refusal
+	// every phase that would fail the holder's check today (1 or 2, in a release
+	// record and a dev launch waiver alike), so the check is defence in depth
+	// against a later phase, and these cases reach it through the activation
+	// seam: the refusal
 	// comes before the instance file, the launch folder and the executables are
 	// opened (they are gone here).
 	t.Run("ActivationPhaseRefusedZeroSteps", func(t *testing.T) {
@@ -342,17 +344,10 @@ func TestManagedHolder(t *testing.T) {
 			}
 			f.expect(codeActivationInvalid, "invalid")
 		})
-		// A dev waiver allows phase 1 only: one with phase 2 is invalid.
-		if !fixtureSigned {
-			t.Run("a waiver with phase 2 is invalid", func(t *testing.T) {
-				f := newMFix(t)
-				f.installActivation(actSpec{unverifiable: true})
-				f.expect(codeActivationInvalid, "invalid")
-			})
-			return
-		}
-		// Phase 2 allows a start: the launch goes on to the end of the checks.
-		t.Run("a record signed with phase 2 reaches not-ready", func(t *testing.T) {
+		// Phase 2 allows a start, in a release record and a dev launch waiver
+		// alike: the launch goes on to the end of the checks. A canary build
+		// refuses the managed line before it reads the record, at any phase.
+		t.Run("a record with phase 2 reaches not-ready", func(t *testing.T) {
 			f := newMFix(t)
 			if f.underTag(f.lineArgs()...) {
 				return
@@ -1405,9 +1400,27 @@ func managedReadOnlyCases(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		line6 := strings.Split(readLauncherSource(t, "testdata/workload-argv.golden"), "\n")[5]
-		if got := strings.NewReplacer("@SANDBOX_INPUTS@", lay.SandboxInputs, "@ROLE@", "demo/lead").Replace(line6); got != want {
+		lines := strings.Split(readLauncherSource(t, "testdata/workload-argv.golden"), "\n")
+		// valueOf is the line after the flag line, the flag's value.
+		valueOf := func(flag string) string {
+			t.Helper()
+			i := slices.Index(lines, flag)
+			if i < 0 || i+1 >= len(lines) {
+				t.Fatalf("the launcher's workload lines %q have no value of %s", lines, flag)
+			}
+			return lines[i+1]
+		}
+		subst := strings.NewReplacer("@SANDBOX_INPUTS@", lay.SandboxInputs, "@ROLE@", "demo/lead")
+		if got := subst.Replace(valueOf(managedprovision.InputsFlag)); got != want {
 			t.Errorf("the launcher's workload line names %q, the holder reads %q", got, want)
+		}
+		// This pins only the golden's recordings line: the value after
+		// --recordings is the layout folder's placeholder and nothing else,
+		// and this build's layout has a folder. What the holder itself gives
+		// RunHolder (the layout's folder below the root) is held by the
+		// RecordingsDir assertion of ReleaseSeamGetsTheLaunch.
+		if got := valueOf("--recordings"); got != "@RECORDINGS@" || lay.RecordingsDir == "" {
+			t.Errorf("the launcher's recordings line is %q (want the placeholder @RECORDINGS@), the layout's folder %q", got, lay.RecordingsDir)
 		}
 		f := newMFix(t)
 		if f.inputsRel != want {

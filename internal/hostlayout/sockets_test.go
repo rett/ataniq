@@ -97,6 +97,7 @@ func TestHostLayoutSocketUnits(t *testing.T) {
 		{l.LauncherUnit, l.LauncherSocket},
 		{l.RenderUnit, l.RenderSocketUnit},
 		{l.RenderWitnessUnit, l.RenderWitnessSocketUnit},
+		{l.RenderEgressUnit, l.RenderEgressSocketUnit},
 	} {
 		stem, ok := strings.CutSuffix(pair.service, ".service")
 		if !ok || pair.socket != stem+".socket" {
@@ -168,10 +169,13 @@ func TestHostLayoutRenderOperatorSocket(t *testing.T) {
 	}
 }
 
+// Each name of the anchor relay and of the egress proxy is set, and no other
+// field has the same value.
 func TestAnchorRelayLayout(t *testing.T) {
 	l := Current()
 	values := reflect.ValueOf(l)
-	for _, name := range []string{"RenderAnchorRelayUser", "RenderAnchorRelayUnit", "RenderAnchorRelaySocketDir", "RenderAnchorPinsPath"} {
+	for _, name := range []string{"RenderAnchorRelayUser", "RenderAnchorRelayUnit", "RenderAnchorRelaySocketDir", "RenderAnchorPinsPath",
+		"RenderEgressUser", "RenderEgressUnit", "RenderEgressSocketUnit"} {
 		value := values.FieldByName(name).String()
 		if value == "" {
 			t.Errorf("missing %s", name)

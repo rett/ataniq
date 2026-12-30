@@ -577,6 +577,9 @@ type pk4LaunchInput struct {
 	Policy   *launchpolicy.Policy
 	Snapshot launchpolicy.Snapshot
 	Intent   launchpolicy.Intent
+	// Only the managed producer supplies the independent pins and file
+	// evidence for the managed policy stages.
+	managed *pk4ManagedCheck
 }
 
 // pk4Agreement is the holder's agreement on the exact spec bytes. Agreement
@@ -655,20 +658,17 @@ func (h *pk4Holder) pk4Recheck(in pk4LaunchInput) (launchpolicy.Verdict, error) 
 	if !slices.Equal(spec.Argv, in.Rendered.Argv) {
 		return bad("argv", errors.New("not the rendered argv"))
 	}
-	env := make(map[string]string, len(spec.Env))
-	for _, e := range spec.Env {
-		env[e.Name] = e.Value
-	}
-	if !maps.Equal(env, in.Rendered.Env) {
+	decoded := pk4DecodedSpec(spec, in.Rendered.Transport)
+	if !maps.Equal(decoded.Env, in.Rendered.Env) {
 		return bad("env", errors.New("not the rendered environment"))
 	}
 	if spec.ProfileDigest != in.Rendered.ProfileDigest {
 		return bad("profile_digest", errors.New("not the rendered profile digest"))
 	}
-	decoded := launchpolicy.Spec{
-		Role: in.Rendered.Role, Transport: in.Rendered.Transport,
-		Argv: slices.Clone(spec.Argv), Env: env, ProfileDigest: spec.ProfileDigest,
+	if in.managed != nil {
+		return in.managed.recheck(h.binding, in, spec, decoded)
 	}
+	decoded.Role = in.Rendered.Role
 	v, r := launchpolicy.Recheck(in.Policy, decoded, in.Snapshot, in.Intent)
 	if r != nil {
 		return launchpolicy.Verdict{}, &pk4RecheckError{Refusal: r}
@@ -676,11 +676,23 @@ func (h *pk4Holder) pk4Recheck(in pk4LaunchInput) (launchpolicy.Verdict, error) 
 	return v, nil
 }
 
+func pk4DecodedSpec(spec wire.LaunchSpec, transport pack.Transport) launchpolicy.Spec {
+	env := make(map[string]string, len(spec.Env))
+	for _, e := range spec.Env {
+		env[e.Name] = e.Value
+	}
+	return launchpolicy.Spec{
+		Role: spec.RegistryID, Transport: transport,
+		Argv: slices.Clone(spec.Argv), Env: env, ProfileDigest: spec.ProfileDigest,
+	}
+}
+
 // pk4Launch sends the launch spec with its digest:
 //
 //  1. before any dial, the bytes are bounded, decoded against the record's
 //     digest, compared with the binding, the snapshot and the rendered spec,
-//     and rechecked with launchpolicy.Recheck on a decoded copy;
+//     and rechecked on a decoded copy. Managed inputs also remeasure
+//     their files and run launchpolicy.RecheckManaged before the dial.
 //  2. the offer and the hello check, as every connection;
 //  3. before the proof, wire.NegotiateLaunchAuth checks the hello's build,
 //     packs, capabilities and spec digest against Want and the bytes: the

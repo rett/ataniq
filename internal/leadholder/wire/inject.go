@@ -1,6 +1,7 @@
 package wire
 
 import (
+	"encoding/json"
 	"unicode"
 	"unicode/utf8"
 )
@@ -13,6 +14,8 @@ const (
 	MaxMessageID = 64
 	// MaxInjectDetail is the longest detail of an [InjectResult], in bytes.
 	MaxInjectDetail = 512
+	// MaxInjectKeys is the largest Keys of an [InjectResult].
+	MaxInjectKeys = 24
 )
 
 // CheckMessageID checks the message id of an inject request: 1 to
@@ -60,7 +63,7 @@ type InjectOutcome string
 // and never an [InjectResult].
 const (
 	// InjectOutcomeNotNow: the lead is not in a state that takes a message,
-	// and nothing was written. Asking again later may work.
+	// and nothing of the message was written. Asking again later may work.
 	InjectOutcomeNotNow InjectOutcome = "not-now"
 	// InjectOutcomeRefused: the message cannot be delivered as it is or to
 	// this lead, and nothing was written.
@@ -77,16 +80,22 @@ type InjectReason string
 
 // The reasons. [InjectReasonNone] goes with [InjectOutcomeSubmitted] only.
 const (
-	InjectReasonNone         InjectReason = ""
-	InjectReasonNotReady     InjectReason = "not-ready"
-	InjectReasonBlocked      InjectReason = "blocked"
+	InjectReasonNone     InjectReason = ""
+	InjectReasonNotReady InjectReason = "not-ready"
+	InjectReasonBlocked  InjectReason = "blocked"
+	// InjectReasonComposer: the composer holds text that the holder does not
+	// remove (it is not the holder's own, or no key is known for this
+	// version), and no byte was written.
+	InjectReasonComposer     InjectReason = "composer"
 	InjectReasonUntested     InjectReason = "untested"
 	InjectReasonText         InjectReason = "text"
 	InjectReasonNotSubmitted InjectReason = "not-submitted"
 	InjectReasonDied         InjectReason = "died"
 )
 
-// InjectWritten says how much of the message reached the lead's input.
+// InjectWritten says how much of the message reached the lead's input. It
+// speaks of this message only: what was written before it to remove earlier
+// text is counted by [InjectResult.Keys].
 type InjectWritten string
 
 // The amounts.
@@ -99,16 +108,26 @@ const (
 
 // InjectResult is the answer of a delivery, carried in an ok [Response]. Each
 // of its three words is from a closed set, and only these combinations are
-// valid (anything else is refused when it is encoded and when it is decoded):
+// valid, each with the keys of the last column (anything else is refused when
+// it is encoded and when it is decoded):
 //
-//	outcome    reason         written
-//	not-now    not-ready      nothing
-//	not-now    blocked        nothing
-//	refused    untested       nothing
-//	refused    text           nothing
-//	uncertain  not-submitted  partial
-//	submitted  (none)         whole
-//	uncertain  died           nothing, partial, whole or unknown
+//	outcome    reason         written                             keys
+//	not-now    not-ready      nothing                             0 to 24
+//	not-now    blocked        nothing                             0 to 24
+//	not-now    composer       nothing                             none
+//	refused    untested       nothing                             none
+//	refused    text           nothing                             none
+//	uncertain  not-submitted  partial                             0 to 24
+//	submitted  (none)         whole                               0 to 24
+//	uncertain  died           nothing, partial, whole or unknown  0 to 24
+//
+// Keys is how many keys were written to remove the holder's own earlier,
+// unsent text before the message, at most [MaxInjectKeys]. The member is
+// written only above 0, so a result without keys is the bytes an earlier
+// build wrote, and a present 0 or null is refused on decode. With keys above 0
+// the word "nothing" of Written says that nothing of this message was written,
+// not that no byte was. A refusal of the message or of the version comes
+// before any key, so "refused" has none.
 //
 // Detail is for a person reading a log: printable ASCII (0x20 to 0x7e), at
 // most [MaxInjectDetail] bytes, and nothing branches on it.
@@ -116,6 +135,7 @@ type InjectResult struct {
 	Outcome InjectOutcome `json:"outcome" wire:"required"`
 	Reason  InjectReason  `json:"reason,omitempty"`
 	Written InjectWritten `json:"written" wire:"required"`
+	Keys    int           `json:"keys,omitempty"`
 	Detail  string        `json:"detail,omitempty"`
 }
 
@@ -127,6 +147,7 @@ var validInject = []struct {
 }{
 	{InjectOutcomeNotNow, InjectReasonNotReady, InjectWrittenNothing},
 	{InjectOutcomeNotNow, InjectReasonBlocked, InjectWrittenNothing},
+	{InjectOutcomeNotNow, InjectReasonComposer, InjectWrittenNothing},
 	{InjectOutcomeRefused, InjectReasonUntested, InjectWrittenNothing},
 	{InjectOutcomeRefused, InjectReasonText, InjectWrittenNothing},
 	{InjectOutcomeUncertain, InjectReasonNotSubmitted, InjectWrittenPartial},
@@ -135,6 +156,36 @@ var validInject = []struct {
 	{InjectOutcomeUncertain, InjectReasonDied, InjectWrittenPartial},
 	{InjectOutcomeUncertain, InjectReasonDied, InjectWrittenWhole},
 	{InjectOutcomeUncertain, InjectReasonDied, InjectWrittenUnknown},
+}
+
+// takesKeys reports whether a valid combination of an [InjectResult] may have
+// keys above 0: every one but a refusal and "composer", which are decided
+// before any key is written. It is the last column of the table there.
+func takesKeys(outcome InjectOutcome, reason InjectReason) bool {
+	return outcome != InjectOutcomeRefused && reason != InjectReasonComposer
+}
+
+// checkInjectMembers refuses what the decoded struct cannot show of the keys
+// member of a response's inject result: a present 0 or null, each of which
+// decodes as an absent member.
+func checkInjectMembers(payload []byte) error {
+	var top map[string]json.RawMessage
+	if json.Unmarshal(payload, &top) != nil {
+		return nil
+	}
+	var inject map[string]json.RawMessage
+	if json.Unmarshal(top["inject"], &inject) != nil {
+		return nil
+	}
+	raw, ok := inject["keys"]
+	if !ok {
+		return nil
+	}
+	var v *int
+	if json.Unmarshal(raw, &v) != nil || v == nil || *v == 0 {
+		return invalidf("keys is present and not a number above 0")
+	}
+	return nil
 }
 
 // CheckInjectDetail checks the detail of an [InjectResult]: at most
@@ -170,8 +221,9 @@ func SanitizeDetail(s string) string {
 }
 
 // Validate reports whether the result is one that the wire carries: each word
-// is in its set, the three together are one of the valid combinations, and
-// the detail fits. The error wraps [ErrInvalid].
+// is in its set, the three together are one of the valid combinations, the
+// keys are ones that combination may have, and the detail fits. The error
+// wraps [ErrInvalid].
 func (r InjectResult) Validate() error {
 	switch r.Outcome {
 	case InjectOutcomeNotNow, InjectOutcomeRefused, InjectOutcomeSubmitted, InjectOutcomeUncertain:
@@ -179,8 +231,8 @@ func (r InjectResult) Validate() error {
 		return invalidf("inject outcome is %q", string(r.Outcome))
 	}
 	switch r.Reason {
-	case InjectReasonNone, InjectReasonNotReady, InjectReasonBlocked, InjectReasonUntested,
-		InjectReasonText, InjectReasonNotSubmitted, InjectReasonDied:
+	case InjectReasonNone, InjectReasonNotReady, InjectReasonBlocked, InjectReasonComposer,
+		InjectReasonUntested, InjectReasonText, InjectReasonNotSubmitted, InjectReasonDied:
 	default:
 		return invalidf("inject reason is %q", string(r.Reason))
 	}
@@ -198,6 +250,12 @@ func (r InjectResult) Validate() error {
 	}
 	if !ok {
 		return invalidf("inject result %q, %q, %q is not a valid combination", string(r.Outcome), string(r.Reason), string(r.Written))
+	}
+	if r.Keys < 0 || r.Keys > MaxInjectKeys {
+		return invalidf("inject keys is %d, want 0 to %d", r.Keys, MaxInjectKeys)
+	}
+	if r.Keys > 0 && !takesKeys(r.Outcome, r.Reason) {
+		return invalidf("inject result %q, %q has keys and takes none", string(r.Outcome), string(r.Reason))
 	}
 	return CheckInjectDetail(r.Detail)
 }

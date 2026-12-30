@@ -110,7 +110,7 @@ func TestWholeFlow(t *testing.T) {
 		"Needs your sign-off (unverified lead data):",
 		"  path: .claude/settings.json",
 		"exec-config: ",
-		"to accept it, add: --accept-path '.claude/settings.json'",
+		"to accept it, add: --accept-path-sha256 " + sha256Hex(".claude/settings.json"),
 		"To sign off the change as a whole, add: --accept-change",
 		"+feature",
 	} {
@@ -121,7 +121,7 @@ func TestWholeFlow(t *testing.T) {
 	if strings.Contains(rev.text, "path: feature.txt") {
 		t.Fatalf("an ordinary path is listed for sign-off:\n%s", rev.text)
 	}
-	if got := acceptArgs(t, rev.text); len(got) != 1 || got[0] != ".claude/settings.json" {
+	if got := acceptArgs(t, rev.text); len(got) != 1 || got[0] != sha256Hex(".claude/settings.json") {
 		t.Fatalf("accept args: %q", got)
 	}
 
@@ -133,17 +133,17 @@ func TestWholeFlow(t *testing.T) {
 	if code != exitRefused || out != "" {
 		t.Fatalf("without the path: exit %d\n%s\n%s", code, out, errb)
 	}
-	if !strings.Contains(errb, "add --accept-path '.claude/settings.json'") || !strings.Contains(errb, "Nothing was moved") {
+	if !strings.Contains(errb, ": .claude/settings.json\n      add --accept-path-sha256 "+sha256Hex(".claude/settings.json")+"\n") || !strings.Contains(errb, "Nothing was moved") {
 		t.Fatalf("stderr:\n%s", errb)
 	}
 	code, _, errb = integrate("--role", testRole, "--branch", "feature", "--target", "main",
 		"--tip", rev.tip, "--digest", rev.digest, "--records", w.records)
-	if code != exitRefused || !strings.Contains(errb, "add --accept-change") || !strings.Contains(errb, "add --accept-path '.claude/settings.json'") {
+	if code != exitRefused || !strings.Contains(errb, "add --accept-change") || !strings.Contains(errb, "add --accept-path-sha256 "+sha256Hex(".claude/settings.json")+"\n") {
 		t.Fatalf("without any sign-off: exit %d\n%s", code, errb)
 	}
 	// An accepted path that is not flagged is a stale list.
 	code, _, errb = integrate(w.integrateArgs(testRole, "feature", "main", rev, ".claude/settings.json", "feature.txt")...)
-	if code != exitRefused || !strings.Contains(errb, "remove --accept-path 'feature.txt'") {
+	if code != exitRefused || !strings.Contains(errb, "a path that was accepted is not flagged in this review: feature.txt\n") {
 		t.Fatalf("stale path: exit %d\n%s", code, errb)
 	}
 

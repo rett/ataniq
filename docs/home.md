@@ -14,6 +14,19 @@ home account can write. Use absolute paths through real directories owned by
 root or the home account. The config and witness certificate must each be a
 regular file with one hard link and write access restricted to its owner.
 
+Put the state directory on ext4 or btrfs. The binding pins the directory and
+the ledger by filesystem identifier (`f_fsid`, which `stat -f -c %i DIR` prints
+in hexadecimal) and inode. Neither changes at a reboot. On btrfs the identifier
+belongs to the subvolume, so a snapshot is another store and is refused. On some
+filesystems, for example xfs, vfat and f2fs, the identifier follows the block
+device number: use a device whose number does not change between boots, or
+another filesystem. `enroll prepare` refuses a filesystem without an
+identifier before it writes anything.
+
+A home enrolled by an earlier version has a
+[version 1 binding](#homes-with-a-version-1-binding), which pins the device
+number instead.
+
 ```json
 {
   "state": "/var/lib/ataniq-home/state",
@@ -80,7 +93,15 @@ activation record; see [Managed serving](#managed-serving).
    source prefix. Run `ataniq-home check --config /etc/ataniq-home/config.json`
    or `ataniq-home serve --check --config /etc/ataniq-home/config.json`.
    Both check retirement and the protected installation directory, construct
-   the endpoint and print `home check ok` without binding a port. The witness's local check also requires its initialized store in step 6.
+   the endpoint and print `home check ok` without binding a port. They also
+   judge the binding when there is one, as `status` does, and read the whole
+   ledger that a valid binding names. A binding that `status` calls `invalid`
+   or `unknown` gives no `home check ok`: the refusal comes with the owner's
+   step. They pass when no binding is configured or none is written yet, so
+   this check still belongs before the enrollment. They write nothing and ask
+   no witness. Because of that they cannot find a state that was restored in
+   place with its older ledger and the same inodes. Only the comparison with the
+   witness at a start or at `observe` finds it. The witness's local check also requires its initialized store in step 6.
 
 5. **Sign the activation record.** Record the witness identity, signing key,
    activation epoch and directory commitment. Keep the owner's signed copy
@@ -147,7 +168,22 @@ activation record; see [Managed serving](#managed-serving).
    Compare the digest before replaying an uncertain submission. Repeating
    finalize at genesis recovers the same binding. Prepared exports and binding
    files use exclusive, atomic publication with Linux `O_TMPFILE` and
-   `/proc/self/fd`.
+   `/proc/self/fd`. On ext4 and btrfs a reboot between prepare and finalize
+   does not matter. On a filesystem whose identifier follows the block device
+   number (xfs, vfat or f2fs, for example) a reboot that changes that number
+   makes resume and finalize refuse with `store identity mismatch`.
+
+   Resume and finalize refuse a ceremony that an earlier version prepared, and
+   change nothing. Keep that root and start the ceremony again in a new empty
+   root. If the witness already registered the request, retire that
+   registration first and enroll at the next epoch.
+
+   A home that an earlier version finished enrolling is another case. If
+   finalize says that its binding file is not at the configured path, check that
+   `binding` in the configuration is right and that the file was not moved.
+   Restore that one file from its backup. Finalize does not write it again.
+   Retire the home and enroll again only if the file is truly lost or was never
+   written.
 
 9. **Observe, interrupt and replace the mirror.** Stop the foreground
    `serve` process to free its listener. Under the home account, run
@@ -199,10 +235,23 @@ activation record; see [Managed serving](#managed-serving).
    `observe --config FILE --events 0 --archive ARCHIVE` and retain the refusal.
    An older home prefix gives `home behind`, an older witness head gives
    `home ahead`, and different digests at the same sequence give `fork`.
-   A plain copy can give `store identity mismatch` before head comparison.
+   A plain copy, a btrfs snapshot or another filesystem at the enrolled path
+   gives `store identity mismatch` before head comparison. A reboot does
+   not on ext4 or btrfs. There a block-level copy of the whole filesystem (an
+   LVM snapshot or a `dd` image) keeps the identifier and the inodes, so this
+   check accepts it, also on another device. Only the head comparison can
+   detect such a copy, and only when it is outdated. Nothing detects a copy at
+   the same head. Only the witness session keeps two from running at once.
    Restoring both sides to the same earlier advance can leave their heads
    equal. The newer independent archive then detects the rollback. Stop on
    unexplained evidence and retain the original files.
+
+   **Reboot check.** This check is the owner's, by hand on the home host. The
+   automated tests only imitate a changed device number. With the writer
+   fenced, note `stat -c %d DIR` and `stat -f -c %i DIR` for the state
+   directory, reboot, and read both again. On btrfs the first number can
+   change. The second must not. Then `ataniq-home status --config FILE` must
+   report `binding=valid`, and the home must start.
 
    **Retire and enroll at epoch 2.** Stop and fence the disposable writer.
    Run `ataniq-home retire --config FILE` and check `retired=true` in local
@@ -273,6 +322,90 @@ a recorded result. A completed comparison shows `last_observation=agree` or
 replay. If observe refuses a home behind, home ahead, fork or retirement, it
 records the reason in `observation.json`. Status then shows
 `last_observation=refused:` followed by that reason.
+
+### Homes with a version 1 binding
+
+A binding that starts with `{"version":1,` pins the device number (`st_dev`)
+in place of the filesystem identifier. It is read as before and never
+rewritten, and the home keeps running for as long as that number stays the
+same. If it changes, every command that reads the binding gives
+`store identity mismatch`. On btrfs a reboot can change it. On other
+filesystems a new disk order or volume activation order can.
+
+There is no command that accepts the new number or converts the binding. The
+old number can no longer tell the enrolled root from a snapshot. Retire a
+version 1 home on btrfs and enroll at the next epoch, before the next reboot if
+you can.
+
+**Before you retire a refused home,** confirm that only the device number
+changed. Retirement cannot be undone, and `store identity mismatch` also covers
+a changed ledger header, wrong keys, the launch log and a replaced path
+component. Compare `stat -c %d DIR` and `stat -c %i DIR` for the state root with
+`RootDevice` and `RootInode` under `Identity` in the binding. Make the same
+comparison for the ledger file, `events.v1.jsonl` in the state root, with
+`LedgerDevice` and `LedgerInode`:
+
+- If either inode differs, do not retire. Keep the root as evidence and
+  reconcile.
+- If a device is the same as in the binding, do not retire either. The number
+  did not change, so something else is wrong.
+- If both inodes match and only the devices differ, the number changed, or a
+  btrfs snapshot or a block-level copy of the whole filesystem (an LVM snapshot
+  or a `dd` image) is at the path. Each has the same inodes, so make sure that
+  the path holds the original before you retire. `findmnt -T DIR` names the
+  mounted device. It must be the original volume: a block-level copy has the
+  same UUID. On btrfs, run `btrfs subvolume show` as root on the subvolume that
+  holds DIR. It prints a `Parent UUID` line for every subvolume. A snapshot's
+  line holds a UUID. A `-` means that the subvolume has none.
+
+A home whose `status` still reports `binding=valid` does not need this check.
+
+To retire the home and enroll again:
+
+1. Stop the home and run `ataniq-home retire --config FILE`. It works although
+   the binding is refused.
+2. Follow **Retire and enroll at epoch 2** in the
+   [owner ceremony](#owner-ceremony) with a new empty state root, new keys and
+   a fresh binding directory.
+3. Keep the old state root, binding directory, keys and markers unchanged as the
+   record of the old pairing.
+
+A reclaim record names the digest of the pinned identity. Version 1 and version
+2 bindings use different digest labels, so their digests always differ.
+
+### Version 2 homes on xfs
+
+A version 2 binding has `RootFilesystem`, `RootInode`, `LedgerFilesystem` and
+`LedgerInode` under `Identity`. On some filesystems the filesystem identifier
+follows the block device number, for example xfs, vfat and f2fs. There a reboot
+that changes that number gives `store identity mismatch`. No command accepts the
+new identifier. This section holds for every such filesystem, not only for xfs.
+On ext4 and btrfs a reboot changes no number, so do not retire a version 2 home
+there for this refusal. When you are not sure which filesystem holds the state
+root, do not retire either: keep the root as evidence and reconcile.
+
+**Before you retire a refused home,** confirm that only the identifier
+changed. Retirement cannot be undone, and `store identity mismatch` also covers
+a changed ledger header, wrong keys, the launch log and a replaced path
+component. Run `printf '%u\n' "0x$(stat -f -c %i DIR)"` for the state root. It
+converts the hexadecimal identifier to the decimal number that the binding
+holds. Run `stat -c %i DIR` too, then make the same two checks for the ledger
+file, `events.v1.jsonl` in the state root. Compare the results with
+`RootFilesystem`, `RootInode`, `LedgerFilesystem` and `LedgerInode`:
+
+- If either inode differs, do not retire. Keep the root as evidence and
+  reconcile.
+- If an identifier is the same as in the binding, do not retire either. The
+  identifier did not change, so something else is wrong.
+- If both inodes match and only the identifiers differ, the block device number
+  changed, or a block-level copy on another device or another filesystem is at
+  the path. Make sure with `findmnt -T DIR` that the path holds the original
+  volume before you retire. Then enroll at the next epoch on a device whose
+  number does not change between boots, or on another filesystem, as described
+  under the configuration.
+
+To retire the home and enroll again, follow the steps in
+[Homes with a version 1 binding](#homes-with-a-version-1-binding).
 
 ## Managed serving
 
@@ -407,7 +540,20 @@ advance is retried and never yielded.
 - A stage of another session, `HomeBehind`, `HomeAhead`, `Fork`,
   `ClaimUncertain`, any refusal of the launch log or `launches.head`, an
   identity mismatch or a retirement: keep the state root and the binding
-  directory as evidence and reconcile; never edit the files by hand.
+  directory as evidence and reconcile; never edit the files by hand. An
+  identity mismatch means a plain copy, a btrfs snapshot or another filesystem
+  at the path, or a key, ledger header, launch log or witness slot that does not
+  match the binding. A version 1 binding, and a version 2 binding on a file
+  system whose identifier follows the block device number (xfs, vfat or f2fs,
+  for example), also give it for a block-level copy on another device and when a
+  reboot changed the device number. Retirement cannot be undone, so make the
+  check in the section for your binding first:
+  [version 1](#homes-with-a-version-1-binding) or
+  [version 2 on xfs](#version-2-homes-on-xfs), which holds for every such file
+  system. A version 2 binding on ext4 or btrfs holds no number that a reboot
+  changes, and does not detect a block-level copy. On those, and whenever you
+  are not sure which filesystem holds the root, do not retire a version 2 home
+  for this refusal: keep the root as evidence and reconcile.
 - A witness inhibited after an unclean stop: follow the
   [authority-host recovery procedure](authority-host-witness.md#storage-error-and-interrupted-publication).
 

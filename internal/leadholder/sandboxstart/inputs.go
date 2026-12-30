@@ -18,6 +18,7 @@ import (
 
 	"ataniq/internal/leadrole"
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // AuthorityTagEnv is the public authority tag in the holder unit's launch
@@ -98,18 +99,22 @@ const (
 //	                        access for group or others: it is the holder's
 //	                        runtime folder. Run makes two folders in it,
 //	                        "report" (the report FIFO's, holding nothing else)
-//	                        and "bound" (resolv.conf and the spec, which the
-//	                        plan binds read-only), removes both when the start
+//	                        and "bound" (resolv.conf, the spec and the files and
+//	                        empty folders of the identity "user", which the plan
+//	                        binds read-only), removes both when the start
 //	                        ends, and clears the leftovers of an earlier holder
 //	                        that was killed, which can only be the names it made.
 //	runtime, runtime_version
 //	                        the epoch's runtime and its pinned version, as the
 //	                        profile takes them.
-//	identity                "root" (the default) or "owner" (the stated
-//	                        fallback), as profile.IdentityMode.
+//	identity                "root" (the default), "user" (a fixed ordinary user
+//	                        with a passwd and a group file and a machine id of
+//	                        the sandbox's own; the host needs a machine id then)
+//	                        or "owner" (the stated fallback), as
+//	                        profile.IdentityMode.
 //	owner_user              the owner's login name, for "owner" only. It is also
 //	                        the user lingering is asked about for assertion 9;
-//	                        when it is empty (the "root" identity) the user is
+//	                        when it is empty (the other identities) the user is
 //	                        System.Username.
 //	executables             "pasta", "bwrap" and "probe": absolute paths of three
 //	                        different regular files that group and others cannot
@@ -176,6 +181,14 @@ type Inputs struct {
 	Terminal         Terminal `json:"terminal"`
 	TimeLimitSeconds int      `json:"time_limit_seconds"`
 
+	// Network names the network policy of the start. It is not a key of the
+	// file, and ReadInputs refuses a file that names it, so no file can choose
+	// a policy. JudgeManaged sets sandboxnet.ManagedPolicy, the one policy of
+	// a managed start. Empty means sandboxnet.PolicyOpen, and Run refuses any
+	// other: the unit of a scratch or canary start has no address filter, so
+	// the name of another policy would be false there.
+	Network sandboxnet.PolicyName `json:"-"`
+
 	// AuthorityTag comes from the daemon through the holder unit environment.
 	AuthorityTag string `json:"-"`
 	// AgentArgv is the agent's command line as seen inside: the first element
@@ -230,6 +243,17 @@ type Executables struct {
 //	instruction_file        the instruction file bound over its place there.
 //	git_identity_dir        the folder that holds the git identity file, named
 //	                        "config", and nothing else (it is bound whole).
+//	git_info_dir            optional, the "user" identity only: a folder of the
+//	                        system's, outside the workspace, that holds the file
+//	                        "exclude" and nothing else. It is bound read-only at
+//	                        the tree's .git/info in place of Ataniq's copy there,
+//	                        so the lines can change with root's inputs and with
+//	                        no write in the workspace. Absent: the copy, and the
+//	                        profile digest is the one it was before the key
+//	                        existed.
+//	git_exclude_sha256      the SHA-256 of that file, 64 lower-case hex digits;
+//	                        given exactly when git_info_dir is. A start whose
+//	                        file differs is refused.
 //	qargi_install           the Qargi install folder.
 //	qargi_records_inside    where the lead's working Qargi records appear inside.
 //	                        The host folder is the layout's own,
@@ -270,6 +294,8 @@ type Sources struct {
 	Seccomp           *Seccomp      `json:"seccomp,omitempty"`
 	ExtraPlaceholders []Placeholder `json:"extra_placeholders,omitempty"`
 	RenderGateDir     string        `json:"render_gate_dir,omitempty"`
+	GitInfoDir        string        `json:"git_info_dir,omitempty"`
+	GitExcludeSHA256  string        `json:"git_exclude_sha256,omitempty"`
 }
 
 // Seccomp names a reviewed BPF file: "file" (absolute), "sha256" (the file's
@@ -429,13 +455,13 @@ func (in Inputs) checkFields() error {
 		return fromProfile(err)
 	}
 	switch in.Identity {
-	case "", string(profile.IdentityRoot):
+	case "", string(profile.IdentityRoot), string(profile.IdentityUser):
 		if in.OwnerUser != "" {
 			return inputsErr("owner_user", "is given for the %q identity only", profile.IdentityOwner)
 		}
 	case string(profile.IdentityOwner):
 	default:
-		return inputsErr("identity", "must be %q or %q", profile.IdentityRoot, profile.IdentityOwner)
+		return inputsErr("identity", "must be %q, %q or %q", profile.IdentityRoot, profile.IdentityUser, profile.IdentityOwner)
 	}
 	if in.TimeLimitSeconds < MinTimeLimitSeconds || in.TimeLimitSeconds > MaxTimeLimitSeconds {
 		return inputsErr("time_limit_seconds", "must be %d to %d", MinTimeLimitSeconds, MaxTimeLimitSeconds)
@@ -445,6 +471,14 @@ func (in Inputs) checkFields() error {
 	}
 	if s := in.Sources.Seccomp; s != nil && !s.ReviewedBPF {
 		return inputsErr("sources.seccomp", "a seccomp file is refused unless the file states \"reviewed_bpf\": true; nothing here reviews a filter")
+	}
+	if d, sum := in.Sources.GitInfoDir, in.Sources.GitExcludeSHA256; d != "" || sum != "" {
+		if !lowerHexSHA256(sum) {
+			return inputsErr("sources.git_exclude_sha256", "must be 64 lower-case hex digits, given together with sources.git_info_dir")
+		}
+		if err := profile.CheckPath("sources.git_info_dir", d); err != nil {
+			return fromProfile(err)
+		}
 	}
 	if d := in.Sources.RenderGateDir; d != "" {
 		if in.Canary {
@@ -473,6 +507,12 @@ const (
 	reportFIFOName = "probe.fifo"
 	boundDirName   = "bound"
 	resolvName     = "resolv.conf"
+	passwdName     = "passwd"
+	groupName      = "group"
+	noSkillsName   = "empty-skills"
+	noInstrName    = "empty-instructions"
+	machineIDName  = "machine-id"
+	noMntName      = "empty-mnt"
 	specDirName    = "spec"
 )
 
@@ -499,11 +539,40 @@ func boundFolder(runtimeRoot, layoutRole string) string {
 	return path.Join(RuntimeFolder(runtimeRoot, layoutRole), boundDirName)
 }
 
-// paths of the two files the plan binds from the bound folder.
+// paths of what the plan binds from the bound folder.
 func boundResolv(runtimeRoot, layoutRole string) string {
 	return path.Join(boundFolder(runtimeRoot, layoutRole), resolvName)
 }
 
+func boundPasswd(runtimeRoot, layoutRole string) string {
+	return path.Join(boundFolder(runtimeRoot, layoutRole), passwdName)
+}
+
+func boundGroup(runtimeRoot, layoutRole string) string {
+	return path.Join(boundFolder(runtimeRoot, layoutRole), groupName)
+}
+
+func boundEmptySkills(runtimeRoot, layoutRole string) string {
+	return path.Join(boundFolder(runtimeRoot, layoutRole), noSkillsName)
+}
+
+func boundEmptyInstruction(runtimeRoot, layoutRole string) string {
+	return path.Join(boundFolder(runtimeRoot, layoutRole), noInstrName)
+}
+
+func boundMachineID(runtimeRoot, layoutRole string) string {
+	return path.Join(boundFolder(runtimeRoot, layoutRole), machineIDName)
+}
+
+func boundEmptyMnt(runtimeRoot, layoutRole string) string {
+	return path.Join(boundFolder(runtimeRoot, layoutRole), noMntName)
+}
+
 func boundSpecDir(runtimeRoot, layoutRole string) string {
 	return path.Join(boundFolder(runtimeRoot, layoutRole), specDirName)
+}
+
+// lowerHexSHA256 says that s is 64 lower-case hex digits.
+func lowerHexSHA256(s string) bool {
+	return len(s) == 64 && strings.Trim(s, "0123456789abcdef") == ""
 }

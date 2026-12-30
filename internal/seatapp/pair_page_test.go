@@ -1,6 +1,8 @@
 package seatapp
 
 import (
+	"io/fs"
+	"path"
 	"regexp"
 	"strings"
 	"testing"
@@ -108,8 +110,10 @@ func TestPageShowsItsOwnWordsAndWarnsOnADifference(t *testing.T) {
 
 // TestScriptsMeetTrustedTypes: the policy requires Trusted Types for script
 // sinks, so the scripts may reach no sink that takes markup, a script address
-// or code: they set text with textContent and nothing else. (This is a check
-// of the source; that the browser accepts the page needs a real browser.)
+// or code: they set text with textContent and nothing else. The scripts are
+// the ones of the embedded assets, the only ones the seat can serve, so a new
+// one is held to the rule by being there. (This is a check of the source; that
+// the browser accepts the page needs a real browser.)
 func TestScriptsMeetTrustedTypes(t *testing.T) {
 	r := newRig(t)
 	csp := r.do("GET", "/pair/", nil, nil).Header().Get("Content-Security-Policy")
@@ -117,11 +121,41 @@ func TestScriptsMeetTrustedTypes(t *testing.T) {
 		t.Fatalf("CSP %q", csp)
 	}
 	sinks := regexp.MustCompile(`innerHTML|outerHTML|insertAdjacentHTML|document\.write|createContextualFragment|srcdoc|\.setAttribute\(|\.src\s*=|\.href\s*=|\.action\s*=|new Function|eval\(|setTimeout\(\s*["']|setInterval\(\s*["']|importScripts|createElement\(\s*["']script|DOMParser|\.text\s*=|\.innerText`)
-	for _, path := range []string{"/static/pair.js", "/static/words.js"} {
-		js := r.do("GET", path, nil, nil).Body.String()
-		if m := sinks.FindString(js); m != "" {
-			t.Errorf("%s reaches the sink %q", path, m)
+	// The one statement that the pattern finds and that is no script sink: it
+	// sets the href of a link, and the path is always one of the seat's own. It
+	// is allowed in this file, in these words, once.
+	allowed := map[string]string{"assets/watch.js": `a.setAttribute("href", path);`}
+	scripts := 0
+	err := fs.WalkDir(assetFS, ".", func(name string, e fs.DirEntry, err error) error {
+		if err != nil || e.IsDir() || path.Ext(name) != ".js" {
+			return err
 		}
+		b, err := fs.ReadFile(assetFS, name)
+		if err != nil {
+			return err
+		}
+		scripts++
+		js := string(b)
+		if ok := allowed[name]; ok != "" {
+			if n := strings.Count(js, ok); n != 1 {
+				t.Errorf("%s holds %q %d times, not once", name, ok, n)
+			}
+			js = strings.Replace(js, ok, "", 1)
+			delete(allowed, name)
+		}
+		if m := sinks.FindString(js); m != "" {
+			t.Errorf("%s reaches the sink %q", name, m)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if scripts == 0 {
+		t.Error("no script in the embedded assets")
+	}
+	if len(allowed) != 0 {
+		t.Errorf("allowed for a script that is not there: %v", allowed)
 	}
 }
 

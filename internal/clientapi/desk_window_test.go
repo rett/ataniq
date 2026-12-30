@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"maps"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -34,6 +35,88 @@ func TestDeskReceiptLaunchEvidence(t *testing.T) {
 				t.Fatalf("expected reconciliation, got %+v, %v", r, err)
 			}
 		})
+	}
+}
+
+// Only the refusal of a send to a locked launch names the uncertain message, and
+// only as a message ID that is not its own.
+func TestDeskReceiptUncertainID(t *testing.T) {
+	const id = "submitted"
+	const unsettled = `"result":"not-done","reason":"unsettled"`
+	long := strings.Repeat("k", 64)
+	for _, tc := range []struct {
+		name, receipt, want string
+		valid               bool
+	}{
+		{"absent", unsettled, "", true},
+		{"one character", unsettled + `,"uncertain_id":"k"`, "k", true},
+		{"64 characters", unsettled + `,"uncertain_id":"` + long + `"`, long, true},
+		{"done", `"result":"done","uncertain_id":"k"`, "", false},
+		{"done, unsettled", `"result":"done","reason":"unsettled","uncertain_id":"k"`, "", false},
+		{"uncertain", `"result":"uncertain","reason":"unsettled","uncertain_id":"k"`, "", false},
+		{"not ready", `"result":"not-done","reason":"not-ready","uncertain_id":"k"`, "", false},
+		{"no reason", `"result":"not-done","uncertain_id":"k"`, "", false},
+		{"empty", unsettled + `,"uncertain_id":""`, "", false},
+		{"null", unsettled + `,"uncertain_id":null`, "", false},
+		{"number", unsettled + `,"uncertain_id":7`, "", false},
+		{"upper case", unsettled + `,"uncertain_id":"K"`, "", false},
+		{"blank", unsettled + `,"uncertain_id":"k k"`, "", false},
+		{"control character", unsettled + `,"uncertain_id":"k\u001b"`, "", false},
+		{"65 characters", unsettled + `,"uncertain_id":"k` + long + `"`, "", false},
+		{"its own", unsettled + `,"uncertain_id":"` + id + `"`, "", false},
+		{"twice", unsettled + `,"uncertain_id":"k","uncertain_id":"k"`, "", false},
+		{"another case", unsettled + `,"Uncertain_id":"k"`, "", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := fmt.Sprintf(`{"command_id":%q,"admission":"a","receipt":{%s}}`, id, tc.receipt)
+			r, err := DecodeDeskReceipt([]byte(raw), id)
+			if tc.valid {
+				if want := (LeadReceipt{Result: "not-done", Reason: SendUnsettled, UncertainID: tc.want}); err != nil || r != want {
+					t.Fatalf("receipt = %+v, %v, want %+v", r, err, want)
+				}
+			} else if r != (LeadReceipt{}) || !errors.Is(err, ErrBadResponse) || !strings.Contains(err.Error(), "Outcome unknown for command "+id) {
+				t.Fatalf("expected reconciliation, got %+v, %v", r, err)
+			}
+		})
+	}
+	// A receipt that names nothing has the bytes it always had.
+	b, err := json.Marshal(LeadReceipt{Result: "not-done", Reason: SendUnsettled, Launch: "l"})
+	if want := `{"result":"not-done","reason":"unsettled","launch":"l"}`; err != nil || string(b) != want {
+		t.Fatalf("encoded %s, %v, want %s", b, err, want)
+	}
+}
+
+func TestDeskStopStatus(t *testing.T) {
+	const launch = "launch/1/0123456789abcdef0123456789abcdef"
+	const base = `{"v":1,"target":"selected","launch":"` + launch + `","window_epoch":3,"expires_at":"2026-11-01T12:00:00Z"}`
+	explicit := strings.Replace(base, "}", `,"coordinator_count":0}`, 1)
+	for _, raw := range []string{base, explicit} {
+		s, err := DecodeDeskStopStatus([]byte(raw), "selected", launch)
+		if err != nil || s.Epoch != 3 || (s.Coordinators != nil) != (raw == explicit) {
+			t.Fatalf("status = %+v, %v", s, err)
+		}
+		if _, err := DecodeDeskWindowStatus([]byte(raw), "selected", launch); err == nil {
+			t.Fatal("root status accepted as seat status")
+		}
+	}
+	for _, bad := range []string{
+		strings.Replace(base, `"v":1`, `"v":2`, 1),
+		strings.Replace(base, "selected", "other", 1),
+		strings.Replace(base, "launch/1/", "launch/2/", 1),
+		strings.Replace(base, launch, "", 1),
+		strings.Replace(base, ":3,", ":0,", 1),
+		strings.Replace(base, "window_epoch", "Window_epoch", 1),
+		strings.Replace(base, "2026-11-01T12:00:00Z", "0001-01-01T00:00:00Z", 1),
+		strings.Replace(base, `,"expires_at":"2026-11-01T12:00:00Z"`, "", 1),
+		strings.Replace(base, "}", `,"window_epoch":3}`, 1),
+		strings.Replace(base, "}", `,"pending_id":""}`, 1),
+		strings.Replace(base, "}", `,"reason":"hidden"}`, 1),
+		strings.Replace(base, "}", `,"coordinator_count":null}`, 1),
+		strings.Replace(base, "}", `,"coordinator_count":-1}`, 1),
+	} {
+		if _, err := DecodeDeskStopStatus([]byte(bad), "selected", launch); !errors.Is(err, ErrBadResponse) {
+			t.Errorf("accepted %s", bad)
+		}
 	}
 }
 
@@ -141,7 +224,7 @@ func TestDeskWindowGrantEvidence(t *testing.T) {
 					(m["approved_card_id"] != nil && (s.ApprovedCardID != approved || s.GrantExpiresAt == nil || s.GrantExpiresAt.Format(time.RFC3339) != expires)) {
 					t.Fatalf("status = %+v, %v", s, err)
 				}
-			} else if !errors.Is(err, ErrBadResponse) || s != (DeskWindowStatus{}) {
+			} else if !errors.Is(err, ErrBadResponse) || !reflect.DeepEqual(s, DeskWindowStatus{}) {
 				t.Fatalf("accepted contradictory status %s", raw)
 			}
 		})

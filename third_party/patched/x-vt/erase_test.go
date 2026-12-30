@@ -96,7 +96,7 @@ func refClearWithScrollback(s *Screen) {
 		for y := 0; y < s.buf.Height(); y++ {
 			line := s.buf.Line(y)
 			if line != nil && !s.isLineEmpty(line) {
-				s.scrollback.Push(line)
+				refPush(s.scrollback, line)
 			}
 		}
 	}
@@ -151,7 +151,7 @@ func refDeleteLine(s *Screen, n int) bool {
 	}
 	refSync(s)
 	if s.scrollback != nil && y == scroll.Min.Y && scroll.Min.X == 0 && scroll.Max.X == s.buf.Width() {
-		s.scrollback.PushN(s.buf, y, min(n, scroll.Max.Y-y))
+		refPushN(s.scrollback, s.buf, y, min(n, scroll.Max.Y-y))
 	}
 	if scroll.Min.X == 0 && scroll.Max.X == s.buf.Width() {
 		s.buf.Buffer.DeleteLineArea(y, n, s.blankCell(), scroll)

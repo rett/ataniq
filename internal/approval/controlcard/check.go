@@ -181,7 +181,8 @@ func (c *checker) start(s *Start, requested time.Time) {
 	c.counter(s.Definition.Revision, "start.definition.revision")
 	c.hex(s.Definition.SHA256, 64, "start.definition.sha256")
 	p := s.Provider
-	c.need(wordIn(p.Name, 32, 0) && wordIn(p.PermissionMode, 32, 0) && wordIn(p.Class, 32, 0), "start.provider names are not words")
+	c.need(wordIn(p.Name, 32, 0) && wordIn(p.Class, 32, 0), "start.provider names are not words")
+	c.need(modeName(p.PermissionMode), "start.provider.permission_mode is not 1 to 32 letters, digits and dashes")
 	c.label(p.Build, "start.provider.build")
 	c.need(p.RemoteControlOff && p.WorkspaceHooksOff && p.HookSettingsReadOnly,
 		"start.provider does not have remote control off, workspace hooks off and hook settings read-only")
@@ -279,4 +280,17 @@ func wordIn(s string, max int, extra byte) bool {
 		}
 	}
 	return true
+}
+
+// modeName reports whether s is 1 to 32 bytes of ASCII letters, digits and
+// dashes. A permission mode is the provider's own name for it, shown as it is
+// spelt, so it can have capitals where the other words cannot.
+func modeName(s string) bool {
+	b := []byte(s)
+	for i := range b {
+		if b[i] >= 'A' && b[i] <= 'Z' {
+			b[i] += 'a' - 'A'
+		}
+	}
+	return wordIn(string(b), 32, 0)
 }

@@ -17,8 +17,21 @@ import (
 
 func hex64(seed string) string { return strings.Repeat(seed, 64/len(seed)) }
 
-// v3Profile is the profile a role of the tests is defined with.
+// v3Profile is the profile a role of the tests is defined with. A
+// coordinator's is the one the golden journal (testdata/v3-base) holds, which
+// the older code filled in.
 func v3Profile(role leadrole.Role) Requested {
+	if role.Kind() == leadrole.KindCoordinator {
+		return olderCoordProfile()
+	}
+	return goodProfile()
+}
+
+// v3LaunchProfile is the profile whose digest the home signs into the launch
+// record of role. The registry takes the digest from the record and does not
+// compare it with the defined profile; the golden journal holds the digest of
+// the empty profile for a coordinator, and keeps it.
+func v3LaunchProfile(role leadrole.Role) Requested {
 	if role.Kind() == leadrole.KindCoordinator {
 		return Requested{}
 	}
@@ -84,7 +97,7 @@ func (g *v3Rig) record(s bindSpec) launchrec.Record {
 		RoleEpoch:          s.epoch,
 		LaunchIntent:       intentOf(s.role, s.epoch),
 		Parent:             s.parent,
-		ProfileDigest:      v3Profile(s.role).Digest(),
+		ProfileDigest:      v3LaunchProfile(s.role).Digest(),
 		BootID:             v3BootA,
 		IssuedBoottimeNS:   1_000_000_000_000 + s.seq*1_000_000,
 		NotAfterBoottimeNS: 1_000_000_000_000 + s.seq*1_000_000 + launchrec.StartWindowNS,

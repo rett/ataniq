@@ -12,7 +12,9 @@ const digestDomain = "ataniq-intake-review-v1"
 
 // Digest returns the hex SHA-256 over a canonical encoding of the base and
 // tip ids, the two ref names, the changes with their flags and the flagged
-// list (the kind, path and pattern of each flag, not its reason text). Every
+// list (the kind, path and pattern of each flag, not its reason text), and,
+// for a review under a policy, whether it is strict and the name of its
+// ordinary list ([Request.OrdinaryID]). Every
 // string is written with its length first, so no lead text can shift a
 // boundary. The commit list is not part of it: base and tip decide it. The
 // digest is the same for two reviews of the same refs at the same
@@ -46,6 +48,17 @@ func (r *Review) Digest() string {
 		writeFlags(str, num, c.Flags)
 	}
 	writeFlags(str, num, r.Flagged)
+	if r.Strict || r.OrdinaryID != "" {
+		// Only a review under a policy writes this part, so that the digest
+		// of every other review is what it was before the part existed.
+		str("policy")
+		strict := uint64(0)
+		if r.Strict {
+			strict = 1
+		}
+		num(strict)
+		str(r.OrdinaryID)
+	}
 	return hex.EncodeToString(h.Sum(nil))
 }
 

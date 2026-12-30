@@ -11,7 +11,7 @@
 //
 // It is pure. It performs no I/O, makes no system call, reads no environment
 // variable and imports only the standard library and the network package of
-// this feature (sandboxnet), whose PastaArgs is a constant list. Every host
+// this feature (sandboxnet), whose policies are constant data. Every host
 // path is a string the caller gives; the checks on those strings are
 // lexical, so the caller resolves symbolic links before it hands a path over,
 // and the checks cannot see what a path will be at run time. Other packages of
@@ -46,6 +46,13 @@
 // package fills it before the lead's first run (the
 // mountpoints package: a copy of the clone's config and of the regular files
 // of .git/info, and an empty hooks folder).
+//
+// In the user mode the inputs may name another source for the info folder
+// ([Inputs.GitInfoDir], the source role [RoleGitInfo]): a folder of the
+// system's, outside the state root, that holds the file exclude and nothing
+// else. The row stays where it is and stays read-only. The digest covers the
+// role, so it tells such a profile from one without the folder, and not the
+// lines of the file: the inputs of the start pin those.
 //
 // What this changes for the lead: the copies of config and info are read-only
 // binds of files the lead cannot write, so the lead cannot change the files
@@ -115,6 +122,36 @@
 // folder to the layout's (the holder of a managed start does), and a scratch
 // start names none.
 //
+// # The identity modes and the passwd file
+//
+// [IdentityRoot], the default, is UID and GID 0 inside; [IdentityOwner] is the
+// owner's own ids; [IdentityUser] is a fixed ordinary user, [UserUID] and
+// [UserGID] with the name [UserName]. In the first two the sandbox shows the
+// host's /etc/passwd and /etc/group. In the user mode the fixed id would be a
+// person of the host there, or nobody at all, so the two rows bind files of the
+// sandbox's own ([Inputs.PasswdFile] and [Inputs.GroupFile], source roles
+// [RolePasswd] and [RoleGroup]) with the fixed content of
+// [IdentityMode.UserFiles]. The digest covers that content. The digest of the
+// other modes is what it was before the user mode existed.
+//
+// The user mode also moves the lead's instruction file and its skills out of
+// the config folder, for a runtime that reads managed ones beside its managed
+// settings ([ManagedPlaces]). A cover in the config folder lies in a folder the
+// lead can write, and a lead with a mount namespace of its own can remove it
+// there; on the read-only root it cannot. The sources are the same inputs. An
+// empty file and an empty folder that the starter makes
+// ([Inputs.EmptyInstruction] and [Inputs.EmptySkills], source roles
+// [RoleEmptyInstructions] and [RoleEmptySkills]) cover the places in the config
+// folder, so that nothing is loaded twice. The digest covers the rows with
+// their roles. A runtime without the two places keeps both in the config
+// folder in every mode.
+//
+// For every runtime the user mode has four places more
+// ([IdentityMode.UserPlaces]): a machine id made for the lead
+// ([LeadMachineID], [Inputs.MachineIDFile], source role [RoleMachineID]), an
+// empty folder at /mnt ([Inputs.EmptyMnt], [RoleEmptyMnt]), and a tmpfs at
+// /var/tmp and at /run/lock. The starter makes the file and the folder.
+//
 // # The git identity is bound as a folder
 //
 // GIT_CONFIG_GLOBAL names [GitIdentityInside], /ataniq/git/config. The row
@@ -128,7 +165,8 @@
 //
 // The managed-settings file and the instruction file stay binds of a single
 // file: the design names only the identity as a folder, and the instruction
-// file lies over a place inside the config folder, which is itself bound. The
+// file lies over a place inside the config folder, which is itself bound, or
+// in the user mode beside the managed settings. The
 // consequence is the one above: a managed-settings or instruction file that
 // Ataniq replaces while the lead runs is seen at the lead's next start, not
 // before.
@@ -162,11 +200,18 @@
 //     order of their targets;
 //   - every environment name, and the value of every variable whose value the
 //     profile defines: the fixed values, PATH, SHELL, the config variable, the
-//     git and Go variables, the managed QARGI_LEAD naming rule and every
-//     extra variable as declared;
+//     git and Go variables, the four proxy variables (HTTPS_PROXY,
+//     https_proxy, NO_PROXY and no_proxy) of a policy with an egress proxy,
+//     the managed QARGI_LEAD naming rule and every extra variable as
+//     declared;
 //   - the SHA-256 of the seccomp file (or "none"), as the caller gives it;
 //   - the SHA-256 of the managed-settings file, as the caller gives it;
-//   - the argument vector of sandboxnet.PastaArgs, the network boundary.
+//   - the network policy (Inputs.NetworkPolicy): its pasta arguments, its name,
+//     its deny and allow lists, its fixed resolver line, and its sentinels with
+//     their port. All of them are constants of the policy, so no address of a
+//     host is in the digest;
+//   - in the user mode, the content of the passwd and the group file, and the
+//     name of the rule that makes the lead's machine id ([MachineIDRule]).
 //
 // # What the digest does not cover
 //
@@ -176,6 +221,8 @@
 //     folder at a source holds, except for the two files whose SHA-256 the
 //     caller gives.
 //   - The role and the project, and the owner's ids and login name.
+//   - The machine id of the user mode: it differs by host and by workspace.
+//     The probe and the holder compare it with the value they expect.
 //   - The values the host terminal or the lead gives: TERM, COLORTERM, LANG
 //     and TZ, the lead identity (QARGI_LEAD), and USER and LOGNAME in owner
 //     mode. Their names are covered.
@@ -183,11 +230,15 @@
 //     of the other folders and files bound from the host (the agent and Qargi
 //     installs, the probe, the spec, the assignment and projection), the
 //     content of the git identity file GIT_CONFIG_GLOBAL names (it can set
-//     hooks and helpers that run), the derived resolv.conf, and the Qargi
-//     records.
+//     hooks and helpers that run), and the Qargi records.
+//   - The content of a resolv.conf derived from the host's, which the policy
+//     open uses. The fixed resolver line of drop-local/1 is covered.
+//   - The card text of the network policy and its revision, which the digest of
+//     the managed inputs file covers.
 //   - What the package does not know: the real state of the host, and what the
-//     resulting sandbox allows. The network argument vector is covered, not
-//     what the network then reaches.
+//     resulting sandbox allows. The network policy is covered as data, not
+//     what the network then reaches, nor whether the workload unit has the
+//     filter that the deny lists are for.
 //
 // So a digest names a profile, not a host: it is the key a qualification
 // record is kept under, and the record says what was checked.
@@ -195,7 +246,10 @@
 // The names a profile may add to the environment are checked against a list
 // of refused names, name endings and name starts (see CheckEnvName). The list
 // is a starting point for the owner to review and extend: it does not claim
-// to name every credential or loader override.
+// to name every credential or loader override. Under a network policy with
+// an egress proxy the profile also refuses an added HTTPS_PROXY, HTTP_PROXY,
+// ALL_PROXY or NO_PROXY, in any case, because the policy sets the proxy
+// itself.
 //
 // Per the owner decision R17, nested sandboxes are allowed for now: the flag
 // set never contains the options that disable user namespaces.

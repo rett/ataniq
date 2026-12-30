@@ -2,6 +2,7 @@ package sessionpane_test
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"image/color"
@@ -288,44 +289,87 @@ func TestSnapshotOverTheLimitFails(t *testing.T) {
 // s; it now hashes each link once. The screen is tried with the links in runs
 // (what a screen of a program has) and with a different link in every cell
 // (the worst a session can make, and a lookup of a link of 2 KiB for every
-// cell). The ceilings are generous, a few times what the digest takes on an
-// idle machine, and the race detector makes the test meaningless.
+// cell).
+//
+// The test holds the digest to no time of its own, which a busy machine
+// changes. It holds it to the time of the same screen without links plus the
+// time to hash each link once with SHA-256, both measured here, on the same
+// machine, in the same rounds, one digest of each in turn, the best of the
+// rounds of each. What the links add is a lookup of each cell's link and the
+// hash of each link once; a digest that hashes the whole link of every cell
+// again takes many times the reference. A busy machine slows both sides of
+// the ratio together. The race detector makes the timing meaningless.
 func TestDigestOfTheWorstCaseScreenIsFast(t *testing.T) {
 	if raceEnabled {
 		t.Skip("the race detector makes the timing meaningless")
 	}
 	cols, rows := sessionpane.MaxCols, sessionpane.MaxRows
 	for _, tc := range []struct {
-		name    string
-		link    func(links []uv.Link, i, cells int) uv.Link
-		ceiling time.Duration
+		name string
+		link func(links []uv.Link, i, cells int) uv.Link
 	}{
-		{"links in runs", func(links []uv.Link, i, cells int) uv.Link { return links[i*len(links)/cells] }, 100 * time.Millisecond},
-		{"a link per cell", func(links []uv.Link, i, cells int) uv.Link { return links[i%len(links)] }, 200 * time.Millisecond},
+		{"links in runs", func(links []uv.Link, i, cells int) uv.Link { return links[i*len(links)/cells] }},
+		{"a link per cell", func(links []uv.Link, i, cells int) uv.Link { return links[i%len(links)] }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := newPane(t, cols, rows, sessionpane.Options{})
 			st := worstCaseState(cols, rows)
 			st.Alt = false
 			sc := &st.Screens[0]
+			links := sc.Links
 			for i := range sc.Cells {
-				sc.Cells[i].Link = tc.link(sc.Links, i, len(sc.Cells))
+				sc.Cells[i].Link = tc.link(links, i, len(sc.Cells))
 			}
-			must(t, sessionpane.SetEmulatorState(p, st))
-			best := time.Hour
+			linked := newPane(t, cols, rows, sessionpane.Options{})
+			must(t, sessionpane.SetEmulatorState(linked, st))
+
+			// The same screen with no link in any cell.
+			sc.Links = nil
+			sc.LinkWait = 0
+			for i := range sc.Cells {
+				sc.Cells[i].Link = uv.Link{}
+			}
+			bare := newPane(t, cols, rows, sessionpane.Options{})
+			must(t, sessionpane.SetEmulatorState(bare, st))
+
 			var d [32]byte
-			for i := 0; i < 5; i++ {
+			bestLinked, bestBare, bestOnce := time.Hour, time.Hour, time.Hour
+			for i := 0; i < digestRounds; i++ {
 				start := time.Now()
-				d = p.Digest()
-				best = min(best, time.Since(start))
+				d = linked.Digest()
+				bestLinked = min(bestLinked, time.Since(start))
+
+				start = time.Now()
+				bare.Digest()
+				bestBare = min(bestBare, time.Since(start))
+
+				start = time.Now()
+				h := sha256.New()
+				for _, l := range links {
+					h.Write([]byte(l.URL))
+					h.Write([]byte(l.Params))
+				}
+				h.Sum(nil)
+				bestOnce = min(bestOnce, time.Since(start))
 			}
-			t.Logf("the digest of %dx%d cells of 64 bytes under 256 links of 2 KiB, %s: %v", cols, rows, tc.name, best)
-			if best > tc.ceiling {
-				t.Errorf("the digest took %v, ceiling %v", best, tc.ceiling)
+			reference := bestBare + bestOnce
+			ratio := float64(bestLinked) / float64(reference)
+			t.Logf("the digest of %dx%d cells of 64 bytes under 256 links of 2 KiB, %s: %v; without links %v, each link hashed once %v; %.2f times the reference (at most %.1f)",
+				cols, rows, tc.name, bestLinked, bestBare, bestOnce, ratio, digestRatio)
+			if ratio > digestRatio {
+				t.Errorf("the digest took %v, %.2f times the %v of the screen without links and each link hashed once (at most %.1f)",
+					bestLinked, ratio, reference, digestRatio)
 			}
-			if p.Digest() != d {
+			if linked.Digest() != d {
 				t.Error("the digest is not stable")
 			}
 		})
 	}
 }
+
+// digestRounds is how many digests of each kind the speed test takes the best
+// of, and digestRatio how many times the reference the digest of the screen
+// with links may take.
+const (
+	digestRounds = 7
+	digestRatio  = 6.0
+)

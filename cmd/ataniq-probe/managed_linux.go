@@ -287,7 +287,11 @@ func runManagedStart(args []string, stderr io.Writer, d managedDeps) int {
 	}
 	cfg := sandboxstart.WorkloadConfig{
 		HookDir: a.HookDir, InputsPath: a.Inputs,
-		Conn: conn, Pinned: dl.Pinned,
+		// A holder path of the start, from the command line only; "" without
+		// the option, which the holder's comparison of the holder paths then
+		// refuses unless the holder names none either.
+		RecordingsDir: a.Recordings,
+		Conn:          conn, Pinned: dl.Pinned,
 		WorkDir: workDir, Self: self, GID: gid,
 		Host: d.host(), Launcher: managedLauncher{d: d},
 	}

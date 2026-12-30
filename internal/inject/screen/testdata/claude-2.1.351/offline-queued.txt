@@ -1,0 +1,24 @@
+
+ ▐▛███▛█   Claude Code v2.1.351
+▝▜██████▀  Sonnet 5.5 with medium effort · API Usage Billing
+ ▝▝   ▝▝   /work/sample
+
+
+❯ say hello
+
+❯ and then say goodbye
+  ⎿  Queued · ctrl+x ctrl+s to send now
+
+
+
+
+
+
+
+✻ Connection refused — a firewall or proxy may be blocking it (ECONNREFUSED) ·
+  retrying in 5s · attempt 4/10
+
+────────────────────────────────────────────────────────────────────────────────
+❯ Press up to edit queued messages
+────────────────────────────────────────────────────────────────────────────────
+  ⏵⏵ accept edits on (shift+tab to cycle) · esc to interrupt

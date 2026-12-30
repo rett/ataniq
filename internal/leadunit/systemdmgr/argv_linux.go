@@ -2,9 +2,11 @@ package systemdmgr
 
 import (
 	"fmt"
+	"net/netip"
 	"os"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"ataniq/internal/leadunit"
@@ -61,7 +63,10 @@ func userManagerGroupArgv() []string {
 // After for a Parent; MemoryMax, MemorySwapMax and TasksMax for Limits; for a
 // bound spec [leadunit.ManagedProperties] (User, Group, Slice, the go-file
 // condition and, for a workload that has one, its one supplementary group, see
-// [managedProperty]) and then the stdio descriptors (see
+// [managedProperty]), for a workload [leadunit.NetworkProperties]
+// (IPAddressDeny and IPAddressAllow, see [networkProperty]; a workload without a
+// network limit and a holder with one are errors here too, whatever
+// [leadunit.Spec.Validate] said), and then the stdio descriptors (see
 // [stdioSlots]); and the description, the working directory, the environment
 // and the command. The user-scope call of an unbound spec carries none of the
 // bound spec's properties and is byte for byte what it always was.
@@ -107,6 +112,18 @@ func startArgv(scope Scope, spec leadunit.Spec, timeout time.Duration) ([]string
 				return nil, err
 			}
 			add(parts...)
+		}
+		if (spec.Bound.Purpose == unitid.Workload) != (spec.Network != nil) {
+			return nil, fmt.Errorf("%w: a workload has a network limit, and only a workload", leadunit.ErrInvalidSpec)
+		}
+		if spec.Network != nil {
+			for _, p := range leadunit.NetworkProperties(*spec.Network) {
+				parts, err := networkProperty(p)
+				if err != nil {
+					return nil, err
+				}
+				add(parts...)
+			}
 		}
 		slots, err := stdioSlots(spec)
 		if err != nil {
@@ -302,6 +319,51 @@ func managedProperty(p leadunit.Property) ([]string, error) {
 		}
 	}
 	return nil, fmt.Errorf("systemdmgr: no bus rendering for managed property %s=%q", p.Name, p.Value)
+}
+
+// networkProperty renders one of [leadunit.NetworkProperties] as the name, the
+// signature and the value the bus takes: IPAddressDeny and IPAddressAllow are
+// lists of prefixes, "a(iayu)", each entry the address family, the address as
+// an array of bytes and the prefix length (see [prefixWords]). The value is
+// parsed again: a property this table does not know, an empty value and a value
+// that is not single blanks between canonical prefixes, none repeated, are
+// errors, as for [fixedProperty], whatever [leadunit.Spec.Validate] said.
+func networkProperty(p leadunit.Property) ([]string, error) {
+	switch p.Name {
+	case "IPAddressDeny", "IPAddressAllow":
+		if words, ok := prefixWords(p.Value); ok {
+			return append([]string{p.Name, "a(iayu)"}, words...), nil
+		}
+	}
+	return nil, fmt.Errorf("systemdmgr: no bus rendering for network property %s=%q", p.Name, p.Value)
+}
+
+// prefixWords renders a list of prefixes as the words of an a(iayu): the number
+// of entries, then for each the address family (AF_INET or AF_INET6), the
+// number of address bytes, each byte in decimal and the prefix length, so
+// 10.0.0.0/8 is "2 4 10 0 0 0 8".
+func prefixWords(list string) ([]string, bool) {
+	entries := strings.Split(list, " ")
+	words := []string{strconv.Itoa(len(entries))}
+	seen := make(map[netip.Prefix]bool, len(entries))
+	for _, e := range entries {
+		p, err := netip.ParsePrefix(e)
+		if err != nil || p != p.Masked() || p.String() != e || p.Addr().Is4In6() || seen[p] {
+			return nil, false
+		}
+		seen[p] = true
+		family := syscall.AF_INET6
+		if p.Addr().Is4() {
+			family = syscall.AF_INET
+		}
+		addr := p.Addr().AsSlice()
+		words = append(words, strconv.Itoa(family), strconv.Itoa(len(addr)))
+		for _, b := range addr {
+			words = append(words, strconv.Itoa(int(b)))
+		}
+		words = append(words, strconv.Itoa(p.Bits()))
+	}
+	return words, true
 }
 
 // parentFromBindsTo reads the BindsTo value of a show answer, a list of unit

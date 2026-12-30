@@ -65,6 +65,16 @@
 // real state as it is. After 1 s without a point the client gets a
 // snapshot-waiting notice, once, and the wait goes on.
 //
+// A lead that hangs inside a control sequence never comes to a point. So a
+// viewer that has waited 5 s gets a still picture, once in each wait: a
+// Snapshot of the screen as it stands, with its Modes, Size, State and Role and
+// no Check. The client does not follow it, so no output, check or change comes
+// after it. At the next point the client gets a resync notice and a fresh
+// snapshot, but not before the picture was written out. A writer gets no still
+// picture, because it would type at a screen that stands still, and the
+// recorder gets none, because a recording holds only screens that output can
+// follow.
+//
 // # Fan-out
 //
 // The session calls one subscriber for each chunk, under its output lock. The
@@ -118,15 +128,17 @@
 // SetStart refuses there. The holder's command moves it with [Server.SetStart],
 // which allows only the steps of [wire.StartStepAllowed]: a phase is never
 // skipped, repeated or taken back, and nothing follows released or refused.
-// Nothing in this package reads the phase to decide anything. Two optional
+// A first spec agreement can be published only while waiting. The optional
 // callbacks of Config tell the command what the control socket saw.
 // DaemonProven is called once per kind in the server's life: ProvenProof at the
 // first verified proof, ProvenAgreement after the first agreed spec's ok answer
 // was written in full; a refused proof, a refused spec and a failed write tell
-// nothing. StatusServed is called after each ok status answer of an
+// nothing to DaemonProven. LaunchPending brackets the first ACK attempt.
+// LaunchAgreed gives the command that agreement's exact bytes before
+// ProvenAgreement. StatusServed is called after each ok status answer of an
 // authenticated daemon was written in full, with the phase that answer carried
-// (and not for a refusal, another operation or a write that failed). All three
-// run on the connection's goroutine, after the write, with no lock of the
+// (and not for a refusal, another operation or a write that failed). All
+// run on the connection's goroutine with no lock of the
 // server held and the connection's control slot held, so a callback returns
 // quickly and may call SetStart. The status callback is the holder's only
 // evidence of the write: it says nothing about whether the daemon read the
@@ -137,12 +149,13 @@
 // The control socket's inject operation is the only way to the injection, and
 // the attach socket has none. What the service does with it depends on the
 // build. A release build answers disabled and never looks at the request's
-// text. A build with the ataniq_canary tag answers disabled too, unless
-// [Config] was given a Deliverer (the gate): with one, a request for this
-// epoch with a message id and a text is delivered, one at a time (a second
-// request while one runs is busy), within [InjectTimeout], and answered ok with
-// the deliverer's result, or with uncertain, died, unknown when the deliverer
-// panics, outlasts the time or returns a result the wire cannot carry. So a
+// text. A build with the ataniq_canary or the ataniq_devlaunch tag answers
+// disabled too, unless [Config] was given a Deliverer (the gate): with one, a
+// request for this epoch with a message id and a text is delivered, one at a
+// time (a second request while one runs is busy), within [InjectTimeout], and
+// answered ok with the deliverer's result, or with uncertain, died, unknown
+// when the deliverer panics, outlasts the time or returns a result the wire
+// cannot carry. So a
 // refusal of inject always means that nothing was written. A deliverer that
 // outlasts the time keeps the gate shut until it returns. The two inject events
 // carry the message id, the command id and the SHA-256 of the text, never the
@@ -204,15 +217,24 @@ const (
 	DefaultStall            = 30 * time.Second
 	DefaultOverflowWindow   = 10 * time.Second
 	DefaultSnapshotNotice   = time.Second
+	DefaultSnapshotStill    = 5 * time.Second
 	DefaultSnapshotHold     = 150 * time.Millisecond
 	DefaultFlushWait        = 2 * time.Second
 	DefaultPollInterval     = 100 * time.Millisecond
 
 	// maxControlConns bounds the control requests handled at once.
 	maxControlConns = 8
-	// snapshotPoll is how often a client that waits for a snapshot point is
-	// looked at when no output arrives.
+	// snapshotPoll is how often a client that waits for a snapshot point, or a
+	// viewer whose check is due and waits for a quiet point, is looked at when
+	// no output arrives.
 	snapshotPoll = 10 * time.Millisecond
+
+	// answerWait is the longest the end of a session waits for the control
+	// answers that are owed, so that a caller that does not read cannot hold it
+	// up. A managed holder gives its viewers 500 ms for their last frames and
+	// the whole service 750 ms to return (cmd/ataniq-holder); this wait runs
+	// beside the first and is below both, so neither bound changes.
+	answerWait = 250 * time.Millisecond
 	// eventQueue is the length of the event queue.
 	eventQueue = 512
 	// maxCmdline is the most bytes of /proc/PID/cmdline that are kept.
@@ -294,6 +316,17 @@ type Config struct {
 	// it must return quickly, and may call SetStart. It carries a kind and
 	// nothing else. New refuses it without a LaunchAuth.
 	DaemonProven func(kind ProvenKind)
+	// LaunchPending lets the start link hold a dial while the first
+	// authenticated, validated spec is being acknowledged. It receives
+	// the admission deadline and returns a completion callback, called
+	// even on a failed write. Neither callback conveys agreement.
+	// Both run under the same callback rules as DaemonProven.
+	LaunchPending func(time.Time) func()
+	// LaunchAgreed receives the authenticated binding, the requirements
+	// negotiated against this holder's hello and the exact payload as an
+	// immutable string. Called once after a full OK write, under the same
+	// callback rules as DaemonProven. The payload must never be logged.
+	LaunchAgreed func(wire.LaunchBinding, wire.LaunchRequirements, string)
 	// StatusServed, when set, is told after every ok status answer of an
 	// authenticated daemon was written in full, with the phase the written
 	// answer carried. It is the holder's only evidence of the write and says
@@ -314,8 +347,16 @@ type Config struct {
 	// locks, the release would run between them and miss the handshake.
 	afterTicketTake func()
 
+	// beforeAnswer is a test seam: a control connection calls it after a
+	// request was carried out or refused and before its answer is written,
+	// with no lock held.
+	beforeAnswer func()
+	// answerWait replaces the constant of the same name in a test.
+	answerWait time.Duration
+
 	// InjectConfig is the injection's seam: empty in a release build, and in
-	// a build with the ataniq_canary tag the deliverer that opens the gate.
+	// a build with the ataniq_canary or the ataniq_devlaunch tag the
+	// deliverer that opens the gate.
 	InjectConfig
 
 	// TicketLifetime is how long a registered ticket stays valid.
@@ -334,15 +375,25 @@ type Config struct {
 	// SnapshotNotice is the time without a snapshot point after which a
 	// client gets a snapshot-waiting notice.
 	SnapshotNotice time.Duration
+	// SnapshotStill is the time without a snapshot point after which a viewer
+	// gets a still picture of the screen, when the parser is inside a
+	// sequence. It runs beside SnapshotNotice.
+	SnapshotStill time.Duration
 	// SnapshotHold is how long, with mode 2026 set, a snapshot waits after the
 	// parser first became quiescent.
 	SnapshotHold time.Duration
-	// FlushWait is how long a client that is being disconnected gets to take
-	// its last frames (a final notice, the Exit record) before its connection
-	// is closed.
+	// FlushWait is how long a client gets at the end of the session to take its
+	// last frames (the Exit record) before its connection is closed.
 	FlushWait time.Duration
+	// NoticeWait is how long a client that the service removes before the end
+	// of the session gets to take its final notice before its connection is
+	// closed; zero means FlushWait. It never holds up the end of the service,
+	// nor a drain that names the client's desk connection: both close the
+	// connection themselves.
+	NoticeWait time.Duration
 	// PollInterval is how often the lifetime facts are read while clients
-	// are attached.
+	// are attached. With only the holder's own recorder attached they are
+	// read at the recorder's slower wakes instead (record_linux.go).
 	PollInterval time.Duration
 	// QueueBytes bounds a client's output queue; the default is [QueueBytes].
 	QueueBytes int
@@ -368,8 +419,9 @@ func (c *Config) withDefaults() {
 		{&c.TicketLifetime, DefaultTicketLifetime}, {&c.CheckInterval, DefaultCheckInterval},
 		{&c.HandshakeTimeout, DefaultHandshakeTimeout}, {&c.Stall, DefaultStall},
 		{&c.OverflowWindow, DefaultOverflowWindow}, {&c.SnapshotNotice, DefaultSnapshotNotice},
-		{&c.SnapshotHold, DefaultSnapshotHold}, {&c.FlushWait, DefaultFlushWait},
-		{&c.PollInterval, DefaultPollInterval},
+		{&c.SnapshotStill, DefaultSnapshotStill}, {&c.SnapshotHold, DefaultSnapshotHold},
+		{&c.FlushWait, DefaultFlushWait}, {&c.PollInterval, DefaultPollInterval},
+		{&c.answerWait, answerWait},
 	} {
 		if *d.p <= 0 {
 			*d.p = d.v
@@ -428,6 +480,7 @@ type Server struct {
 	unjoined    []*client // bound viewers taken out whose sender may not have returned (drain_linux.go)
 	handshaking int
 	controlBusy int
+	answering   int // control requests being carried out or answered (oweAnswer)
 	conns       map[net.Conn]struct{}
 	closed      bool // teardown began: nothing new is accepted
 	finishing   bool // the session is over
@@ -436,11 +489,12 @@ type Server struct {
 	inj injectState
 
 	// start is the start status of a holder with a LaunchAuth, under mu; the
-	// zero value of a server without one is never read. The two Onces make
-	// each kind of Config.DaemonProven fire once.
+	// zero value of a server without one is never read. Only one connection
+	// can be writing the first agreement. Never hold mu over a write.
 	start           wire.StartStatus
 	provenProofOnce sync.Once
-	provenAgreeOnce sync.Once
+	agreeing        bool
+	agreed          bool
 
 	// The emulator state the clients were told of.
 	lastModes    sessionpane.ModeSet
@@ -466,7 +520,7 @@ type Server struct {
 	served       atomic.Bool
 	wg           sync.WaitGroup
 	kick         chan struct{}
-	gone         chan struct{} // a client left while the session is over
+	gone         chan struct{} // the session is over, and the last client left or the last owed answer was settled
 
 	evMu     sync.RWMutex
 	evClosed bool
@@ -568,8 +622,10 @@ func New(cfg Config) (*Server, error) {
 
 // Serve accepts connections until the session is over or Close is called. When
 // the session is over, every client gets a State and an Exit frame and is
-// closed, the sockets are removed and Serve returns nil. A call to Close makes
-// it return too. Serve may be called once.
+// closed, a control request that was carried out gets its answer (the wait for
+// a caller that does not read is short), the sockets are removed and Serve
+// returns nil. A call to Close makes it return too, without these waits. Serve
+// may be called once.
 func (s *Server) Serve() error {
 	if !s.served.CompareAndSwap(false, true) {
 		return errors.New("serve: Serve was called already")
@@ -730,6 +786,7 @@ const (
 	cntSnapshotsTaken   = "snapshots_taken"
 	cntSnapshotErrors   = "snapshot_errors"
 	cntSnapshotWaiting  = "snapshot_waiting_notices"
+	cntStillPictures    = "still_pictures"
 	cntResyncs          = "resyncs"
 	cntTooSlow          = "too_slow_disconnects"
 	cntStalled          = "stalled_disconnects"

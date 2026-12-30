@@ -482,7 +482,7 @@ func TestAFailedFinalRecordLeavesNoTemporaryFile(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(dir, FinalName, "x"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeFinal(dir, &FinalRecord{Version: FinalVersion}); err == nil {
+	if err := writeFinal(dir, &FinalRecord{Version: FinalVersion}, openFinalDir); err == nil {
 		t.Fatal("writeFinal replaced a folder")
 	}
 	ents, err := os.ReadDir(dir)
@@ -493,8 +493,108 @@ func TestAFailedFinalRecordLeavesNoTemporaryFile(t *testing.T) {
 		t.Errorf("the folder holds %v after the failure", ents)
 	}
 	// No folder at all: the creation fails.
-	if err := writeFinal(filepath.Join(dir, "nope"), &FinalRecord{}); err == nil {
+	if err := writeFinal(filepath.Join(dir, "nope"), &FinalRecord{}, openFinalDir); err == nil {
 		t.Error("writeFinal to a missing folder succeeded")
+	}
+}
+
+type finalDirStub struct {
+	syncErr, closeErr error
+	calls             []string
+}
+
+func (d *finalDirStub) Sync() error {
+	d.calls = append(d.calls, "sync")
+	return d.syncErr
+}
+
+func (d *finalDirStub) Close() error {
+	d.calls = append(d.calls, "close")
+	return d.closeErr
+}
+
+func TestFinalReportsDurabilityFailuresAndKeepsTheRecord(t *testing.T) {
+	openErr := errors.New("open failed")
+	syncErr := errors.New("sync failed")
+	closeErr := errors.New("close failed")
+	eventErr := errors.New("event sync failed")
+	for _, tc := range []struct {
+		name                                 string
+		openErr, syncErr, closeErr, eventErr error
+	}{
+		{name: "open directory", openErr: openErr},
+		{name: "sync directory", syncErr: syncErr},
+		{name: "close directory", closeErr: closeErr},
+		{name: "sync events", eventErr: eventErr},
+		{name: "multiple", syncErr: syncErr, closeErr: closeErr, eventErr: eventErr},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnv(t)
+			dir := &finalDirStub{syncErr: tc.syncErr, closeErr: tc.closeErr}
+			path := filepath.Join(e.stateDir, FinalName)
+			s := e.start("say LAST; exit 3", func(c *Config) {
+				c.openFinalDir = func(name string) (syncCloser, error) {
+					if _, err := os.Stat(path); err != nil || name != e.stateDir {
+						t.Errorf("open %q after rename: %v", name, err)
+					}
+					if tc.openErr != nil {
+						return nil, tc.openErr
+					}
+					return dir, nil
+				}
+				c.syncEvents = func() error {
+					if tc.eventErr != nil {
+						return tc.eventErr
+					}
+					return e.log.Sync()
+				}
+			})
+			waitDone(t, s)
+			rec, err := s.Final()
+			for _, cause := range []error{tc.openErr, tc.syncErr, tc.closeErr, tc.eventErr} {
+				if cause != nil && !errors.Is(err, cause) {
+					t.Errorf("Final error %v does not include %v", err, cause)
+				}
+			}
+			if tc.openErr == nil && strings.Join(dir.calls, " ") != "sync close" {
+				t.Errorf("directory calls %v", dir.calls)
+			}
+			wantReason := ""
+			if tc.openErr != nil || tc.syncErr != nil || tc.closeErr != nil {
+				wantReason = "final-record-failed"
+				if err == nil || !strings.Contains(err.Error(), "durability uncertain") {
+					t.Errorf("missing directory diagnostic: %v", err)
+				}
+			}
+			exits := eventsNamed(e.events(), eventlog.EventExit)
+			if len(exits) != 1 || exits[0].Reason != wantReason {
+				t.Errorf("exit events %+v, want reason %q", exits, wantReason)
+			}
+			var wantLogErrors uint64
+			if tc.eventErr != nil {
+				wantLogErrors = 1
+				if err == nil || !strings.Contains(err.Error(), "sync the event log") {
+					t.Errorf("missing event log diagnostic: %v", err)
+				}
+			}
+			if got := s.Counters()["log_errors"]; got != wantLogErrors {
+				t.Errorf("log_errors = %d, want %d", got, wantLogErrors)
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			var disk FinalRecord
+			if err := json.Unmarshal(data, &disk); err != nil {
+				t.Fatal(err)
+			}
+			if !reflect.DeepEqual(disk, rec) {
+				t.Error("final.json differs from Final")
+			}
+			if rec.Facts.Status == nil || rec.Facts.Status.Status != 3 || !strings.Contains(rec.Screen.Text, "LAST") {
+				t.Error("Final lost the exit status or screen")
+			}
+		})
 	}
 }
 

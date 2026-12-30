@@ -6,6 +6,8 @@ step base.account.render-witness ataniq-render-witness-dev
   run: useradd --system --user-group --no-create-home --home-dir / --shell @nologin@ ataniq-render-witness-dev
 step base.account.render-anchor-relay ataniq-render-anchor-relay-dev
   run: useradd --system --user-group --no-create-home --home-dir / --shell @nologin@ ataniq-render-anchor-relay-dev
+step base.account.render-egress ataniq-render-egress-dev
+  run: useradd --system --user-group --no-create-home --home-dir / --shell @nologin@ ataniq-render-egress-dev
 step base.folder.render-packs /etc/ataniq-devlaunch/render-packs
   run: install -d -o root -g root -m 0755 /etc/ataniq-devlaunch/render-packs
 step base.folder.render-state /var/lib/ataniq-devlaunch-render
@@ -129,3 +131,42 @@ step base.unit.render-anchor-relay /etc/systemd/system/ataniq-dev-render-anchor-
   | SocketBindDeny=any
   | SocketBindAllow=ipv4:tcp:19443
   | SocketBindAllow=ipv6:tcp:19443
+step base.unit.render-egress-socket /etc/systemd/system/ataniq-dev-render-egress.socket
+  file: /etc/systemd/system/ataniq-dev-render-egress.socket root root 0644
+  | [Unit]
+  | Description=Ataniq egress proxy socket
+  | 
+  | [Socket]
+  | ListenStream=127.0.0.1:841
+  | FileDescriptorName=ataniq-render-egress
+  | Accept=no
+  | Service=ataniq-dev-render-egress.service
+  | IPAddressDeny=any
+  | IPAddressAllow=127.0.0.1
+  | 
+  | [Install]
+  | WantedBy=sockets.target
+step base.unit.render-egress /etc/systemd/system/ataniq-dev-render-egress.service
+  file: /etc/systemd/system/ataniq-dev-render-egress.service root root 0644
+  | [Unit]
+  | Description=Ataniq egress proxy
+  | Requires=ataniq-dev-render-egress.socket
+  | After=ataniq-dev-render-egress.socket
+  | 
+  | [Service]
+  | Type=exec
+  | User=ataniq-render-egress-dev
+  | Group=ataniq-render-egress-dev
+  | Sockets=ataniq-dev-render-egress.socket
+  | ExecStart=/usr/lib/ataniq-devlaunch/ataniq-render-devlaunch egress
+  | NoNewPrivileges=yes
+  | Restart=no
+  | ProtectSystem=strict
+  | ProtectHome=yes
+  | PrivateTmp=yes
+  | PrivateDevices=yes
+  | CapabilityBoundingSet=
+  | AmbientCapabilities=
+  | RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+  | IPAddressDeny=localhost link-local multicast 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 fc00::/7
+  | SocketBindDeny=any

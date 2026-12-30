@@ -1,0 +1,24 @@
+
+ ▐▛███▛█   Claude Code v2.1.351
+▝▜██████▀  Sonnet 5.5 with medium effort · API Usage Billing
+ ▝▝   ▝▝   /work/sample
+
+
+
+
+
+
+
+                                                            ◐ medium · /effort
+────────────────────────────────────────────────────────────────────────────────
+❯ 
+────────────────────────────────────────────────────────────────────────────────
+  ! for shell mode      esc twice to clear input       ctrl+shift+_ to undo
+  / for commands        shift+tab to cycle modes       ctrl+z to suspend
+  @ for file paths      ctrl+o to see full transcript  ctrl+v to paste images
+  /btw for side         ctrl+t to toggle tasks         alt+p to switch model
+  question              backslash (\) then enter to    ctrl+s to stash prompt
+  shift+← to select     add a line                     ctrl+g to edit in
+  text                                                 $EDITOR
+  ctrl+] to open the                                   /keybindings to
+  link at the cursor                                   customize

@@ -641,19 +641,21 @@ func TestN4(t *testing.T) {
 		wantRefused(t, peer, r)
 
 		// A token whose parent is no live control stream.
-		d.gate.grant("orphan", ViewGrant{Parent: ConnID{1}, Target: "a"})
+		d.gate.grant("orphan", ViewGrant{Parent: ConnID{1}, Target: "a", Launch: "L1"})
 		peer, r = open(t, d, alice, openView("orphan"))
 		wantRefused(t, peer, r)
 
 		control, r := open(t, d, alice, openControl)
 		wantOpened(t, r, KindControl)
 		parent := d.gate.opened()[0].id
-		d.gate.grant("tok", ViewGrant{Parent: parent, Target: "a"})
-		d.gate.grant("empty", ViewGrant{Parent: parent})
+		d.gate.grant("tok", ViewGrant{Parent: parent, Target: "a", Launch: "L1"})
+		d.gate.grant("empty", ViewGrant{Parent: parent, Launch: "L1"})
+		d.gate.grant("unbound", ViewGrant{Parent: parent, Target: "a"})
 
-		// A token without a target, a token of another principal's parent and a
-		// control stream as a parent's parent.
+		// Refuse a missing target or launch and another principal's parent.
 		peer, r = open(t, d, alice, openView("empty"))
+		wantRefused(t, peer, r)
+		peer, r = open(t, d, alice, openView("unbound"))
 		wantRefused(t, peer, r)
 		peer, r = open(t, d, bob, openView("tok"))
 		wantRefused(t, peer, r)
@@ -664,7 +666,7 @@ func TestN4(t *testing.T) {
 		view, r := open(t, d, alice, openView("tok"))
 		wantOpened(t, r, KindViewStream)
 		v := <-d.view
-		if v.Parent() != parent || v.Target() != "a" || v.ID() == parent || v.ID().IsZero() {
+		if v.Parent() != parent || v.Target() != "a" || v.Launch() != "L1" || v.ID() == parent || v.ID().IsZero() {
 			t.Fatalf("view stream = parent %v target %q id %v", v.Parent(), v.Target(), v.ID())
 		}
 		if err := v.Send([]byte(`{"frame":"screen","text":"x"}`)); err != nil {
@@ -679,7 +681,7 @@ func TestN4(t *testing.T) {
 			}
 		}
 		// A view stream is no parent: its ID is not a live control stream.
-		d.gate.grant("grandchild", ViewGrant{Parent: v.ID(), Target: "a"})
+		d.gate.grant("grandchild", ViewGrant{Parent: v.ID(), Target: "a", Launch: "L1"})
 		peer, r = open(t, d, alice, openView("grandchild"))
 		wantRefused(t, peer, r)
 		control.c.Close()
@@ -689,7 +691,7 @@ func TestN4(t *testing.T) {
 		d := newDesk(t, alice)
 		_, r := open(t, d, alice, openControl)
 		wantOpened(t, r, KindControl)
-		d.gate.grant("tok", ViewGrant{Parent: d.gate.opened()[0].id, Target: "a"})
+		d.gate.grant("tok", ViewGrant{Parent: d.gate.opened()[0].id, Target: "a", Launch: "L1"})
 		view, r := open(t, d, alice, openView("tok"))
 		wantOpened(t, r, KindViewStream)
 		view.send(n4Read("conversation.read"))
@@ -708,8 +710,8 @@ func TestN4(t *testing.T) {
 		control, r := open(t, d, alice, openControl)
 		wantOpened(t, r, KindControl)
 		parent := d.gate.opened()[0].id
-		d.gate.grant("one", ViewGrant{Parent: parent, Target: "a"})
-		d.gate.grant("two", ViewGrant{Parent: parent, Target: "b"})
+		d.gate.grant("one", ViewGrant{Parent: parent, Target: "a", Launch: "L1"})
+		d.gate.grant("two", ViewGrant{Parent: parent, Target: "b", Launch: "L1"})
 		var views []*deskPeer
 		var ctxs []context.Context
 		for _, tok := range []string{"one", "two"} {
@@ -890,7 +892,7 @@ func TestN4(t *testing.T) {
 			d := newDesk(t)
 			control, r := open(t, d, alice, openControl)
 			wantOpened(t, r, KindControl)
-			d.gate.grant("tok", ViewGrant{Parent: d.gate.opened()[0].id, Target: "a"})
+			d.gate.grant("tok", ViewGrant{Parent: d.gate.opened()[0].id, Target: "a", Launch: "L1"})
 			view, r := open(t, d, alice, openView("tok"))
 			wantOpened(t, r, KindViewStream)
 			// The control stream is pinged and echoed, so that only the view

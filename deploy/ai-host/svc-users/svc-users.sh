@@ -147,7 +147,7 @@ KIND_TABLE='1|finding|DuplicateUID|a service account has the same user number as
 6|finding|ServiceAccountHasShell|a service account has a login shell. Set its shell to nologin, so nothing can log in as it.
 7|finding|ServiceAccountHasPassword|a service account has a password field that is neither * nor ! (a hash, an empty field, or no shadow entry at all). Lock it, so no password can ever open it.
 8|finding|LingerOn|a service account is set to linger, so systemd keeps a user manager of its own running. Turn lingering off for it.
-9|finding|ServiceAccountMissing|ataniq-home, ataniqd, ataniq-render, ataniq-render-witness or ataniq-render-anchor-relay does not exist. Create the account, as the install steps say.
+9|finding|ServiceAccountMissing|ataniq-home, ataniqd, ataniq-render, ataniq-render-witness, ataniq-render-anchor-relay or ataniq-render-egress does not exist. Create the account, as the install steps say.
 10|finding|HolderWithoutWorkload|a project has a holder account without its workload account, or the reverse (the two numbers NN pair them). Create the missing one, or remove the other.
 11|finding|UnknownServiceAccount|an account has a name that starts with ataniq and is none of the accounts of this layout. Remove it, or rename it, so every account of the prefix is accounted for.
 12|finding|PrimaryGroupNotOwn|a service account'\''s primary group is not its own group of the same name. Make the account'\''s primary group its own.
@@ -159,7 +159,7 @@ KIND_TABLE='1|finding|DuplicateUID|a service account has the same user number as
 18|finding|HomegateExtraMember|an account other than ataniqd is in ataniq-homegate. Take it out of that group.
 19|finding|LaunchGroupExtraMember|an account other than ataniqd is in ataniq-launch. Take it out of that group.
 20|finding|ServiceAccountInSudoGroup|a service or desk account is in wheel, sudo or admin. Take it out of that group.
-21|finding|ServiceGroupExtraMember|an account other than the owner is a member of the group of ataniq-home, of the daemon, of ataniq-render, of ataniq-render-witness, of ataniq-render-anchor-relay, of a holder or of a workload, or of the own group of a desk account. Take it out of that group.
+21|finding|ServiceGroupExtraMember|an account other than the owner is a member of the group of ataniq-home, of the daemon, of ataniq-render, of ataniq-render-witness, of ataniq-render-anchor-relay, of ataniq-render-egress, of a holder or of a workload, or of the own group of a desk account. Take it out of that group.
 22|finding|ServiceAccountExtraGroups|a service or desk account is a member of a group that the layout does not give it. Take it out of that group: the daemon has exactly ataniq-homegate and ataniq-launch, the others none.
 23|finding|WritableTrustRoot|a folder or file of the trust root (/usr/lib/ataniq, and /etc/ataniq with the files of the launcher below it) is not root:root, or can be written by its group or by others, or is a file with a setuid or setgid bit. Make it root:root again with no write access for group or others; a file the check names that does not belong there goes.
 24|finding|SymlinkedTrustRoot|a link stands in the trust root. Replace it by the real file or folder, owned by root, and remove the link.
@@ -176,7 +176,7 @@ KIND_TABLE='1|finding|DuplicateUID|a service account has the same user number as
 35|finding|GateSocketMode|the gate socket of the home is not a socket with mode 0660 and group ataniq-homegate. Check the setgid bit of its folder first, then have the home make the socket again.
 36|finding|BrokerSocketMode|the broker socket of the launcher is not a socket of root with group ataniq-launch and mode 0660. Check its folder and the unit ataniq-launcher.socket, and have the system manager make the socket again.
 37|finding|AdminSocketMode|the root admin socket is not a socket of root:root with mode 0600. Check its unit, and have the system manager make the socket again.
-38|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with group ataniq-desk and mode 0660, or a drop-in folder or a shadowing copy of ataniqd-desk.socket or ataniq-launcher.socket stands in a unit path, or the unit ataniqd-desk.socket is missing or does not set ListenStream to the desk path, SocketUser to root, SocketGroup to ataniq-desk, SocketMode to 0660 and FileDescriptorName to ataniq-desk. Fix the unit as root, and have the system manager make the socket again.
+38|finding|DeskSocketNotFromManager|the desk socket is not made by the system manager as this layout says: the socket is not owned by root with group ataniq-desk and mode 0660, or a drop-in or a drop-in folder that reaches ataniqd-desk.socket or ataniq-launcher.socket (in its own folder, in the folder of the units whose names start with ataniqd- or ataniq-, or in the folder of all socket units), a link that gives either a second name (an alias) or a shadowing copy of either stands in a unit path, or /etc/systemd or /etc/systemd/system is a link, is not owned by root or can be written by its group or by others (the unit is not judged then), or the unit ataniqd-desk.socket is missing, is a link (the check reads no unit through a link) or does not set ListenStream to the desk path, SocketUser to root, SocketGroup to ataniq-desk, SocketMode to 0660 and FileDescriptorName to ataniq-desk. Fix the unit as root, as a regular file where it is a link, and have the system manager make the socket again.
 39|finding|LaunchFolderNotRootOwned|a launch folder is not as the launcher makes it: the folder is root:root 0755, launch.record, start.definition and peer are regular files, root-owned 0440 with a holder group, ctl belongs to a holder with group ataniqd and mode 2750, state belongs to a holder with its own group and mode 0700, and the hook folder belongs to a holder with its workload group and mode 2750. Nothing of a launch is the holder to replace: stop the launch, and have root retire its folders.
 40|finding|UnexpectedLaunchEntry|an entry under holder or hook, or in a launch folder, is none the launcher makes. Look at it as root, and remove it.
 41|finding|M2UnitFileOnDisk|a unit file, or a drop-in folder, named ataniq-m2-... stands in a system unit search path (or among the transient units, and is not one the launcher made). The launcher starts these names only as transient units it makes itself, so a file on disk gives another way to start one. Read it as root, and remove it.
@@ -232,9 +232,17 @@ kind_steps() {
 #   pinned HEX NAME, pinbad N     each line of etc/ataniq/launcher/digests
 #   instkey KEY VALUE             the lines authority and incarnation of the
 #                                 instance file
-#   unit KIND PATH [-> TARGET]    ataniq* entries and links to ataniq-m2- names
-#                                 in the system unit search paths
-#   globaldropin PATH             a file under a service.d folder there
+#   unit KIND PATH [-> TARGET]    ataniq* entries, links to ataniq-m2- names, a
+#                                 socket.d directly in a search path when it is
+#                                 a link, and a link directly in a search path
+#                                 named *.socket with ataniqd-desk.socket or
+#                                 ataniq-launcher.socket in its target (a second
+#                                 name of the unit), in the system unit search
+#                                 paths
+#   globaldropin PATH             a file under a service.d folder there, and a
+#                                 *.conf file or link (not one to /dev/null)
+#                                 under a socket.d folder directly in a search
+#                                 path
 #   sockunit KEY VALUE            the [Socket] lines of ataniqd-desk.socket
 #   polkit SHA256 SYSTEMD1 ATANIQ PATH
 #                                 each polkit rule file
@@ -276,7 +284,8 @@ ent_names() {
 # of DIR (below RT) down to DEPTH that match the find tests (PATH is relative to
 # DIR, TARGET the target of a link). When an entry has a name or a link target
 # that cannot be printed it prints "badname DIR" instead, and nothing else; when
-# find fails it prints "badline find DIR" after what it listed.
+# find fails it prints "badline find DIR" after what it listed. It stays on no
+# one filesystem (no -xdev), so a socket.d that is a mount point is searched too.
 tf_find() {
   tf_d=$1
   tf_n=$2
@@ -342,7 +351,7 @@ rec_passwd() {
 rec_pwhome() {
   [ -r "$RT/etc/passwd" ] || return 0
   awk -F: '
-    NF == 7 && ($1 == "ataniq-render" || $1 == "ataniq-render-witness" || $1 == "ataniq-render-anchor-relay") { print "pwhome " $1 " " ($6 == "/" ? "root" : "other") }
+    NF == 7 && ($1 == "ataniq-render" || $1 == "ataniq-render-witness" || $1 == "ataniq-render-anchor-relay" || $1 == "ataniq-render-egress") { print "pwhome " $1 " " ($6 == "/" ? "root" : "other") }
   ' "$RT/etc/passwd"
 }
 
@@ -550,10 +559,24 @@ rec_instkey() {
 }
 
 # rec_units prints the unit records and the global drop-in records of the system
-# unit search paths (see the listing's description). Two search paths that are
-# one folder (a link) are read once. In /run/systemd/transient it leaves out
-# the launcher's own units, regular files named exactly
-# ataniq-m2-<32 hex>-holder.service or -workload.service.
+# unit search paths (see the listing's description). The unit records are the
+# entries named ataniq* and the links to ataniq-m2- names, to two levels;
+# socket.d directly in a search path when it is a link, which find does not
+# follow; and each link directly in a search path whose name ends in .socket and
+# whose target has ataniqd-desk.socket or ataniq-launcher.socket in it: that can
+# be a second name (an alias) of the unit. The target is neither resolved nor
+# opened. A link of that kind lower down (in a wants folder) is no alias and
+# gives no record unless its name starts with ataniq or its target names
+# ataniq-m2-, as before. The global drop-in records are the files and links under service.d
+# (not in /run/systemd/transient), and the *.conf files and links, except a link
+# to /dev/null, under the folder socket.d directly in a search path (also in
+# /run/systemd/transient): systemd applies that folder to every socket unit,
+# the desk socket and the launcher's included. A socket.d lower down is no
+# drop-in folder and gives no record. A search path that is itself a link is
+# searched through it, as systemd does: that is what the /. after it is for, and
+# no record holds it. Two search paths that are one folder (a link) are read once.
+# In /run/systemd/transient it leaves out the launcher's own units, regular files
+# named exactly ataniq-m2-<32 hex>-holder.service or -workload.service.
 rec_units() {
   ru_seen=
   for ru_d in /etc/systemd/system /etc/systemd/system.control /etc/systemd/system.attached \
@@ -568,24 +591,37 @@ rec_units() {
     ru_seen="$ru_seen $ru_id"
     ru_t=0
     [ "$ru_d" != /run/systemd/transient ] || ru_t=1
-    tf_find "$ru_d" 2 \( -name 'ataniq*' -o \( -type l -lname '*ataniq-m2-*' \) \) | RU_D=$ru_d RU_T=$ru_t awk -F'\t' '
+    tf_find "$ru_d/." 2 \( -name 'ataniq*' -o \( -type l -lname '*ataniq-m2-*' \) -o \( -name socket.d -type l \) \
+      -o \( -path '*/socket.d/*.conf' \( -type f -o -type l \) \) \
+      -o \( -name '*.socket' -type l \( -lname '*ataniqd-desk.socket*' -o -lname '*ataniq-launcher.socket*' \) \) \) | RU_D=$ru_d RU_T=$ru_t awk -F'\t' '
       function own(r,   h) {
         if (substr(r, 1, 10) != "ataniq-m2-") return 0
         h = substr(r, 11, 32)
         if (length(h) != 32 || h !~ /^[0-9a-f]+$/) return 0
         return substr(r, 43) == "-holder.service" || substr(r, 43) == "-workload.service"
       }
-      /^badname / || /^badline / { print; next }
+      /^badname / || /^badline / { sub(/\/\.$/, ""); print; next }
       {
         k = $1
         if (k != "d" && k != "f" && k != "l" && k != "s") k = "o"
+        # A *.conf file or link directly in the folder socket.d (not one to the null
+        # device, which sets nothing) is a drop-in of every socket unit.
+        if ($2 ~ /^socket\.d\/[^\/]*\.conf$/ && (k == "f" || k == "l") && !(k == "l" && $3 == "/dev/null")) print "globaldropin " ENVIRON["RU_D"] "/" $2
+        b = $2; sub(/^.*\//, "", b)
+        # What the search lists as before: an ataniq* name, or a link to an ataniq-m2- name.
+        old = substr(b, 1, 6) == "ataniq" || (k == "l" && index($3, "ataniq-m2-") > 0)
+        # A link of the search path whose name ends in .socket and whose target holds
+        # one of the two unit names can be a second name of the unit; lower down
+        # (a wants folder) it is none.
+        alias = k == "l" && index($2, "/") == 0 && b ~ /\.socket$/ && (index($3, "ataniqd-desk.socket") > 0 || index($3, "ataniq-launcher.socket") > 0)
+        if (!old && !alias && !($2 == "socket.d" && k == "l")) next
         if (ENVIRON["RU_T"] == "1" && k == "f" && index($2, "/") == 0 && own($2)) next
         if (k == "l") print "unit l " ENVIRON["RU_D"] "/" $2 " -> " $3
         else print "unit " k " " ENVIRON["RU_D"] "/" $2
       }
     '
     if [ "$ru_t" = 0 ]; then
-      tf_find "$ru_d" 2 -path '*/service.d/*' \( -type f -o -type l \) | RU_D=$ru_d awk -F'\t' '
+      tf_find "$ru_d/." 2 -path '*/service.d/*' \( -type f -o -type l \) | RU_D=$ru_d awk -F'\t' '
         /^badname / || /^badline / { next }
         { print "globaldropin " ENVIRON["RU_D"] "/" $2 }
       '
@@ -594,12 +630,24 @@ rec_units() {
 }
 
 # rec_sockunit prints the [Socket] lines of the desk socket unit, read as systemd
-# reads them: blanks at either end stripped, blank and # or ; lines skipped, keys
-# of letters, digits and dashes. A line of that section that is not KEY=VALUE or
-# ends in a backslash, and a section header that is not closed, is a badline.
+# reads them: blanks at either end stripped, blank and # or ; lines skipped, a key
+# a letter and then letters, digits, dashes and underscores. A line of that section
+# that is not KEY=VALUE or ends in a backslash, and a section header that is not
+# closed, is a badline. A unit that is a link is not read: rec_units lists the
+# link. Nor is a unit below /etc/systemd or /etc/systemd/system when either is a
+# link: the judge reports the folder. Nor is it when one of the two folders or the
+# unit itself is not root's or can be written by its group or by others: the judge
+# reports that and leaves the unit unjudged. Under --tree the files belong to the
+# user of the test, so the owner is tested on a real host alone, the write bits in both.
 rec_sockunit() {
   su_f=$RT/etc/systemd/system/ataniqd-desk.socket
-  [ -f "$su_f" ] || return 0
+  [ -f "$su_f" ] && ! [ -L "$su_f" ] || return 0
+  ! [ -L "$RT/etc/systemd" ] && ! [ -L "$RT/etc/systemd/system" ] || return 0
+  for su_p in "$RT/etc/systemd" "$RT/etc/systemd/system" "$su_f"; do
+    su_s=$(stat -c '%u %a' -- "$su_p" 2>/dev/null) || return 0
+    [ -n "$RT" ] || [ "${su_s%% *}" = 0 ] || return 0
+    [ $((0${su_s#* } & 022)) -eq 0 ] || return 0
+  done
   if ! [ -r "$su_f" ]; then
     say "badline sockunit -"
     return 0
@@ -723,7 +771,7 @@ judge_syntax() {
         if (ok) seenp[f[1]] = 1
       }
       else if (w == "pwclass") ok = NF == 3 && $3 ~ /^(star|bang|empty|hash|missing)$/
-      else if (w == "pwhome") ok = NF == 3 && ($2 == "ataniq-render" || $2 == "ataniq-render-witness" || $2 == "ataniq-render-anchor-relay") && $3 ~ /^(root|other)$/
+      else if (w == "pwhome") ok = NF == 3 && ($2 == "ataniq-render" || $2 == "ataniq-render-witness" || $2 == "ataniq-render-anchor-relay" || $2 == "ataniq-render-egress") && $3 ~ /^(root|other)$/
       else if (w == "group") {
         ok = NF == 2 && split($2, f, ":") == 3 && f[1] != "" && isnum(f[2])
         if (ok && (f[1] in seeng)) stop("DuplicateName", f[1] " is twice in /etc/group")
@@ -796,7 +844,7 @@ judge_accounts() {
     function acclass(n) {
       if (n == "ataniq-home") return "home"
       if (n == "ataniqd") return "daemon"
-      if (n == "ataniq-render" || n == "ataniq-render-witness" || n == "ataniq-render-anchor-relay") return "render"
+      if (n == "ataniq-render" || n == "ataniq-render-witness" || n == "ataniq-render-anchor-relay" || n == "ataniq-render-egress") return "render"
       if (n ~ /^ataniq-h[0-9][0-9]$/) return "holder"
       if (n ~ /^ataniq-w[0-9][0-9]$/) return "workload"
       if (n ~ /^ataniq-desk-./) return "desk"
@@ -811,7 +859,7 @@ judge_accounts() {
       if (g == "wheel" || g == "sudo" || g == "admin") return "sudo"
       if (g == "ataniqd") return "daemon"
       if (g == "ataniq-home") return "home"
-      if (g == "ataniq-render" || g == "ataniq-render-witness" || g == "ataniq-render-anchor-relay") return "render"
+      if (g == "ataniq-render" || g == "ataniq-render-witness" || g == "ataniq-render-anchor-relay" || g == "ataniq-render-egress") return "render"
       if (g == "ataniq-render-gate") return "rendergate"
       if (g ~ /^ataniq-h[0-9][0-9]$/) return "holder"
       if (g ~ /^ataniq-w[0-9][0-9]$/) return "workload"
@@ -872,7 +920,7 @@ judge_accounts() {
         if (n in lingered) finding("LingerOn", n " is set to linger")
         if (!(n in ggid) || ggid[n] != gid) finding("PrimaryGroupNotOwn", n "\047s primary group number " gid " is not the number of its own group " n)
       }
-      nfixed = split("ataniq-home ataniqd ataniq-render ataniq-render-witness ataniq-render-anchor-relay", fixed, " ")
+      nfixed = split("ataniq-home ataniqd ataniq-render ataniq-render-witness ataniq-render-anchor-relay ataniq-render-egress", fixed, " ")
       for (i = 1; i <= nfixed; i++) if (!(fixed[i] in puid)) finding("ServiceAccountMissing", "the account " fixed[i] " does not exist")
       for (i = 1; i <= npw; i++) {
         n = pname[i]
@@ -1155,13 +1203,32 @@ judge_paths() {
       # The desk socket comes from the system manager, whether or not it exists yet.
       section("the unit ataniqd-desk.socket makes the desk socket: root, group ataniq-desk, mode 0660, the descriptor name ataniq-desk")
       u = "/etc/systemd/system/ataniqd-desk.socket"
-      if (gone(u)) finding("DeskSocketNotFromManager", u " is missing")
-      else if (here(u)) {
-        if (instok) unitkey("ListenStream", "/run/ataniq/" inst "/desk/desk.sock")
-        unitkey("SocketUser", "root")
-        unitkey("SocketGroup", "ataniq-desk")
-        unitkey("SocketMode", "0660")
-        unitkey("FileDescriptorName", "ataniq-desk")
+      # The unit is read through /etc/systemd and /etc/systemd/system. When either is
+      # a link, or belongs to another account or can be written by others, the unit
+      # was read through a link or can be replaced after the check: it is not judged.
+      fbad = nfind + nstop
+      for (fd = 1; fd <= 2; fd++) {
+        fq = (fd == 1) ? "/etc/systemd" : "/etc/systemd/system"
+        if (!here(fq)) continue
+        if (sk[fq] == "l") finding("DeskSocketNotFromManager", fq " is a link, and the check reads no unit through a link")
+        else if (sk[fq] != "d") finding("DeskSocketNotFromManager", fq " is " kindname(sk[fq]) ", not a folder")
+        else {
+          if (su[fq] != 0) finding("DeskSocketNotFromManager", fq " is owned by uid " su[fq] ", not by root")
+          if (gw(sm[fq]) || ow(sm[fq])) finding("DeskSocketNotFromManager", fq " is writable by its group or by others (mode " sm[fq] ")")
+        }
+      }
+      if (nfind + nstop == fbad) {
+        if (gone(u)) finding("DeskSocketNotFromManager", u " is missing")
+        else if (here(u) && sk[u] == "l") finding("DeskSocketNotFromManager", u " is a link, and the check reads no unit through a link")
+        else if (here(u) && sk[u] != "f") finding("DeskSocketNotFromManager", u " is " kindname(sk[u]) ", not a regular file")
+        else if (here(u) && (su[u] != 0 || gw(sm[u]) || ow(sm[u]))) finding("DeskSocketNotFromManager", u " is not root-owned, or can be written by its group or by others (uid " su[u] ", mode " sm[u] ")")
+        else if (here(u)) {
+          if (instok) unitkey("ListenStream", "/run/ataniq/" inst "/desk/desk.sock")
+          unitkey("SocketUser", "root")
+          unitkey("SocketGroup", "ataniq-desk")
+          unitkey("SocketMode", "0660")
+          unitkey("FileDescriptorName", "ataniq-desk")
+        }
       }
       endsection()
       # The launch folders, section 3.5.
@@ -1248,8 +1315,25 @@ judge_units() {
         b = base(upath[i])
         # The two socket units of the layout are read from /etc/systemd/system alone;
         # a drop-in folder, a link there, or a copy in a path systemd reads first
-        # could change what they set, and nothing here reads it.
-        sb = ends(b, ".socket.d") ? substr(b, 1, length(b) - 2) : b
+        # could change what they set, and nothing here reads it. systemd also reads
+        # the drop-ins of the folder named for a prefix of a unit name (ataniqd-.socket.d
+        # for the desk socket, ataniq-.socket.d for the launcher socket), and those of
+        # socket.d, for every socket unit: a prefix folder is a finding even when it
+        # is empty, and a socket.d that is a link holds what cannot be judged.
+        if (b == "ataniqd-.socket.d" || b == "ataniq-.socket.d") { finding("DeskSocketNotFromManager", upath[i] " is a drop-in folder of every socket unit whose name starts with " substr(b, 1, length(b) - 9) ", which could change what the " (b == "ataniqd-.socket.d" ? "desk" : "launcher") " socket sets"); continue }
+        if (b == "socket.d" && ukind[i] == "l") finding("DeskSocketNotFromManager", upath[i] " is a link, and the check reads nothing through a link: the drop-ins of every socket unit in it cannot be judged")
+        # A link named *.socket directly in a search path (not in a wants folder)
+        # whose target has one of the two unit names as one of its parts can be a
+        # second name of the unit: systemd applies the drop-ins of that name to
+        # the unit too. The alias is the finding, masked or not, with or without
+        # a drop-in folder: the layout has no second name, and which link wins is
+        # not worked out. The rules below still run.
+        dir = upath[i]; sub(/\/[^\/]*$/, "", dir)
+        if (ukind[i] == "l" && ends(b, ".socket") && !ends(dir, ".wants") && !ends(dir, ".requires") && !ends(dir, ".upholds")) {
+          nm[1] = "ataniqd-desk.socket"; nm[2] = "ataniq-launcher.socket"
+          for (j = 1; j <= 2; j++) if (b != nm[j] && index("/" utarget[i] "/", "/" nm[j] "/") > 0) finding("DeskSocketNotFromManager", upath[i] " is a second name (an alias) of " nm[j] ": systemd applies the drop-ins of that name to the unit too")
+        }
+        sb =ends(b, ".socket.d") ? substr(b, 1, length(b) - 2) : b
         if (sb == "ataniqd-desk.socket" || sb == "ataniq-launcher.socket") {
           dir = upath[i]; sub(/\/[^\/]*$/, "", dir)
           if (sb != b) finding("DeskSocketNotFromManager", upath[i] " is a drop-in folder of " sb ", which could change what the unit sets")
@@ -1263,8 +1347,17 @@ judge_units() {
         }
         else if (substr(b, 1, 10) == "ataniq-m2-") finding("M2UnitFileOnDisk", upath[i] " is " (ukind[i] == "d" ? "a folder" : ukind[i] == "f" ? "a file" : "an entry") " named like a managed unit, in a unit search path")
       }
+      # A drop-in of the folder socket.d applies to every socket unit, the desk
+      # socket and the launcher socket among them; one of service.d is a note below.
+      for (i = 1; i <= ndrop; i++) {
+        dir = drop[i]; sub(/\/[^\/]*$/, "", dir)
+        if (base(dir) == "socket.d") finding("DeskSocketNotFromManager", drop[i] " is a drop-in of every socket unit of the host, which could change what the desk and launcher sockets set")
+      }
       endsection()
-      for (i = 1; i <= ndrop; i++) note("a global drop-in applies to every service: " drop[i] " (the launcher\047s allow-list of drop-ins, N2 section 3.3, is for the launcher\047s own check)")
+      for (i = 1; i <= ndrop; i++) {
+        dir = drop[i]; sub(/\/[^\/]*$/, "", dir)
+        if (base(dir) != "socket.d") note("a global drop-in applies to every service: " drop[i] " (the launcher\047s allow-list of drop-ins, N2 section 3.3, is for the launcher\047s own check)")
+      }
       section("no polkit rule file grants manage-units to an Ataniq account, and every rule that mentions systemd1 was read")
       for (i = 1; i <= npk; i++) {
         if (pk_at[i] == "1") {

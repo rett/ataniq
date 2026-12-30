@@ -88,3 +88,8 @@ RENDER_ANCHOR_RELAY_USER ataniq-render-anchor-relay-dev # hostlayout RenderAncho
 RENDER_ANCHOR_RELAY_UNIT ataniq-dev-render-anchor-relay.service # hostlayout RenderAnchorRelayUnit
 AUTHORITY_IP 192.0.2.1 # kit
 ANCHOR_LISTEN_PORT 19443 # kit
+
+# The egress proxy of the managed leads.
+RENDER_EGRESS_USER ataniq-render-egress-dev # hostlayout RenderEgressUser
+RENDER_EGRESS_UNIT ataniq-dev-render-egress.service # hostlayout RenderEgressUnit
+RENDER_EGRESS_SOCKET_UNIT ataniq-dev-render-egress.socket # hostlayout RenderEgressSocketUnit

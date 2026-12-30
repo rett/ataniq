@@ -145,6 +145,23 @@ func (l *leadEnv) waitState(key, state string) {
 	}
 }
 
+// stopReady stops a lead that a test just saw become ready. The observer writes
+// the state ready under the role's operation lock and frees the lock a moment
+// later; a stop in that moment is refused role-busy and changes nothing, so it
+// is sent again, as a new command, until the lock is free. Any other answer is
+// returned as it is.
+func (l *leadEnv) stopReady(key string, epoch uint64) leadwire.Receipt {
+	l.t.Helper()
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		r := l.stopLead(key, epoch)
+		if r.Status != leadwire.StatusRefused || r.Code != "role-busy" || time.Now().After(deadline) {
+			return r
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+}
+
 // stays checks, over a short time, that the lead is shown in state throughout.
 func (l *leadEnv) stays(key, state string, d time.Duration) {
 	l.t.Helper()
@@ -183,7 +200,7 @@ func TestLeadReadyPromotedAfterStart(t *testing.T) {
 	}
 	// A healthy lead stays ready until stopped.
 	l.stays("alpha", "ready", 150*time.Millisecond)
-	want(t, l.stopLead("alpha", 1), leadwire.StatusDone, "")
+	want(t, l.stopReady("alpha", 1), leadwire.StatusDone, "")
 	if state, _, _, _ := l.shown("alpha"); state != "stopped" {
 		t.Fatalf("after the stop: %q", state)
 	}
@@ -239,7 +256,7 @@ func TestLeadHealthPollAfterAdoption(t *testing.T) {
 	l.holder("beta", hb.answer)
 	want(t, l.startLead("beta"), leadwire.StatusDone, "")
 	l.waitState("beta", "ready")
-	want(t, l.stopLead("beta", 1), leadwire.StatusDone, "")
+	want(t, l.stopReady("beta", 1), leadwire.StatusDone, "")
 	bBefore := len(l.holders["beta"].requests(wire.OpStatus))
 	l.holders["alpha"].close()
 	l.scratch.HealthEvery = 10 * time.Millisecond
@@ -613,21 +630,20 @@ func TestLeadReadyNotPromotedWhenStoppedMeanwhile(t *testing.T) {
 	l.start()
 	h := newReadyHolder(roleOf("alpha"))
 	h.epoch.Store(1)
-	var once sync.Once
-	stopped := make(chan struct{})
-	leadReadyHook = func(stage string) {
-		once.Do(func() {
-			want(t, l.stopLead("alpha", 1), leadwire.StatusDone, "")
-			close(stopped)
-		})
-	}
+	answered, resume := make(chan struct{}), make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	pause := sync.OnceFunc(func() { close(answered); <-resume })
+	leadReadyHook = func(string) { pause() }
 	t.Cleanup(func() { leadReadyHook = nil })
-	l.upWith("alpha", h)
+	l.upWith("alpha", h) // the start has returned: the role's lock is free
 	select {
-	case <-stopped:
+	case <-answered:
 	case <-time.After(10 * time.Second):
 		t.Fatal("the hook never ran")
 	}
+	want(t, l.stopLead("alpha", 1), leadwire.StatusDone, "")
+	release()
 	l.stays("alpha", "stopped", 200*time.Millisecond)
 	if _, code, _, _ := l.shown("alpha"); code == "holder-ready" {
 		t.Fatalf("the stopped lead carries the ready reason %q", code)
@@ -722,7 +738,7 @@ func TestLeadReadyDoesNotHoldTheRoleLockAcrossTheHolder(t *testing.T) {
 // command that holds the lock; it is refused by the registry afterwards.
 func TestLeadReadyPromotionTriesAgainWhileTheRoleIsBusy(t *testing.T) {
 	l := newLeadEnv(t)
-	l.readyBounds(10 * time.Second)
+	l.readyBounds(time.Minute)
 	l.start()
 	h := newReadyHolder(roleOf("alpha"))
 	h.epoch.Store(1)
@@ -734,12 +750,29 @@ func TestLeadReadyPromotionTriesAgainWhileTheRoleIsBusy(t *testing.T) {
 	// hold the role's lock.
 	t.Cleanup(func() { leadActHook = nil; leadReadyHook = nil })
 	secondDone := make(chan struct{})
+	// The holder can answer while the first start still holds the role's lock:
+	// the hook makes the second one only once the first has returned.
+	//
+	// ended is closed when the test function returns, by a failure too: the
+	// ready hook then makes no second start, and the act hook lets go of the
+	// one it holds, so nothing is left waiting with the role's lock.
+	started := make(chan struct{})
+	ended := make(chan struct{})
+	defer close(ended)
 	leadReadyHook = func(stage string) {
 		hookOnce.Do(func() {
+			select {
+			case <-started:
+			case <-ended:
+				return
+			}
 			leadActHook = func(op string) {
 				if op == "start" {
 					close(held)
-					<-release
+					select {
+					case <-release:
+					case <-ended:
+					}
 				}
 			}
 			go func() {
@@ -754,6 +787,7 @@ func TestLeadReadyPromotionTriesAgainWhileTheRoleIsBusy(t *testing.T) {
 		})
 	}
 	l.upWith("alpha", h)
+	close(started)
 	select {
 	case <-held:
 	case <-time.After(10 * time.Second):

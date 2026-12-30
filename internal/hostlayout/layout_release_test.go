@@ -96,6 +96,8 @@ func TestLayout(t *testing.T) {
 			InstanceRun:        "/run/ataniq",
 			DeskState:          "/var/lib/ataniq-desk",
 			WitnessGuard:       "/var/lib/authority-host",
+			RecordingsDir:      "/var/lib/ataniq-recordings",
+			RecordingSwitchDir: "/etc/ataniq/recording",
 
 			RenderStateDir:             "/var/lib/ataniq-render",
 			RenderSocketDir:            "/run/ataniq-render",
@@ -129,6 +131,7 @@ func TestLayout(t *testing.T) {
 			RenderUser:            "ataniq-render",
 			RenderWitnessUser:     "ataniq-render-witness",
 			RenderAnchorRelayUser: "ataniq-render-anchor-relay",
+			RenderEgressUser:      "ataniq-render-egress",
 
 			HolderUserPrefix:   "ataniq-h",
 			WorkloadUserPrefix: "ataniq-w",
@@ -150,6 +153,8 @@ func TestLayout(t *testing.T) {
 			RenderOperatorSocketUnit: "ataniq-render-operator.socket",
 			RenderWitnessUnit:        "ataniq-render-witness.service",
 			RenderAnchorRelayUnit:    "ataniq-render-anchor-relay.service",
+			RenderEgressUnit:         "ataniq-render-egress.service",
+			RenderEgressSocketUnit:   "ataniq-render-egress.socket",
 			RenderWitnessSocketUnit:  "ataniq-render-witness.socket",
 		}
 		if got := Current(); got != want {

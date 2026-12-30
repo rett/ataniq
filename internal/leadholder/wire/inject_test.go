@@ -257,13 +257,14 @@ func TestInjectRequestKeepsEarlierFieldRules(t *testing.T) {
 // against it over the whole product.
 var (
 	allOutcomes = []wire.InjectOutcome{"not-now", "refused", "submitted", "uncertain"}
-	allReasons  = []wire.InjectReason{"", "not-ready", "blocked", "untested", "text", "not-submitted", "died"}
+	allReasons  = []wire.InjectReason{"", "not-ready", "blocked", "composer", "untested", "text", "not-submitted", "died"}
 	allWritten  = []wire.InjectWritten{"nothing", "partial", "whole", "unknown"}
 )
 
 var validRows = [][3]string{
 	{"not-now", "not-ready", "nothing"},
 	{"not-now", "blocked", "nothing"},
+	{"not-now", "composer", "nothing"},
 	{"refused", "untested", "nothing"},
 	{"refused", "text", "nothing"},
 	{"uncertain", "not-submitted", "partial"},
@@ -327,7 +328,7 @@ func TestInjectResultWholeProduct(t *testing.T) {
 	if valid != len(validRows) {
 		t.Fatalf("%d valid combinations seen, want %d", valid, len(validRows))
 	}
-	if n := len(allOutcomes) * len(allReasons) * len(allWritten); n != 112 {
+	if n := len(allOutcomes) * len(allReasons) * len(allWritten); n != 128 {
 		t.Fatalf("product of %d", n)
 	}
 }
@@ -346,7 +347,7 @@ func TestInjectResultSubmittedHasNoReasonOnTheWire(t *testing.T) {
 func TestInjectResultConstantsAreTheSets(t *testing.T) {
 	// The exported constants are exactly the members of the closed sets.
 	outcomes := []wire.InjectOutcome{wire.InjectOutcomeNotNow, wire.InjectOutcomeRefused, wire.InjectOutcomeSubmitted, wire.InjectOutcomeUncertain}
-	reasons := []wire.InjectReason{wire.InjectReasonNone, wire.InjectReasonNotReady, wire.InjectReasonBlocked, wire.InjectReasonUntested, wire.InjectReasonText, wire.InjectReasonNotSubmitted, wire.InjectReasonDied}
+	reasons := []wire.InjectReason{wire.InjectReasonNone, wire.InjectReasonNotReady, wire.InjectReasonBlocked, wire.InjectReasonComposer, wire.InjectReasonUntested, wire.InjectReasonText, wire.InjectReasonNotSubmitted, wire.InjectReasonDied}
 	written := []wire.InjectWritten{wire.InjectWrittenNothing, wire.InjectWrittenPartial, wire.InjectWrittenWhole, wire.InjectWrittenUnknown}
 	if fmt.Sprint(outcomes) != fmt.Sprint(allOutcomes) || fmt.Sprint(reasons) != fmt.Sprint(allReasons) || fmt.Sprint(written) != fmt.Sprint(allWritten) {
 		t.Fatalf("%v %v %v", outcomes, reasons, written)

@@ -1,0 +1,2 @@
+refused: references these files name an account of alpha; remove the entries by hand:
+  /etc/sudoers.d/alpha

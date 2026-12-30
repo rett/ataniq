@@ -38,10 +38,12 @@ type fixtureJSON struct {
 }
 
 // recorded is one fixture: a runtime, its version folder, a name and the
-// snapshot.
+// snapshot. mode is the permission mode its own footer shows, empty when it
+// shows none.
 type recorded struct {
 	runtime, version, name string
 	snap                   screen.Snapshot
+	mode                   string
 }
 
 func loadFixture(t testing.TB, runtime, version, name string) recorded {
@@ -66,7 +68,9 @@ func loadFixture(t testing.TB, runtime, version, name string) recorded {
 	for _, sp := range f.Faint {
 		s.Faint = append(s.Faint, screen.Span{Row: sp.Row, From: sp.From, To: sp.To})
 	}
-	return recorded{runtime: runtime, version: version, name: name, snap: s}
+	rec := recorded{runtime: runtime, version: version, name: name, snap: s}
+	rec.mode = readScreen(rec, t).Mode
+	return rec
 }
 
 // loadAll reads every fixture of every runtime folder, sorted.

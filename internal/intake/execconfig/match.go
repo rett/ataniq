@@ -144,7 +144,7 @@ func (c compiled) runAt(t target, i int) bool {
 	for j, pe := range c.elems {
 		ok := false
 		for _, name := range t.cands[i+j] {
-			if glob(pe, name) {
+			if MatchElement(pe, name) {
 				ok = true
 				break
 			}
@@ -156,22 +156,25 @@ func (c compiled) runAt(t target, i int) bool {
 	return true
 }
 
-// glob matches name against pat with "*" (any run of bytes) and "?" (one
-// character; one byte when the bytes are not UTF-8). Every other byte of pat
-// must equal the byte of name.
-func glob(pat, name string) bool {
+// MatchElement matches one path element, name, against pattern, with "*" (any
+// run of bytes) and "?" (one character; one byte when the bytes are not
+// UTF-8). Every other byte of pattern must equal the byte of name: bytes are
+// compared as they are and nothing is folded, no case and no trailing dot or
+// space. A caller who wants folding folds both first, as this package does for
+// its rules.
+func MatchElement(pattern, name string) bool {
 	px, nx := 0, 0
 	starP, starN := -1, 0
 	for nx < len(name) {
 		switch {
-		case px < len(pat) && pat[px] == '*':
+		case px < len(pattern) && pattern[px] == '*':
 			starP, starN = px, nx
 			px++
-		case px < len(pat) && pat[px] == '?':
+		case px < len(pattern) && pattern[px] == '?':
 			_, w := utf8.DecodeRuneInString(name[nx:])
 			px++
 			nx += w
-		case px < len(pat) && pat[px] == name[nx]:
+		case px < len(pattern) && pattern[px] == name[nx]:
 			px++
 			nx++
 		case starP >= 0:
@@ -182,8 +185,8 @@ func glob(pat, name string) bool {
 			return false
 		}
 	}
-	for px < len(pat) && pat[px] == '*' {
+	for px < len(pattern) && pattern[px] == '*' {
 		px++
 	}
-	return px == len(pat)
+	return px == len(pattern)
 }

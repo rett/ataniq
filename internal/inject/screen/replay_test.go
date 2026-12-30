@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
@@ -23,7 +24,8 @@ type spanJSON struct {
 	To   int `json:"to"`
 }
 
-// wantJSON is a Reading as a fixture stores it.
+// wantJSON is a Reading as a fixture stores it. No fixture stores the last four
+// fields: recordedEnds and recordedPast in clear_test.go hold them.
 type wantJSON struct {
 	Known            bool     `json:"known,omitempty"`
 	Composer         bool     `json:"composer,omitempty"`
@@ -39,6 +41,10 @@ type wantJSON struct {
 	StateHidden      bool     `json:"state_hidden,omitempty"`
 	Working          bool     `json:"working,omitempty"`
 	Placeholder      bool     `json:"placeholder,omitempty"`
+	ComposerRows     int      `json:"-"`
+	CursorAtEnd      bool     `json:"-"`
+	CursorPast       int      `json:"-"`
+	TextEnd          int      `json:"-"`
 }
 
 func toWant(r Reading) wantJSON {
@@ -48,6 +54,7 @@ func toWant(r Reading) wantJSON {
 		Dialog: r.Dialog, DialogMarks: r.DialogMarks, BackgroundTask: r.BackgroundTask,
 		Mode: r.Mode, PastedMarker: r.PastedMarker, Notes: r.Notes, StateHidden: r.StateHidden,
 		Working: r.Working, Placeholder: r.Placeholder,
+		ComposerRows: r.ComposerRows, CursorAtEnd: r.CursorAtEnd, CursorPast: r.CursorPast, TextEnd: r.TextEnd,
 	}
 }
 
@@ -141,8 +148,9 @@ func normalise(w wantJSON) wantJSON {
 }
 
 // TestReplay reads every recorded screen and compares the whole reading with
-// the fixture's want. A new fixture needs no code: copy a screen into
-// testdata, write its <name>.json, and run once with -update.
+// the fixture's want. A new fixture needs no code but, for a claude composer,
+// its row in recordedEnds: copy a screen into testdata, write its <name>.json,
+// and run once with -update.
 func TestReplay(t *testing.T) {
 	all := loadAll(t)
 	if len(all) < 25 {
@@ -150,7 +158,7 @@ func TestReplay(t *testing.T) {
 	}
 	for _, l := range all {
 		t.Run(l.runtime+"/"+l.name, func(t *testing.T) {
-			got := normalise(toWant(recogniserFor(t, l).Read(l.snap())))
+			got := normalise(toWant(withoutEnd(recogniserFor(t, l).Read(l.snap()))))
 			if *update {
 				l.fix.Want = got
 				out, err := json.MarshalIndent(l.fix, "", " ")
@@ -171,7 +179,8 @@ func TestReplay(t *testing.T) {
 }
 
 // TestWantCoversReading keeps wantJSON in step with Reading: a new field of
-// Reading must be stored in the fixtures too.
+// Reading must be stored in the fixtures too, or be held as recordedEnds holds
+// two and recordedPast two.
 func TestWantCoversReading(t *testing.T) {
 	if a, b := reflect.TypeOf(Reading{}).NumField(), reflect.TypeOf(wantJSON{}).NumField(); a != b {
 		t.Fatalf("Reading has %d fields, wantJSON %d", a, b)
@@ -202,6 +211,7 @@ func TestFixtureCoverage(t *testing.T) {
 			{"background shell", func(w wantJSON) bool { return w.BackgroundTask }},
 			{"manual mode", func(w wantJSON) bool { return w.Mode == "manual" }},
 			{"auto mode", func(w wantJSON) bool { return w.Mode == "auto" }},
+			{"accept-edits mode", func(w wantJSON) bool { return w.Mode == "acceptEdits" }},
 			{"collapsed paste, footer without a mode", func(w wantJSON) bool {
 				return w.Composer && w.PastedMarker && w.Mode == ""
 			}},
@@ -547,9 +557,11 @@ func TestFor(t *testing.T) {
 		ok      bool
 	}{
 		{"claude", "2.1.325", true},
+		{"claude", "2.1.351", true},
 		{"codex", "0.169", true},
 		{"codex", "0.169.0", true},
 		{"claude", "2.1.326", false},
+		{"claude", "2.1.352", false},
 		{"claude", "2.1", false},
 		{"claude", "", false},
 		{"codex", "0.170", false},
@@ -781,7 +793,7 @@ func TestCodexHintIsPinned(t *testing.T) {
 func TestPasteFooterNeedsTheMarker(t *testing.T) {
 	n := 0
 	for _, l := range loadAll(t) {
-		if l.runtime != "claude" || !strings.HasPrefix(l.name, "collapsed-paste-footer") {
+		if all := rows(l.text); l.runtime != "claude" || strings.TrimSpace(all[len(all)-1]) != "paste again to expand" {
 			continue
 		}
 		rec := recogniserFor(t, l)
@@ -808,8 +820,8 @@ func TestPasteFooterNeedsTheMarker(t *testing.T) {
 			}
 		}
 	}
-	if n == 0 {
-		t.Fatal("no mutation ran")
+	if n != 6*4 {
+		t.Fatalf("%d mutations ran, want four on each of six screens", n)
 	}
 }
 
@@ -847,14 +859,18 @@ func TestSizesAtTheCaps(t *testing.T) {
 // FuzzRead: any text and any cursor make no panic, and the invariants of
 // Reading hold.
 func FuzzRead(f *testing.F) {
+	rts := [][2]string{{"claude", "2.1.325"}, {"codex", "0.169"}, {"claude", "2.1.351"}}
 	for _, l := range loadAll(f) {
-		f.Add(byte(len(l.runtime)), l.text, l.fix.Cols, l.fix.Rows, l.fix.CursorX, l.fix.CursorY, l.fix.CursorHidden, l.fix.AltScreen)
+		which := slices.Index(rts, [2]string{l.runtime, l.version})
+		if which < 0 {
+			f.Fatalf("%s %s: not fuzzed", l.runtime, l.version)
+		}
+		f.Add(byte(which), l.text, l.fix.Cols, l.fix.Rows, l.fix.CursorX, l.fix.CursorY, l.fix.CursorHidden, l.fix.AltScreen)
 	}
 	f.Add(byte(0), "", 0, 0, 0, 0, false, false)
-	f.Add(byte(1), strings.Repeat("─", 40)+"\n❯\n"+strings.Repeat("─", 40)+"\n  ⏸ manual mode on", 40, 5, 0, 1, false, true)
+	f.Add(byte(0), strings.Repeat("─", 40)+"\n❯\n"+strings.Repeat("─", 40)+"\n  ⏸ manual mode on", 40, 5, 0, 1, false, true)
 	f.Fuzz(func(t *testing.T, which byte, text string, cols, rows, cx, cy int, hidden, alt bool) {
-		rts := [][2]string{{"claude", "2.1.325"}, {"codex", "0.169"}}
-		rt := rts[int(which)%2]
+		rt := rts[int(which)%len(rts)]
 		rec, ok := For(rt[0], rt[1])
 		if !ok {
 			t.Fatal("no recogniser")
@@ -881,8 +897,11 @@ func FuzzRead(f *testing.F) {
 				t.Fatalf("unknown without a note: %+v", got)
 			}
 		}
-		if got.StateHidden && (!got.Composer || got.Working || got.Mode != "" || len(got.Notes) == 0) {
-			t.Fatalf("state hidden with a working hint, a mode or no note: %+v", got)
+		if got.StateHidden && (!got.Composer || got.ComposerEmpty || got.Working && rt[1] != "2.1.351" || len(got.Notes) == 0) {
+			t.Fatalf("state hidden with an empty composer, a working mark or no note: %+v", got)
+		}
+		if got.StateHidden && got.Mode != "" && rt[1] != "2.1.351" {
+			t.Fatalf("state hidden with a mode: %+v", got)
 		}
 		if got.ComposerEmpty && !got.CursorInComposer {
 			t.Fatalf("empty composer without the cursor in it: %+v", got)
@@ -890,8 +909,17 @@ func FuzzRead(f *testing.F) {
 		if got.PastedMarker && (!got.Composer || got.ComposerEmpty) {
 			t.Fatalf("pasted marker without a composer that holds text: %+v", got)
 		}
+		if got.CursorPast != 0 && (got.CursorPast < 0 || got.CursorPast != cx-got.TextEnd || got.CursorAtEnd || !got.CursorInComposer || got.ComposerEmpty) {
+			t.Fatalf("the cursor in column %d is %d columns behind the end, and %+v", cx, got.CursorPast, got)
+		}
+		if got.TextEnd < 0 || got.TextEnd > 0 && !got.Composer {
+			t.Fatalf("the text ends in column %d: %+v", got.TextEnd, got)
+		}
 		if got.CursorInComposer && !got.Composer {
 			t.Fatalf("cursor in a composer that is not there: %+v", got)
+		}
+		if rt[1] == "2.1.351" && got.Composer && (cols < 80 || got.ComposerText != "" && !got.StateHidden && !got.Working) {
+			t.Fatalf("2.1.351 at %d columns, or with text and nothing said of the state: %+v", cols, got)
 		}
 		got.Holds(text)
 	})

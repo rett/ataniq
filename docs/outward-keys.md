@@ -40,7 +40,9 @@ the push and signing handle files on the laptop.
   that causes it; any other prompt is refused and treated as an incident
   (see [which confirmations to accept](#forwarding-the-agent)).
 - No private key for the authority host or for signing lives on the AI host.
-  The only git-remote keys there are the per-repository deploy keys.
+  The only git-remote keys there are the per-repository deploy keys. The private
+  key of a [GitHub App](push-request.md#the-github-app) may lie there too. It
+  makes tokens for the repositories on which the App is installed, here one.
 
 The owner pulls each authority-host release with `ah-fetch` in their own
 session on the authority host and signs it there. **The release signing key
@@ -196,10 +198,16 @@ needs its FIDO library. With `-h`, every hop still needs 8.9 or newer.
 
 ## Git: fetch and push
 
-For pushes from the AI host, give each repository one deploy key with write
-access to that repository alone. Set [rulesets](#branch-and-tag-protection)
-on `master` and on tags that only the owner may bypass. Keep the hosting
-CLI's login on the AI host limited to read-only scopes.
+For pushes from the AI host to GitHub, prefer a
+[GitHub App](push-request.md#the-github-app) installed on that repository
+alone. It is an actor of its own, so the [rulesets](#branch-and-tag-protection)
+on `master` and on tags hold it even when the owner may bypass them. The push
+program uses only an App. Keep the hosting CLI's login on the AI host limited
+to read-only scopes.
+
+Where there is no App, give each repository one deploy key with write access to
+that repository alone. GitHub counts a deploy key as the person who added it: a
+ruleset which that person may bypass does not hold the key.
 
 Keep the deploy key in the pushing account's `~/.ssh`, owned by `PUSH-ACCOUNT`
 with mode `0600`. Managed lead accounts and every other service account
@@ -364,6 +372,8 @@ stop signing commits.
    Then delete the old private keys where they lived. Check that no file in
    `~/.ssh` or elsewhere on the AI host holds a private key for the git host,
    the authority host or signing, except the per-repository deploy keys.
+   The key of a GitHub App may stay in the one file that the push program's
+   settings name.
 5. **Check what remains usable once the laptop's keys are loaded.**
    `ssh-add -l` lists only the forwarded keys, each with its laptop fingerprint.
    In the owner's checkout, a push without the agent (`env -u SSH_AUTH_SOCK`)
@@ -399,9 +409,11 @@ stop signing commits.
 ## Branch and tag protection
 
 Branch and tag protection on the git host is the owner's setting. Apply
-rulesets to `master` and to tags. Only the owner may bypass them. A
-repository's write-enabled deploy key gets no bypass, so the AI host can
-push only to other branches, and cannot create or move tags. Forbid force pushes
+rulesets to `master` and to tags. Only the owner may bypass them. A GitHub App
+gets no bypass, so with it the AI host can push only to other branches, and
+cannot create or move tags. A write-enabled deploy key that the owner added gets
+past every ruleset that the owner may bypass. The rulesets hold such a key only
+when nobody may bypass them, the owner included. Forbid force pushes
 and deletion on `master` and `develop`, and moving or deleting release tags.
 Push `develop` only after merging a finished feature, release or applicable
 hotfix into it, as the [contributing guide](../CONTRIBUTING.md#branches)

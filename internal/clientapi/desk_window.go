@@ -3,14 +3,42 @@ package clientapi
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
 
 const (
-	OpWindowRequest = "window.request"
-	OpWindowStatus  = "window.status"
+	OpWindowRequest    = "window.request"
+	OpWindowStatus     = "window.status"
+	OpWindowStopStatus = "window.stop-status"
 )
+
+// DeskStopStatus describes only a root-opened Stop on this parent. It
+// carries no seat request, grant, comparison code or administrative data.
+type DeskStopStatus struct {
+	Version      int       `json:"v"`
+	Target       string    `json:"target"`
+	Launch       string    `json:"launch"`
+	Epoch        uint64    `json:"window_epoch"`
+	ExpiresAt    time.Time `json:"expires_at"`
+	Coordinators *int      `json:"coordinator_count,omitempty"`
+}
+
+func DecodeDeskStopStatus(raw json.RawMessage, target, launch string) (DeskStopStatus, error) {
+	names := []string{"v", "target", "launch", "window_epoch", "expires_at"}
+	if rawField(raw, "coordinator_count") != nil {
+		names = append(names, "coordinator_count")
+	}
+	fields, ok := strictObject(raw, names...)
+	var s DeskStopStatus
+	if !ok || !strictVersion(fields["v"]) || json.Unmarshal(raw, &s) != nil ||
+		target == "" || s.Target != target || !validDirectoryLaunch(launch) || s.Launch != launch ||
+		s.Epoch == 0 || s.ExpiresAt.IsZero() || (s.Coordinators != nil && *s.Coordinators < 0) {
+		return DeskStopStatus{}, ErrBadResponse
+	}
+	return s, nil
+}
 
 // DeskWindowStatus is the projection the broker needs for the selected row.
 // It is read only when advertised. The count is unknown when omitted and
@@ -33,6 +61,41 @@ type DeskWindowStatus struct {
 	Locked           bool           `json:"locked,omitempty"`
 	Coordinators     *int           `json:"coordinator_count,omitempty"`
 	DialogWaiting    *bool          `json:"dialog_waiting,omitempty"`
+
+	// OfferedOps is every operation a window request for this row may name.
+	// Read it with [DeskWindowStatus.Offers]. A daemon includes it only when
+	// it offers an operation beyond stop and start, and then needs a desk of
+	// the same release or newer: a desk from before this member refuses the
+	// whole status when it is present.
+	OfferedOps []string `json:"offered_ops,omitempty"`
+}
+
+// WindowOpSend is the word for [OpLeadSend] in a window request and in the
+// OfferedOps of a [DeskWindowStatus].
+const WindowOpSend = "send"
+
+// Offers reports whether a window request for this row may name op. A status
+// without the list is from a daemon that offers stop and start only.
+func (s DeskWindowStatus) Offers(op string) bool {
+	if s.OfferedOps == nil {
+		return op == "stop" || op == "start"
+	}
+	return slices.Contains(s.OfferedOps, op)
+}
+
+// validOfferedOps accepts well-formed words this version does not know, so
+// that a later daemon can offer more. An empty list is refused because the
+// encoder would drop it, and a missing list means stop and start.
+func validOfferedOps(ops []string) bool {
+	if len(ops) == 0 || len(ops) > 16 {
+		return false
+	}
+	for i, op := range ops {
+		if op == "" || len(op) > 32 || strings.Trim(op, "abcdefghijklmnopqrstuvwxyz-") != "" || slices.Contains(ops[:i], op) {
+			return false
+		}
+	}
+	return true
 }
 
 // DecodeDeskWindowStatus requires the identity the caller actually selected.
@@ -43,7 +106,7 @@ func DecodeDeskWindowStatus(raw json.RawMessage, target, launch string) (DeskWin
 		return DeskWindowStatus{}, ErrBadResponse
 	}
 	names := []string{"v", "target", "launch", "window_epoch", "window_request_id", "pending_id"}
-	for _, name := range []string{"coordinator_count", "dialog_waiting", "short_code", "expires_at", "pending_expires_at", "pending_remaining_ns", "locked", "window_launch", "approved_card_id", "grant_expires_at"} {
+	for _, name := range []string{"coordinator_count", "dialog_waiting", "short_code", "expires_at", "pending_expires_at", "pending_remaining_ns", "locked", "window_launch", "approved_card_id", "grant_expires_at", "offered_ops"} {
 		if _, ok := fields[name]; ok {
 			names = append(names, name)
 		}
@@ -52,7 +115,7 @@ func DecodeDeskWindowStatus(raw json.RawMessage, target, launch string) (DeskWin
 	var s DeskWindowStatus
 	if !ok || !strictVersion(fields["v"]) || json.Unmarshal(raw, &s) != nil || s.Target != target || s.Launch != launch ||
 		(s.Epoch == 0) != (s.OpenedRequest == "") || (s.OpenedRequest != "" && !controlHex(s.OpenedRequest, 32, 32)) ||
-		!s.validWindowLaunch() ||
+		!s.validWindowLaunch() || (fields["offered_ops"] != nil && !validOfferedOps(s.OfferedOps)) ||
 		(s.ExpiresAt != nil && (s.Epoch == 0 || s.ExpiresAt.IsZero())) ||
 		(fields["approved_card_id"] != nil) != (s.GrantExpiresAt != nil) ||
 		(s.GrantExpiresAt != nil && (s.ExpiresAt == nil || s.ApprovedCardID == s.PendingID || s.GrantExpiresAt.IsZero() || !strings.HasPrefix(s.ApprovedCardID, "cc-") || !controlHex(strings.TrimPrefix(s.ApprovedCardID, "cc-"), 32, 32))) ||
@@ -134,8 +197,10 @@ func DecodeDeskReceipt(raw json.RawMessage, id string) (LeadReceipt, error) {
 	}
 	raw = fields["receipt"]
 	var r LeadReceipt
-	if !envelopeMembersOnce(raw) || !exactKeys(raw, "result", "reason", "launch") || json.Unmarshal(raw, &r) != nil ||
-		(rawField(raw, "launch") != nil && !validDirectoryLaunch(r.Launch)) {
+	if !envelopeMembersOnce(raw) || !exactKeys(raw, "result", "reason", "launch", "uncertain_id") || json.Unmarshal(raw, &r) != nil ||
+		(rawField(raw, "launch") != nil && !validDirectoryLaunch(r.Launch)) ||
+		(rawField(raw, "uncertain_id") != nil && (r.Result != "not-done" || r.Reason != SendUnsettled ||
+			!validMessageID(r.UncertainID) || r.UncertainID == id)) {
 		return LeadReceipt{}, unknownDeskOutcome(id, ErrBadResponse)
 	}
 	switch r.Result {

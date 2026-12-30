@@ -43,7 +43,7 @@ var inventory = []struct {
 	{"POST /api/login-challenge", "api", nil, "", false},
 	{"POST /api/login", "api", nil, "", false},
 	{"POST /api/logout", "api", nil, "", false},
-	{pattern: "GET /cards/{$}", kind: "page", controls: withNav("a", "button#logout", "button#enable-notices", "button#stop-notices",
+	{pattern: "GET /cards/{$}", kind: "page", controls: withNav("a", "a#retry", "button#logout", "button#enable-notices", "button#stop-notices",
 		"form#start-project", "button#start-project-go"), authed: true},
 	{pattern: "GET /cards", kind: "redirect"},
 	{pattern: "GET /cards/{id}", kind: "page", controls: withNav("a#paths", "a#back", "button#logout",
@@ -344,9 +344,13 @@ func mentionsDeciding(js string) bool {
 }
 
 // checkProblemLinks holds problem pages to their own inventory: the way back,
-// and a same-document GET only when the failed read can be retried.
+// and a same-document GET only when the failed read can be retried. The skip
+// link and the main navigation of a page with a live session, which
+// checkProblemNav holds, are taken out first; any other link is a finding.
 func checkProblemLinks(t *testing.T, page string, retry bool) {
 	t.Helper()
+	page = strings.Replace(page, skipLink, "", 1)
+	page = strings.Replace(page, navOf(page), "", 1)
 	allowed := []string{"a#back"}
 	if retry {
 		allowed = append(allowed, "a#retry")

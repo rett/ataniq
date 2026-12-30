@@ -240,8 +240,13 @@ func TestTwoHoldersStartedTogetherOnlyOneRuns(t *testing.T) {
 			t.Fatalf("neither holder was refused (%d reached the session); stderr: %s | %s", len(atSession), a.errbuf.String(), b.errbuf.String())
 		}
 	}
-	if got := <-atSession; got != winner.epoch || len(atSession) != 0 {
-		t.Fatalf("the holder that reached the session is %d, want the winner %d alone", got, winner.epoch)
+	select {
+	case got := <-atSession:
+		if got != winner.epoch || len(atSession) != 0 {
+			t.Fatalf("the holder that reached the session is %d, want the winner %d alone", got, winner.epoch)
+		}
+	case <-deadline:
+		t.Fatalf("the winner %d did not reach the session; stderr: %s | %s", winner.epoch, a.errbuf.String(), b.errbuf.String())
 	}
 	if !strings.Contains(loser.errbuf.String(), "already held") {
 		t.Errorf("the refusal is not clear: %q", loser.errbuf.String())

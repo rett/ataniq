@@ -20,8 +20,9 @@ const (
 	RetireWhenClosed RetireRule = iota + 1
 	// RetireIfNeverSent retires only a launch whose workload name the
 	// launcher says was never sent: the rule of the restart pass. A launch
-	// that ran keeps its folders for root's look until the role's next start
-	// or an owner's stop (N7 6 and 7).
+	// that ran keeps its folders for root's look until the role's next start,
+	// which retires them before its bind (the daemon's retireOlder, through
+	// [Controller.RetireClosed]; N7 6 and 7).
 	RetireIfNeverSent
 )
 
@@ -283,20 +284,29 @@ func (c *Controller) retireLaunch(ctx context.Context, h LaunchUnits, opt CloseO
 		return nil
 	}
 	err := rt.Retire(ctx)
+	code, unanswered := retireReply(ctx, err)
+	res.Retired, res.RetireCode = err == nil, code
+	return unanswered
+}
+
+// retireReply reads one answer of a handle's Retire: the code it is recorded
+// by ("" when the folders were retired) and, when it is no answer of the
+// launcher's, an error wrapping leadunit.ErrUnavailable or the context's
+// error. A leadunit.ErrUnavailable or an ended context is "unavailable" with
+// that error, whether or not the launcher named a code; a launcher's short
+// code is that code; anything else is retire-failed. The error never carries
+// the launcher's text.
+func retireReply(ctx context.Context, err error) (code string, unanswered error) {
 	var coder LauncherCoder
 	switch {
 	case err == nil:
-		res.Retired, res.RetireCode = true, ""
-		return nil
+		return "", nil
 	case errors.Is(err, leadunit.ErrUnavailable) || ctx.Err() != nil:
-		res.RetireCode = retireUnanswered
-		return fmt.Errorf("leadlifecycle: the retire was not answered: %w", sealed(err))
+		return retireUnanswered, fmt.Errorf("leadlifecycle: the retire was not answered: %w", sealed(err))
 	case errors.As(err, &coder) && isShortCode(coder.LauncherCode()):
-		res.RetireCode = coder.LauncherCode()
-	default:
-		res.RetireCode = retireFailed
+		return coder.LauncherCode(), nil
 	}
-	return nil
+	return retireFailed, nil
 }
 
 // isShortCode says whether s is a code of a closed list: lower-case letters,

@@ -72,6 +72,9 @@ func TestCheckReleaseFollowsCaddyImports(t *testing.T) {
 			f.file("etc/authority-host/seat/a.caddy", "reverse_proxy 203.0.113.9:80\n")
 			f.file("etc/authority-host/seat/b.txt", "reverse_proxy 203.0.113.8:80\n")
 		}, []Hit{{Kind: KindProxy, Path: "/etc/authority-host/seat/a.caddy", Detail: DetailOutbound}}},
+		{"a glob with a negated bracket", "import /etc/authority-host/seat/[!a]*.caddy\n", func(f *fixture) {
+			f.file("etc/authority-host/seat/b.caddy", "reverse_proxy 203.0.113.9:80\n")
+		}, []Hit{{Kind: KindIncomplete, Path: PathReleaseSyntax, Detail: "/" + importer}}},
 		{"an import of an import", imp, func(f *fixture) {
 			f.file("etc/authority-host/seat/site.caddy", "import /etc/authority-host/seat/more.caddy\nimport extra.caddy\n")
 			f.file("etc/authority-host/seat/more.caddy", "respond {env.CODEX_HOME_API_KEY}\n")
@@ -97,6 +100,67 @@ func TestCheckReleaseFollowsCaddyImports(t *testing.T) {
 				t.Errorf("hits %v, want %v", hits, tc.want)
 			}
 			if strings.Contains(text, secret) || strings.Contains(text, "upstream.example") {
+				t.Errorf("the report copies the file's text:\n%s", text)
+			}
+		})
+	}
+}
+
+// A bare name in an imported file of the host is a snippet's name or a file
+// beside it: the file is read when something of that name is there, whatever
+// the name looks like, and the name is passed over when nothing is. A name
+// in the release's own Caddyfile is passed over, as before.
+func TestCheckReleaseBareImportBesideTheFile(t *testing.T) {
+	const (
+		seatDir = "etc/authority-host/seat"
+		extra   = "/" + seatDir + "/extra"
+	)
+	site := func(f *fixture) { f.file(seatDir+"/site.caddy", "import extra\n") }
+	cases := []struct {
+		name  string
+		caddy string
+		plant func(f *fixture)
+		want  []Hit
+	}{
+		{"a file that calls out", "import /" + seatDir + "/site.caddy\n", func(f *fixture) {
+			site(f)
+			f.file(seatDir+"/extra", "reverse_proxy 203.0.113.9:80\n")
+		}, []Hit{{Kind: KindProxy, Path: extra, Detail: DetailOutbound}}},
+		{"a file that names a provider key", "import /" + seatDir + "/site.caddy\n", func(f *fixture) {
+			site(f)
+			f.file(seatDir+"/extra", "respond {env.OPENAI_API_KEY}\n")
+		}, []Hit{{Kind: KindEnv, Path: extra, Detail: "OPENAI_API_KEY"}}},
+		{"a clean file", "import /" + seatDir + "/site.caddy\n", func(f *fixture) {
+			site(f)
+			f.file(seatDir+"/extra", "respond ok\n")
+		}, nil},
+		{"no such file, a snippet", "import /" + seatDir + "/site.caddy\n", site, nil},
+		{"a folder", "import /" + seatDir + "/site.caddy\n", func(f *fixture) {
+			site(f)
+			f.dir(seatDir + "/extra")
+		}, []Hit{{Kind: KindUnreadable, Path: extra, Detail: "not a regular file"}}},
+		{"a link to nothing", "import /" + seatDir + "/site.caddy\n", func(f *fixture) {
+			site(f)
+			f.link(seatDir+"/extra", "nowhere")
+		}, []Hit{{Kind: KindIncomplete, Path: PathCaddyImport, Detail: extra}}},
+		{"a link to itself", "import /" + seatDir + "/site.caddy\n", func(f *fixture) {
+			site(f)
+			f.link(seatDir+"/extra", "extra")
+		}, []Hit{{Kind: KindUnreadable, Path: extra, Detail: errLoop.Error()}}},
+		{"the owner's sample site file", "import /" + seatDir + "/site.caddy\n", func(f *fixture) {
+			f.file(seatDir+"/site.caddy", seatSite)
+		}, nil},
+		{"a name in the release's own Caddyfile", "import seat\n", func(f *fixture) {
+			f.file(seatDir+"/seat", "reverse_proxy 203.0.113.9:80\n")
+		}, nil},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hits, text := checkImports(t, tc.caddy, tc.plant)
+			if !reflect.DeepEqual(hits, tc.want) {
+				t.Errorf("hits %v, want %v", hits, tc.want)
+			}
+			if strings.Contains(text, "203.0.113.9") {
 				t.Errorf("the report copies the file's text:\n%s", text)
 			}
 		})

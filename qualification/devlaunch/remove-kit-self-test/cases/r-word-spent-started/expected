@@ -1,0 +1,1 @@
+refused: word-spent /etc/ataniq-devlaunch/sandbox-inputs/alpha/lead.remove is not younger than the last change of the recordings folder /var/lib/ataniq-devlaunch-recordings/alpha: a lead started after the word, or the age rule changed the folder: a new word file is needed

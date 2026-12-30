@@ -58,6 +58,17 @@ func fixtureEnv(t *testing.T, extra ...string) []string {
 	return append(env, extra...)
 }
 
+// Plain git needs a writable temporary directory to exercise the diff
+// and signature controls. Carry through the test runner's choice only.
+func controlEnv(env []string) []string {
+	for _, v := range os.Environ() {
+		if strings.HasPrefix(v, "TMPDIR=") {
+			return append(env, v)
+		}
+	}
+	return env
+}
+
 // run starts argv with env in dir and returns stdout and stderr together.
 func run(argv, env []string, dir string, stdin string) (string, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
@@ -73,7 +84,10 @@ func run(argv, env []string, dir string, stdin string) (string, error) {
 	return out.String(), err
 }
 
-// fixture runs plain git with the fixture environment and fails on error.
+// fixture runs plain git with the fixture environment and fails on error. Git
+// starts no maintenance of its own after the command: that goes on in the
+// background and changes the object folder while a test uses it. run adds no
+// setting, for the controls.
 func fixture(t *testing.T, g Git, env []string, dir string, args ...string) string {
 	t.Helper()
 	return fixtureIn(t, g, env, dir, "", args...)
@@ -81,7 +95,7 @@ func fixture(t *testing.T, g Git, env []string, dir string, args ...string) stri
 
 func fixtureIn(t *testing.T, g Git, env []string, dir, stdin string, args ...string) string {
 	t.Helper()
-	out, err := run(append([]string{g.Path}, args...), env, dir, stdin)
+	out, err := run(append([]string{g.Path, "-c", "gc.auto=0", "-c", "maintenance.auto=false"}, args...), env, dir, stdin)
 	if err != nil {
 		t.Fatalf("fixture git %v in %s: %v\n%s", args, dir, err, out)
 	}
@@ -412,7 +426,7 @@ func TestRepositoryConfigIsOverridden(t *testing.T) {
 		env := fixtureEnv(t)
 		fixture(t, g, env, work, "config", "diff.external", script)
 		gitDir := filepath.Join(work, ".git")
-		if out, err := run([]string{g.Path, "--git-dir=" + gitDir, "diff", "HEAD~1", "HEAD"}, env, work, ""); err != nil {
+		if out, err := run([]string{g.Path, "--git-dir=" + gitDir, "diff", "HEAD~1", "HEAD"}, controlEnv(env), work, ""); err != nil {
 			t.Fatalf("control: %v\n%s", err, out)
 		}
 		mustFire(t, mark, "diff.external in the repository config")
@@ -859,7 +873,7 @@ func TestSignaturePrograms(t *testing.T) {
 			id := fixtureIn(t, g, env, "", commit, "hash-object", "-t", "commit", "-w", "--literally", "--stdin")
 			fixture(t, g, env, "", "update-ref", "refs/heads/main", id)
 
-			run([]string{g.Path, "--git-dir=" + repo, "rev-list", "--max-count=1", "--format=%G? %GS", "refs/heads/main"}, env, "", "")
+			run([]string{g.Path, "--git-dir=" + repo, "rev-list", "--max-count=1", "--format=%G? %GS", "refs/heads/main"}, controlEnv(env), "", "")
 			mustFire(t, mark, tc.key+" in the repository config")
 
 			for _, args := range [][]string{

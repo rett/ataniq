@@ -19,11 +19,12 @@ const (
 	maxReadingText = 1024
 )
 
-// ReportReading is the OSC 7501 status as a check read it. It holds the state
-// and the two short tokens of the report and leaves out its msg and title,
-// which are free text the agent chose.
+// ReportReading is the session's last OSC 7501 report as a check read it. It
+// holds the state and the two short tokens of the report and leaves out its msg
+// and title, which are free text the agent chose. The open background tasks are
+// in the detail of the report signal, see Reading.Signals.
 type ReportReading struct {
-	// Has is true when a valid report has arrived.
+	// Has is true when a valid report of the session has arrived.
 	Has bool
 	// Stale is true when an unreadable payload came after the last valid
 	// report: the report is then not the agent's state.
@@ -43,7 +44,7 @@ type ScreenReading struct {
 	ComposerEmpty    bool
 	CursorInComposer bool
 	// HeaderHeld is true when the composer holds the header line. The first
-	// check does not look for it and leaves it false.
+	// check and the looks of a removal do not look for it and leave it false.
 	HeaderHeld     bool
 	Dialog         bool
 	DialogMarks    []string
@@ -69,9 +70,9 @@ type ScreenReading struct {
 	LastRow int
 }
 
-// Reading is what one check read, as plain data for the journal and for the
-// operator. It is bounded and carries no free text of the agent beyond what
-// package idle allows in a Signal (a fixed word and at most a short token).
+// Reading is what one check, or one look of a removal, read, as plain data for the
+// journal and for the operator. It is bounded and carries no free text of the agent beyond what
+// package idle allows in a Signal (a fixed word and at most two short tokens).
 type Reading struct {
 	// State is the classification of package idle.
 	State idle.State
@@ -193,16 +194,27 @@ func (r *Reading) String() string {
 }
 
 // Readings renders the result as one bounded line for a journal or a notice:
-// the outcome, what was written, the detail and both readings. It holds fixed
-// words and the short tokens of the readings, never the message or a line the
-// agent drew, and it is at most 1 KiB of printable ASCII.
+// the outcome, what was written, the number of removal keys when there was one,
+// the detail and both readings. It holds fixed words and the short tokens of the
+// readings, never the message or a line the agent drew, and it is at most 1 KiB of
+// printable ASCII.
 func (r Result) Readings() string {
 	s := fmt.Sprintf("%s, written %s", r.Outcome, r.Written)
+	if r.Keys > 0 {
+		s += fmt.Sprintf(", keys %d", r.Keys)
+	}
 	if r.Detail != "" {
 		s += ": " + r.Detail
 	}
 	s += "; before: " + r.Before.String() + "; after: " + r.After.String()
 	return clipText(s, maxReadingText)
+}
+
+// Format prints the result as the line of Readings, with HeldText and with Pasted as
+// Removal.Format prints it, for every verb. So it never shows the message, with the
+// exceptions named there.
+func (r Result) Format(s fmt.State, _ rune) {
+	fmt.Fprintf(s, "inject.Result{%s; held text %t; pasted %v}", r.Readings(), r.HeldText, r.Pasted)
 }
 
 // lastRow returns the zero-based index of the last row of text that holds a

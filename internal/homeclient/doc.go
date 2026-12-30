@@ -53,7 +53,9 @@
 //
 // The live source ([Client.LiveSource]) is the admission boundary's read of
 // the live facts at a start: it reads the client's latest verified snapshot
-// and writes nothing. The row of the target's key comes from the snapshot; the
+// and writes nothing to the registry itself. A fork that it finds is recorded
+// in the client and reported to the owner, as the catch-up does. The row of
+// the target's key comes from the snapshot; the
 // launch, its key, generation and binding ID come from the registry's
 // verified copy of the home's launch log (the latest launch of the target's
 // role, whatever its outcome); the session is the one whose ready the witness

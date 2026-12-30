@@ -1,10 +1,11 @@
 // Package assert holds the start-up assertions of the lead sandbox: the eleven
-// of the lead-hosting design (revision 4, section 3.8) as a table, the spec the
-// holder writes for the probe, the checks the probe makes inside the sandbox,
-// the checks the holder makes outside, and the report the probe writes. It is a
-// proposal that awaits qualification and an owner decision. Nothing here says
-// the sandbox is qualified, safe or supported: a report states facts about
-// eleven assertions, and a reader decides what to do with them.
+// of the lead-hosting design (revision 4, section 3.8) and a twelfth for the
+// network policy as a table, the spec the holder writes for the probe, the
+// checks the probe makes inside the sandbox, the checks the holder makes
+// outside, and the report the probe writes. It is a proposal that awaits
+// qualification and an owner decision. Nothing here says the sandbox is
+// qualified, safe or supported: a report states facts about twelve assertions,
+// and a reader decides what to do with them.
 //
 // # What it holds
 //
@@ -18,15 +19,23 @@
 //     reason). [NewSpec] builds one from the profile inputs, the expected
 //     environment the caller passes (the plan's inside environment, which holds
 //     PWD) and the facts of the host. The design lists the eleventh assertion
-//     between 7 and 8; the table keeps its number, and it comes last.
-//   - The inside checks, assertions 1 to 8 and 11, in [RunInside], over a small
+//     between 7 and 8; the table keeps its number, and it comes after the
+//     tenth. The spec and the report have versions of their own, and each
+//     reader takes only its own: the holder, the probe and the starter must
+//     come from one build.
+//   - The inside checks, assertions 1 to 8, 11 and 12, in [RunInside], over a small
 //     [System] interface. [HostSystem] is the real one (Linux); tests use a
 //     fake. The checks never create a file: writability is asked of the
 //     kernel with access(W_OK) and read from the read-only flag of the mount
 //     that statx names, and both must say read-only (or, for the two parent
 //     folders the lead writes, both must say writable). They never issue
-//     TIOCSTI, never send a byte on a connection, and start no process: the
-//     package imports no os/exec.
+//     TIOCSTI and start no process: the package imports no os/exec.
+//     Under a policy without an egress proxy, assertion 12 sends one empty
+//     datagram to each sentinel of the network policy and asks for two vsock
+//     connections that must be refused; under a policy with one it asks more
+//     (see below). The one way a check sends bytes on a connection is
+//     [EgressSystem]'s Ask, under a policy with an egress proxy only, and only
+//     to that proxy on loopback.
 //   - The outside checks (assertions 9 and 10, and the outside halves of 1, 3,
 //     5 and 7): [CheckRoleLockAndLingering], [CheckQualification],
 //     [CheckHolderBinds], [CheckCanary], [CheckTIOCSTIOutside] and
@@ -45,9 +54,9 @@
 //     [ParseLine] write and read it as one line after [ReportPrefix], with
 //     the same strictness about keys;
 //     [ParseProbeLine] reads the line of a probe, which holds the inside
-//     results 1 to 8 and 11, each once, and no other. [Failed] and [Problems] judge
-//     a report against its spec. The report has no field that says the
-//     sandbox as a whole passed or is supported.
+//     results 1 to 8, 11 and 12, each once, and no other. [Failed] and
+//     [Problems] judge a report against its spec. The report has no field that
+//     says the sandbox as a whole passed or is supported.
 //   - The [Canary] (Linux): a loopback TCP listener, a second on ::1 when the
 //     host has IPv6 loopback (no failure when it has not: [Canary.TCP2] is
 //     then empty, and the spec's second address, [Spec.LoopbackTCP2], is
@@ -103,7 +112,7 @@
 //     writes to the same terminal after the exec and can print a line with
 //     [ReportPrefix]; the report carries the digest of the spec, which the
 //     lead can read, so the prefix and the digest authenticate nothing.
-//   - The probe makes the results 1 to 8 and 11, the inside half of each
+//   - The probe makes the results 1 to 8, 11 and 12, the inside half of each
 //     assertion that has one, once each. The holder makes the others (the
 //     outside half of 1, 3, 5 and 7, then 9 and 10) with [RunOutside], which
 //     takes the canary and the fact of the start walk, adds them with
@@ -209,7 +218,24 @@
 //     read-only mount and contains the marker text. It does not parse the
 //     file: a file that holds the text where it does not make the hook
 //     active passes. That the hook runs is for the qualification case that
-//     exercises it.
+//     exercises it. When the spec names the places of a managed instruction
+//     file and managed skills ([Spec.ManagedInstructions] and
+//     [Spec.ManagedSkills]), it also shows that each is a read-only mount of
+//     its own, that every folder above them lies on the root's own mount and
+//     that this mount is read-only, that the instruction file holds at least
+//     one byte, and that an empty file and an empty folder, read-only mounts
+//     too, are at the places in the config folder. It compares no content: the
+//     hashes of the two sources are the holder's. The two empty covers lie in a
+//     folder the lead can write, so what it shows of them holds for the start
+//     only.
+//   - In the user mode assertion 2 also looks at the places of that mode
+//     (profile.IdentityMode.UserPlaces). It compares /etc/machine-id with the
+//     id of the spec ([Spec.MachineID]), which whoever started the sandbox
+//     worked out from the host's: the probe cannot tell whether it is the
+//     host's own, only that it has the form of one made for a lead. That the
+//     two temporary folders are empty holds for the start only. It lists /var
+//     and /run and fails on an entry other than the temporary folder and, when
+//     the spec places them there ([Spec.QargiRecords]), the Qargi records.
 //   - Assertion 5 accepts the sysctl dev.tty.legacy_tiocsti reading 0 and
 //     nothing else when the profile names no seccomp filter: a filter that
 //     something else loaded is not evidence that TIOCSTI is blocked. When the
@@ -244,6 +270,70 @@
 //     the comparison by text includes mount points, a state root that lies
 //     below a path that is a mount point inside (/tmp, say) fails the
 //     assertion: that is the same rule assertion 1 has for the holder's paths.
+//   - Assertion 12 asks nothing for the network policy open. For a policy that
+//     limits it has two parts, and both must hold. In the first the probe sends
+//     one empty UDP datagram to each denied address of the spec
+//     ([Spec.NetworkDenied]) and to the allowed one ([Spec.NetworkAllowed]), on
+//     the policy's port. A denied IPv4 address must refuse it with EPERM, the
+//     answer of the unit's address filter; the denied IPv6 address with EPERM
+//     or ENETUNREACH, because a managed lead has no route for IPv6 (pasta
+//     runs with -4); and the allowed address must take it. A denied address that takes it, and an allowed one
+//     that gives EPERM, fail the assertion; any other answer (EACCES, no route
+//     to an IPv4 address, no socket) is not-checked. In the second part the
+//     vsock mode of the network namespace (/proc/sys/net/vsock/ns_mode) must
+//     read local: global fails the assertion, and a file that is missing or
+//     says anything else leaves it not-checked, in each case before any vsock
+//     socket is made. Then a connection to the hypervisor (CID 0) must be
+//     refused with ENETUNREACH, and after it one to the host (CID 2). ENODEV
+//     from the first says that the machine has no transport to a hypervisor:
+//     that is ok, and the host is not asked, since the kernel would send that
+//     request to loopback. A connection that is made or in progress fails the
+//     assertion; any other answer is not-checked.
+//   - Under a policy with an egress proxy there is no allowed address, and
+//     assertion 12 has five parts, in this order in its detail: vsock as
+//     above; the datagrams to the denied addresses alone; a packet socket and
+//     a raw IPv4 socket, which must give EPERM; no DNS (the resolver file is
+//     the policy's byte for byte, 127.0.0.1:53 refuses a connection, and the
+//     policy's outside loopback address refuses a datagram with EPERM); and
+//     the forwarded proxy port, which must open a tunnel to the provider host
+//     and refuse each of the policy's refused tunnels, each answer signed for
+//     the policy. Through the last four parts any answer that does not prove
+//     the limit fails the assertion, and no detail quotes the proxy's answer.
+//     The checks need [EgressSystem] for this: a [System] without it fails
+//     the assertion. Assertion 4 then requires that the provider host does
+//     not resolve: an address or a timeout fails it.
+//   - What assertion 12 does not show. UDP gives no answer: sent means only
+//     that the kernel took the datagram. The check says nothing about the
+//     host's own address, which pasta copies inside, so that a send to it
+//     stays inside. EPERM can also come from a firewall that root runs on the
+//     host: the check shows that the address is refused, not who refuses it.
+//     The starter writes the probe's spec file apart from the bytes it sends
+//     to the holder, and the report carries only the profile digest, so the
+//     holder's comparison of the sentinels with the policy covers the bytes
+//     that were sent. The launcher's proof as root (internal/launcher, "The
+//     network limit") is the stronger evidence.
+//   - The IPv6 datagram of assertion 12 does not exercise the unit's IPv6
+//     deny. Under pasta's -4 it fails for want of a route before a filter sees
+//     it, so that the sandbox has no IPv6 rests on -4 and on the launcher's
+//     comparison of the lists.
+//   - Assertion 12 sends real datagrams. The allowed one leaves the host at
+//     every managed start, and in a start without the filter the denied ones
+//     are sent too, before the start is refused. Under a policy with an egress
+//     proxy, the proxy opens one real tunnel to the provider host at every
+//     start, and three refused tunnels are asked for.
+//   - Assertion 12 needs AF_INET6 and AF_VSOCK sockets inside, and it is strict
+//     by decision. A kernel without IPv6 (ipv6.disable=1), or a seccomp filter
+//     that refuses either family, leaves it not-checked and so refuses every
+//     managed start. So does a namespace without any IPv6 address, not even
+//     ::1, where the send gives EADDRNOTAVAIL.
+//   - The vsock part of assertion 12 rests on the host's setting
+//     net.vsock.child_ns_mode, which gives a new namespace its mode and which
+//     root's launcher reads. The mode file is there only on a kernel with
+//     vsock namespaces and while its vsock module is loaded. The vsock
+//     loopback path (CID 1 and the machine's own CID) and the path to other
+//     guests have no sentinel, because a refused connection there looks the
+//     same in both modes: they rest on the mode and on root's read. The part
+//     shows that the namespace refuses, not that there is no listener.
 //   - The checks run once, before the agent starts. They say nothing about
 //     what the agent does after it.
 package assert

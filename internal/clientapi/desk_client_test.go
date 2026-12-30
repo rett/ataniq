@@ -209,3 +209,31 @@ func TestDeskDirectoryRequiresExplicitLaunch(t *testing.T) {
 		}
 	}
 }
+
+func TestDeskDirectoryRowRemoved(t *testing.T) {
+	const row = `{"authority":"home","project_id":"tools","lead_role":"tools/lead","generation":1,"binding_id":"binding","target":"lead2/4:home5:tools10:tools/lead1:17:binding","launch":null}`
+	with := func(members string) []byte {
+		return []byte(strings.TrimSuffix(row, "}") + members + "}")
+	}
+	for members, want := range map[string]bool{
+		"":                   false,
+		`,"removed":false`:   false,
+		`,"removed":true`:    true,
+		`,"removed" : true `: true,
+		// A client ignores a member it does not know, as one older than
+		// "removed" ignores that.
+		`,"unknown_member":true`: false,
+	} {
+		if got, ok := deskDirectoryRow(with(members)); !ok || got.Removed != want {
+			t.Errorf("%q: accepted %v with removed %v, want %v", members, ok, got.Removed, want)
+		}
+	}
+	for _, members := range []string{
+		`,"removed":null`, `,"removed":1`, `,"removed":"true"`, `,"REMOVED":true`,
+		`,"removed":true,"removed":true`, `,"removed":true,"removed":false`, `,"removed":false,"Removed":true`,
+	} {
+		if _, ok := deskDirectoryRow(with(members)); ok {
+			t.Errorf("accepted %s", members)
+		}
+	}
+}

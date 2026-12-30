@@ -184,7 +184,8 @@ func testDrainSendInFlight(t *testing.T) {
 // removal; a drain that names its desk connection closes the socket and
 // answers only after that sender returned, though nothing is attached.
 func testDrainRemovedSenderJoined(t *testing.T) {
-	m := newManaged(t) // FlushWait is 3 s: the hub's own close comes later
+	// The hub's own close comes later, so the drain's close ends the sender.
+	m := newManaged(t, func(c *Config) { c.NoticeWait = time.Hour })
 	a := m.bindFor(deskHash("removed A"))
 	tk := m.issue(a.DeskConn)
 	p := m.attach(m.daemon())

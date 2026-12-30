@@ -29,7 +29,7 @@ func init() {
 				w := r.window(deskP, conn, ref("a", "L1"))
 				var views []ConnID
 				for i := range 2 {
-					token, err := r.d.IssueView(deskP, conn, "a")
+					token, err := r.d.IssueView(deskP, conn, ref("a", "L1"))
 					if err != nil {
 						t.Fatal(err)
 					}

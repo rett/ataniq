@@ -630,6 +630,119 @@ func TestLiveSource(t *testing.T) {
 	})
 }
 
+// fork puts another record at the bound launch's sequence into the registry and
+// returns it.
+func (l *live) fork(t *testing.T) []byte {
+	t.Helper()
+	line := seal(t, tHomeKey, recSpec{Key: l.key, Seq: l.v.Sequence, RequestID: requestIDOf("fork")}.build())
+	if launchrec.ChainHash(line) == launchrec.ChainHash(l.v.Line) {
+		t.Fatal("the fork is the bound record")
+	}
+	l.r.reg.truncate(0)
+	l.r.reg.add(line)
+	return line
+}
+
+// unlockedNotices fails the test when a notice is raised under the client's
+// lock: a notice sink may ask the client something.
+type unlockedNotices struct {
+	Notices
+	t *testing.T
+	c *Client
+}
+
+func (n unlockedNotices) Raise(d Disposition) {
+	if !n.c.mu.TryLock() {
+		n.t.Error("the notice was raised under the client's lock")
+	} else {
+		n.c.mu.Unlock()
+	}
+	n.Notices.Raise(d)
+}
+
+func TestLiveReadReportsAFork(t *testing.T) {
+	read := func(l *live) error {
+		_, err := l.c.LiveSource().Snapshot(WithTarget(bg, TargetOf(l.v)))
+		return err
+	}
+	refused := func(t *testing.T, err error) {
+		t.Helper()
+		if e := wantReason(t, err, ErrRegistryAhead); e.Retry {
+			t.Fatal("registry-ahead is not retryable")
+		}
+	}
+	oneNotice := func(t *testing.T, l *live, after string) {
+		t.Helper()
+		seq := itoa(l.v.Sequence)
+		want := "the registry holds launch " + seq + " but the home's log head is " + seq + ": the chain hash at the head differs"
+		if got := l.r.notices.kind(DispositionRegistryAhead); len(got) != 1 || got[0].Detail != want {
+			t.Fatalf("after %s: notices %+v, want one %q", after, got, want)
+		}
+	}
+	ready := func(t *testing.T) *live {
+		t.Helper()
+		l := newLive(t, nil)
+		if err := l.c.Refresh(bg); err != nil {
+			t.Fatal(err)
+		}
+		l.c.cfg.Notices = unlockedNotices{l.c.cfg.Notices, t, l.c}
+		return l
+	}
+	other := leadKey("beta")
+
+	t.Run("the live read sees it first", func(t *testing.T) {
+		l := ready(t)
+		if err := l.c.StartAllowed(other); err != nil {
+			t.Fatalf("before the fork: %v", err)
+		}
+		line := l.fork(t)
+		ops, inhibited := l.r.reg.opLog(), len(l.r.reg.inhibitions())
+		refused(t, read(l))
+		oneNotice(t, l, "the live read")
+		refused(t, read(l))
+		oneNotice(t, l, "a second live read")
+		refused(t, l.c.StartAllowed(other))
+		oneNotice(t, l, "StartAllowed")
+		refused(t, l.c.Refresh(bg))
+		oneNotice(t, l, "a Refresh")
+		if !slices.Equal(l.r.reg.opLog(), ops) || len(l.r.reg.inhibitions()) != inhibited || l.r.reg.count() != 1 {
+			t.Fatalf("the registry was written: %v -> %v", ops, l.r.reg.opLog())
+		}
+		if _, err := l.c.StopRecord(l.key, l.v.Role, idOf(t, line)); err != nil {
+			t.Fatalf("StopRecord: %v", err)
+		}
+
+		// The registry is put right. A Refresh passes and the state holds;
+		// the launch check on a new connection ends it.
+		l.r.reg.truncate(0)
+		l.r.reg.add(l.v.Line)
+		if err := l.c.Refresh(bg); err != nil {
+			t.Fatalf("Refresh of the good registry: %v", err)
+		}
+		refused(t, l.c.StartAllowed(other))
+		refused(t, read(l))
+		if err := l.c.LaunchCheck(bg); err != nil {
+			t.Fatalf("LaunchCheck: %v", err)
+		}
+		if err := l.c.StartAllowed(other); err != nil {
+			t.Fatalf("after the launch check: %v", err)
+		}
+		if err := read(l); err != nil {
+			t.Fatalf("a live read after the launch check: %v", err)
+		}
+		oneNotice(t, l, "the launch check")
+	})
+
+	t.Run("the catch-up sees it first", func(t *testing.T) {
+		l := ready(t)
+		l.fork(t)
+		refused(t, l.c.Refresh(bg))
+		oneNotice(t, l, "the catch-up")
+		refused(t, read(l))
+		oneNotice(t, l, "the live read")
+	})
+}
+
 func currentOf(t *testing.T, c *Client) WitnessSession {
 	t.Helper()
 	s, ok := c.Session()

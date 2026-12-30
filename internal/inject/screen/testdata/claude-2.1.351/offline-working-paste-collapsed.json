@@ -1,0 +1,24 @@
+{
+ "source": "offline/working-paste-collapsed",
+ "description": "a client that works, with a collapsed paste, under the paste footer; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 27,
+ "cursor_y": 21,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [],
+ "want": {
+  "known": true,
+  "composer": true,
+  "composer_text": "[Pasted text #1 +5 lines]",
+  "cursor_in_composer": true,
+  "pasted_marker": true,
+  "notes": [
+   "working by the line above the composer; the footer does not show it"
+  ],
+  "state_hidden": true,
+  "working": true
+ }
+}

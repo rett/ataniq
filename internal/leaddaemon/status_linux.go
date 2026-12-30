@@ -19,12 +19,13 @@ type daemonInfo struct {
 	at        time.Time
 }
 
-// handler is the [clientapi.Handler]. It holds no lock of its own: the daemon
-// block is read-only after the reconcile, and the registry hands out copies.
+// handler is the [clientapi.Handler]. The daemon block is fixed after
+// reconcile. The registry and managed controls supply snapshots.
 type handler struct {
-	reg     *leadregistry.Registry
-	version string
-	info    daemonInfo
+	controls func() clientapi.ManagedControls
+	reg      *leadregistry.Registry
+	version  string
+	info     daemonInfo
 	// devLaunch is the daemon's own copy of the dev launch banner; nil in a
 	// release build. Each result carries a copy of it.
 	devLaunch *clientapi.DevLaunch
@@ -66,6 +67,10 @@ func (h *handler) Status(ctx context.Context) (clientapi.StatusResult, error) {
 		},
 		Leads:     make([]clientapi.LeadStatus, 0, len(entries)),
 		DevLaunch: h.devLaunch.Clone(),
+	}
+	if h.controls != nil {
+		c := h.controls()
+		res.ManagedControls = &c
 	}
 	for _, e := range entries {
 		res.Leads = append(res.Leads, leadStatus(e))

@@ -210,15 +210,33 @@ func (c *Client) judgeView(conn *homeConn, sess WitnessSession, view homegate.Wi
 // evidenceAhead records the registry-ahead evidence and raises its owner
 // notice. Nothing is written to the registry.
 func (c *Client) evidenceAhead(r, h uint64, why string) *Error {
-	note := bound("the registry holds launch " + itoa(r) + " but the home's log head is " + itoa(h) + ": " + why)
 	c.mu.Lock()
-	raised := c.aheadRaised == note
-	c.ahead, c.aheadNote, c.caughtUp, c.aheadRaised = true, note, false, note
+	e, tell := c.aheadLocked(r, h, why)
 	c.mu.Unlock()
-	if !raised {
-		c.cfg.Notices.Raise(Disposition{Kind: DispositionRegistryAhead, Detail: note})
+	if tell {
+		c.raiseAhead(e)
 	}
-	return &Error{Reason: ReasonRegistryAhead, Detail: note}
+	return e
+}
+
+// whyForked is the evidence of two chain hashes at one sequence. The catch-up
+// and a live read both use it: the owner is told once of one text.
+const whyForked = "the chain hash at the head differs"
+
+// aheadLocked records the registry-ahead evidence and returns its refusal, and
+// whether the owner has not been told of it yet: then the caller calls
+// raiseAhead once it has released c.mu. The state refuses every start until
+// the next launch check on a new connection; a Refresh does not clear it.
+func (c *Client) aheadLocked(r, h uint64, why string) (e *Error, tell bool) {
+	note := bound("the registry holds launch " + itoa(r) + " but the home's log head is " + itoa(h) + ": " + why)
+	tell = c.aheadRaised != note
+	c.ahead, c.aheadNote, c.caughtUp, c.aheadRaised = true, note, false, note
+	return &Error{Reason: ReasonRegistryAhead, Detail: note}, tell
+}
+
+// raiseAhead raises the owner notice of e. c.mu is not held.
+func (c *Client) raiseAhead(e *Error) {
+	c.cfg.Notices.Raise(Disposition{Kind: DispositionRegistryAhead, Detail: e.Detail})
 }
 
 // catchUp compares the registry's last launch with the home's head and, when
@@ -260,7 +278,7 @@ func (c *Client) catchUp(ctx context.Context, conn *homeConn, head homegate.Laun
 	case r > h:
 		return c.evidenceAhead(r, h, "the registry is above the head")
 	case r == h && r > 0 && chain != head.ChainHash:
-		return c.evidenceAhead(r, h, "the chain hash at the head differs")
+		return c.evidenceAhead(r, h, whyForked)
 	case r == h:
 		if e := c.settle(ctx); e != nil {
 			return e

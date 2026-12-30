@@ -300,7 +300,7 @@ func TestAssertion11IsNeverOptional(t *testing.T) {
 		t.Errorf("a not-checked assertion 11 allowed a start: %+v", r)
 	}
 	// A report without the result is a problem too.
-	rep.Results = rep.Results[:len(rep.Results)-1]
+	rep.Results = withoutNumber(rep.Results, 11)
 	if p := Problems(rep, s, RequireInside); len(p) != 1 || !strings.Contains(p[0], "assertion 11 (parent-folders): no result") {
 		t.Errorf("a report without assertion 11: %v", p)
 	}

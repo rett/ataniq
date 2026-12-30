@@ -90,14 +90,33 @@
 //
 // # Records
 //
-// A [Store] is the owner's records folder, with one JSON file for each
-// record: a [VerificationRecord] for each verification run, written by
+// A [Store] is a records folder, with one JSON file for each record: a
+// [VerificationRecord] for each verification run, written by
 // [Store.PutVerification], and an [IntakeRecord] for each integration. The
-// folder must be a real folder owned by the caller with mode 0700. It is the
-// owner's: it must not be inside the exchange mirror or inside a state folder
-// that a lead can read or write, and a lead's sandbox must not have it
+// folder must be a real folder owned by the caller with mode 0700
+// ([OpenStore]). It must not be inside the exchange mirror or inside a state
+// folder that a lead can read or write, and a lead's sandbox must not have it
 // mounted. This package cannot know the layout, so the command that opens a
 // Store checks it.
+//
+// A second form lets one account write the records and others only read them:
+// a folder with mode 02750 and the group of the readers, which root prepares.
+// Its owner opens it with [OpenStoreForReaders] and its records have mode
+// 0640; a reader opens it with [OpenStoreReadOnly], which names the account
+// that must own it and refuses every write. Verify, review and integrate use
+// this form. A reader trusts that account: it can write any record, so its pass
+// is its word, and an intake record whose pass was read from such a folder
+// holds the number of that account ([IntakeRecord.VerificationOwner]). A record
+// that the reader cannot open is an error, not a missing
+// record. Everybody in the group sees the names of the lead refs and the
+// commands of the gates, but not the raw output of a run. A reader cannot
+// change or remove a record. It can hold the lock of the folder, and then every
+// write fails after a wait and no record is made, also not that of a failed
+// check, so an account that reads is trusted not to do that. A reader that takes
+// the lock between the check and the write of [Integrate] leaves the branch
+// moved and its record missing ([RecordError], [ErrRecordMissing]), so a folder
+// for intake records should come from [OpenStore] unless its readers are trusted
+// with that.
 //
 // A file is written to a temporary name, synced, and given its name without
 // replacing anything that is there; this package never overwrites or deletes a
@@ -115,13 +134,23 @@
 // records, so the owner moves old ones away before that.
 //
 // Records are read through safefs: regular files only, at most 1 MiB,
-// no symlink followed, no block on a FIFO. A file whose name is not a record's
-// name is ignored. A file with a record's name that cannot be read, or that
+// no symlink followed, no block on a FIFO. A record that would be larger is not
+// written, and [Integrate] finds that out before it moves a branch. A file
+// whose name is not a record's name is ignored. A file with a record's name
+// that cannot be read, or that
 // does not decode strictly (an unknown field, a wrong version, a missing
 // value), is an error that names it, and nothing goes on without it, because a
 // record that cannot be read could be the failure that withdraws a pass. Raw
 // bytes of a path or a ref name that are not UTF-8 are kept exactly, as
 // base64.
+//
+// A record made under a project's policy holds the policy's digest: an
+// [IntakeRecord] with its form, a [VerificationRecord] as the policy that its
+// gates and its template were taken from. Such a [VerificationRecord] also
+// holds the tree of the tip, when the caller read it, and says when the run
+// ended before its first gate. Without a policy the fields are left
+// out, so such a record is written as it was before they existed, and an older
+// record reads with them empty.
 //
 // The output of a verification run is lead-influenced text. The record holds
 // only its SHA-256 and length. The raw output is written next to the record
@@ -137,10 +166,18 @@
 // newest verification record in the store that counts for this review is a
 // clean pass ([ErrNotVerified] otherwise, so a later failed run withdraws an
 // earlier pass; a pass whose output was cut, or that was stopped, is not
-// clean). Only the records of the review's mode count: for a lead branch the
+// clean; under a policy, a newest pass that ran another plan or was not made
+// under that policy is refused too). The newest record decides only when no
+// check of the policy failed on the same files: under a policy such a failure
+// is final ([ErrCheckFailed], see Under a policy). For the pass only the
+// records of the review's mode count: for a lead branch the
 // records of the project and the tip that are not merge records, and for a
 // merge the merge-mode records whose merge is the tip and whose base is the
-// review's base (see Merge mode). Then it moves the upstream branch to the tip with one
+// review's base (see Merge mode). The verification records can lie in a second
+// store, which another account writes ([IntegrateRequest.Verifications]). Then a
+// pass counts from that store alone, and is the word of its owner; a failure
+// that is final counts from both; and the intake record goes into the caller's
+// own store, which must not be read-only. Then it moves the upstream branch to the tip with one
 // compare-and-swap, git update-ref in a transaction on standard input that
 // expects the target to be at the base the review saw, and writes an
 // [IntakeRecord]. The move is fast-forward only: Inspect has refused a tip
@@ -170,9 +207,14 @@
 // review at intake is the boundary: what the owner signs is what enters
 // the history. A verification pass is evidence, not proof (see package
 // verify). Any passing record of the review's mode for the project and the tip
-// (for a merge, on the review's base) counts, whatever gates it ran: this
-// package does not compare the record's plan (gates) with the project's
-// current gates or the record's lead ref with the review's. The
+// (for a merge, on the review's base) counts, whatever gates it ran, unless
+// the caller names the plan the newest pass must have
+// ([IntegrateRequest.PlanDigest]). An intake under a policy must name it, its
+// newest pass must also name that policy, and no check of that policy may have
+// failed on the same files. The policy's digest in a record
+// says which policy the caller of the run gave; it is no proof of what ran.
+// This package does not know the project's current gates, and it does not
+// compare the record's lead ref with the review's. The
 // gates that were run are in the [IntakeRecord] that [Integrate] returns, in
 // its Verification field. The command that calls [Integrate] must show them
 // to the owner before the sign-off (with the review output) and after it (with
@@ -200,19 +242,78 @@
 //   - The repository's "info/attributes" is checked ([gitenv.CheckInfoAttributes],
 //     [ErrAttributes]) before each pinned diff: by Inspect, [Diff] of a merge
 //     review and [Summarize]. Lead mode does not run it, as before.
-//   - A path that is odd gets the flag [FlagOddPath].
+//   - A path of the net change that is odd gets the flag [FlagOddPath]. One
+//     that is not in the net change, but in the change of some commit, gets
+//     the flag history-only.
 //   - Only a merge-mode verification record counts for the merge, one whose
 //     tip is the merge and whose base is the review's base. A lead-mode record
 //     of the same commit id, and a merge record made against another base, are
 //     no evidence and do not withdraw a pass. The host adapter of the owner
 //     channel (package hostadapter, tagged build) makes these records, one for
 //     each run of the suite on the merge, and counts them by the same rule.
+//     A failed check of a policy is the exception: it binds in both modes (see
+//     Under a policy).
 //   - [Integrate] moves the target from the base to the merge, with the same
 //     compare-and-swap, and nothing else: the pin stays (the host removes it),
 //     and the lead's branches, tags and HEAD are not touched.
 //
 // The lead mode is unchanged: a [Request] without Merge takes a tip under
 // refs/leads/ only, and a pin is refused there as a ref name.
+//
+// # Under a policy
+//
+// A review is made in one of two modes. Without a policy (Ordinary nil,
+// OrdinaryID empty, Strict false) it is the review above, and its digest is
+// what it always was. Under a project's policy the command sets
+// [Request.Ordinary] to the policy's list of ordinary paths and
+// [Request.OrdinaryID] to the policy's digest, and sets [Request.Strict]. A
+// changed path that is not on the list, and a regular file with an execute
+// bit on either side, get the flag exec-config in the net change, and the
+// flag history-only when they are only in the change of some commit of the
+// branch. An odd path gets [FlagOddPath] on a lead branch too, or the flag
+// history-only when only the change of some commit shows it. The built-in
+// rules and [Request.Rules] still apply. [JudgeEntry] is the judgement of one
+// entry by itself, and every listing that judges entries one by one calls it.
+// [RawEntries] reads the entries of such a listing with the review's own parser
+// and checks, from the output of the git command that the review runs.
+// Both Strict and OrdinaryID are in the digest, so a sign-off made in one
+// mode, or under one list, cannot integrate a review made in another. The
+// command names the form of an intake ([FormOrdinary] or [FormOwner]) and the
+// policy's digest in [IntegrateRequest.Form] and PolicyDigest, which must be
+// the review's OrdinaryID, and the plan digest of the policy's gates in
+// PlanDigest; [Integrate] holds the newest pass to that plan and to that
+// policy, which a [VerificationRecord] made under one names, and writes form
+// and digest into the [IntakeRecord]. A record without them, as every older
+// one is, reads as before. [Integrate] also holds [FormOrdinary] to the
+// review: it refuses with [ErrNotOrdinary] a review that is not strict, a
+// sign-off that names a path and a fresh review that flags one, so no record
+// calls a change ordinary that needed a path signed. The policy itself, and
+// the verdict whether a change is ordinary, which also covers its size, its
+// binary files and its target, are package policy's; this package does not
+// import it.
+//
+// Under a policy a failed check is final. A run that ended by itself with a
+// status other than 0 after a gate had begun
+// ([VerificationRecord.FinalFailure]) binds the project, the policy's digest
+// and the tree of the commit: [Integrate] refuses these files in both forms
+// with [ErrCheckFailed], whatever run came later, and a new commit with the
+// same files changes nothing ([Store.FailedCheck]). A failure in either mode
+// of the review counts in both. A run that gave no verdict may be repeated: one
+// that was stopped, one that ended before its first gate, and one with status 0
+// that is not a clean pass. The limits of this rule:
+//
+//   - A gate that hangs, or that floods its output, is stopped, so it gives no
+//     verdict and can be repeated.
+//   - A gate that reads the pipe of its own output back before the host does
+//     can take away the line that says it began. Its failure then counts as a
+//     run that ended before its first gate, and can be repeated (see package
+//     verify).
+//   - A failure is remembered by its record alone. One whose record could not be
+//     written, or was moved out of the folder, is not remembered.
+//   - The policy's digest is over the bytes of its file, which name the gates
+//     and the sandbox template. Any other bytes, also a change that touches no
+//     gate, are another policy, and start anew.
+//   - Without a policy nothing is final, and the newest record decides.
 //
 // # The summary
 //
@@ -232,8 +333,11 @@
 // path: bytes that are not UTF-8, a control or invisible character, a colon, a
 // "~" and a digit, or a form that is not NFC. The module carries no
 // normalization tables, so the NFC test is a superset (it also flags a path
-// with a combining mark that is in form C). Merge mode flags such a path
-// [FlagOddPath], so it needs its own sign-off whatever the matcher says of it.
+// with a combining mark that is in form C). Merge mode and the strict review
+// flag such a path [FlagOddPath] in the net change, and history-only when it is
+// only in the change of some commit of the branch, so it needs its own sign-off
+// whatever the matcher says of it. The review of a lead branch without a policy
+// does neither.
 //
 // # What it does not do
 //

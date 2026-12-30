@@ -478,7 +478,7 @@ func testVHFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := string(b)
-	for _, word := range []string{"//go:build", "// +build", "TypeInput", "TypePaste", "TypeResize", "OpInject", "OpReleaseWriter", "OpStop", "OpDrain", "RoleWriter", "pk4Status", "pk4Launch", "pk4ProveWaived", "StartWorkload", "time.Sleep"} {
+	for _, word := range []string{"//go:build", "// +build", "TypeInput", "TypePaste", "TypeResize", "OpInject", "OpInterrupt", "OpReleaseWriter", "OpStop", "OpDrain", "RoleWriter", "pk4Status", "pk4Launch", "pk4ProveWaived", "StartWorkload", "time.Sleep"} {
 		if strings.Contains(src, word) {
 			t.Errorf("view source names %s", word)
 		}

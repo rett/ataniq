@@ -6,9 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"path"
+	"slices"
 	"strings"
 
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/managedprovision"
 	"ataniq/internal/unitid"
 )
@@ -48,7 +50,10 @@ func managedErr(member, reason string) error {
 // cannot see the workspace); agent.host_path lies below
 // sources.agent_install and agent.argv[0] is its image under the agent-install
 // bind (the file that is hashed is the file that runs); the agent's
-// environment passes the profile's name rule. It fills the agent's command
+// environment passes the profile's name rule; the card's egress text and
+// egress revision are the network policy's; under a policy with an egress
+// proxy, the provider host is one of the proxy's tunnel hosts. It fills the network policy of a
+// managed start (managedPolicy), which no member chooses, the agent's command
 // line and environment, the pinned digest (profile_digest) and the authority
 // tag, the first 16 hex digits of the tuple's authority. Every refusal wraps
 // ErrManagedInputs and names the member.
@@ -71,6 +76,42 @@ func JudgeManaged(m managedprovision.Managed, raw []byte, t unitid.Tuple) (Manag
 	return mi, nil
 }
 
+// managedPolicy is the network policy of every managed start. It follows the
+// managed policy: the switch of managed starts to another policy changes
+// sandboxnet.ManagedPolicy alone, and this line with it.
+const managedPolicy = sandboxnet.ManagedPolicy
+
+// checkEgress holds what the start card says of the network to the policy: the
+// owner approves those words, so they must be true of the start. The other
+// values of the card stay root's statement. A file without a card says nothing
+// (the daemon plans no start card from it).
+func checkEgress(c *managedprovision.Card) error {
+	p, err := sandboxnet.LookupPolicy(managedPolicy)
+	switch {
+	case err != nil:
+		return managedErr("inputs", "the network policy of a managed start is unknown")
+	case c == nil:
+		return nil
+	case c.Sandbox.Egress != p.CardText():
+		return managedErr("card.sandbox.egress", "is not the text of the network policy of a managed start")
+	case c.Sandbox.EgressRevision != p.CardEgressRevision():
+		return managedErr("card.sandbox.egress_revision", "is not the revision of the network policy of a managed start")
+	}
+	return nil
+}
+
+// checkProviderHost holds the provider host of a managed start to the
+// policy p: under a policy with an egress proxy it must be exactly one of the
+// proxy's tunnel hosts, or the proxy would refuse every request of the lead,
+// and only after the owner's approval. A policy without a proxy takes any
+// host. The refusal never quotes the host.
+func checkProviderHost(p sandboxnet.Policy, host string) error {
+	if !p.HasProxy() || slices.Contains(p.TunnelHosts(), host) {
+		return nil
+	}
+	return managedErr("provider_host", "is not a host of the network policy of a managed start")
+}
+
 // judgeManaged is JudgeManaged for a role given as its key, <project>/lead: the
 // prepare mode has no tuple, so the epoch and the intent are not judged there.
 func judgeManaged(m managedprovision.Managed, raw []byte, role string) (ManagedInputs, error) {
@@ -89,8 +130,8 @@ func judgeManaged(m managedprovision.Managed, raw []byte, role string) (ManagedI
 		return ManagedInputs{}, managedErr("inputs.layout_role", "is not the file's layout role")
 	case m.Project+"/"+m.LayoutRole != role:
 		return ManagedInputs{}, managedErr("project", "the file's key is not the launch's role")
-	case in.Identity != "" && in.Identity != string(profile.IdentityRoot):
-		return ManagedInputs{}, managedErr("inputs.identity", "is not root; the owner identity takes the caller's ids, which differ on the two sides")
+	case in.Identity != "" && in.Identity != string(profile.IdentityRoot) && in.Identity != string(profile.IdentityUser):
+		return ManagedInputs{}, managedErr("inputs.identity", "is neither root nor user; the owner identity takes the caller's ids, which differ on the two sides")
 	case in.OwnerUser != "":
 		return ManagedInputs{}, managedErr("inputs.owner_user", "is given")
 	case in.StateRoot != path.Join(ws, "state"):
@@ -115,6 +156,9 @@ func judgeManaged(m managedprovision.Managed, raw []byte, role string) (ManagedI
 	if m.Skills != nil && (within(in.Sources.LeadSkills) || within(in.Sources.InstructionFile)) {
 		return ManagedInputs{}, managedErr("sources.lead_skills", "pinned skills and instructions must lie outside the workspace")
 	}
+	if d := in.Sources.GitInfoDir; d != "" && within(d) {
+		return ManagedInputs{}, managedErr("sources.git_info_dir", "lies in the workspace, where the holder cannot check the file")
+	}
 	if within(a.HostPath) {
 		return ManagedInputs{}, managedErr("agent.host_path", "lies in the workspace, where the holder cannot hash the agent")
 	}
@@ -130,13 +174,23 @@ func judgeManaged(m managedprovision.Managed, raw []byte, role string) (ManagedI
 			return ManagedInputs{}, managedErr("agent.env", "names a variable the profile refuses")
 		}
 	}
+	if err := checkEgress(m.Card); err != nil {
+		return ManagedInputs{}, err
+	}
+	// checkEgress has refused a policy that is unknown.
+	policy, _ := sandboxnet.LookupPolicy(managedPolicy)
+	if err := checkProviderHost(policy, in.ProviderHost); err != nil {
+		return ManagedInputs{}, err
+	}
+	in.Network = managedPolicy
 	in.AgentArgv = append([]string(nil), a.Argv...)
 	in.AgentEnv = env
 	in.ExpectedDigest = m.ProfileDigest
 	in.NoLeadHasRun, in.PreviousInstanceStopped = false, false
 	// The profile's own check of the environment (reserved and repeated
 	// names) and of every other value, as a scratch start's validate step
-	// makes it. It reads no file; the ids do not count for the root identity.
+	// makes it. It reads no file; the ids do not count for the two identities
+	// of a managed start.
 	if _, err := in.checkedProfileInputs(0, 0); err != nil {
 		member := "inputs"
 		var r *profile.Refusal

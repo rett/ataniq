@@ -77,7 +77,10 @@ func Judge(r wire.InjectResult) (spent, uncertain bool) {
 //
 // It is true only for a result that is valid by [wire.InjectResult.Validate],
 // whose outcome is "not-now" or "refused" and whose written is "nothing": the
-// holder says it wrote nothing to the lead's input. It is false for everything
+// holder says it wrote nothing of this message to the lead's input. Written does
+// not speak of keys that removed the holder's own earlier text before it. The
+// result counts those in Keys, which is not looked at here, and the canary's holder
+// writes none. It is false for everything
 // else, so a message that may have reached the lead never looks unspent: a
 // submitted result, any uncertain one (the "died" result with written
 // "nothing" included, since the lead's end during the send leaves open what

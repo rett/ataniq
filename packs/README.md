@@ -29,3 +29,29 @@ Both policies ship with an empty fixture hash and pending terminal vectors. The 
 The Claude capture shows `reviewer` as a custom definition. Selecting it requires a reviewed definition in a required read-only agent overlay and a matching installed file in the renderer inventory.
 
 Claude managed settings must constrain the provider version to the exact build. The build capture and delta §6.1 give no key or encoding for that range. The Claude policy therefore withholds the `provider-policy` file rule. Even with synthetic recording, the required settings file receives `file-refused`.
+
+## Offline candidate delivery
+
+The canary-only [`Source.VerifyDelivery`](../internal/leadcanary/provision/hookrender/delivery.go) derives the expected inventory from the exact terminal declaration, a fresh `Source.Preview` and a separate helper binary pin. It uses the same [artifact comparison](../internal/launchpolicy/delivery.go) as offline managed qualification. Each inside destination must occur once with the expected file or folder kind, effective read-only status, bind and document roles, and SHA-256. Folder hashes cover the complete list of files, including a selected agent definition. Mutable session stores are outside this check.
+
+For untagged offline checks, `launchpolicy.VerifyDelivery` compares the identities on both inventories with an independent launch record. The built-in pack name and revision, declaration digest, exact terminal version, requested profile digest, digest of the original encoded spec, epoch, registry ID and intent ID must all match. The expected inventory must include a provider policy and both helper files. The caller supplies the complete build-specific expectations and independent observations. The check cannot authenticate their source, decode the spec or discover a requirement omitted from both inventories. A canary preview alone has no launch record.
+
+On Linux, the canary-only [`TestScratchDelivery`](all/policy_delivery_linux_test.go) also calls `launchpolicy.VerifyBindDelivery`. It checks the three original declaration files against the holder's digest and the decoded declaration against the registered pack. It reserves the scratch profile's occupied paths, including the writable home, nested config, skills, instructions and work tree. The root setup and remount provide the filesystem, and the managed file counts as policy. Neither build declares optional binds, so the decision map is empty.
+
+Fresh previews match the reviewed `files.golden` inventories with the scratch project substituted in the trust key and tree path. Both require the exact table at `/ataniq/hook/table.json` and a separately pinned binary at `/ataniq/hook/ataniq-hook`. The binary bytes, launch identity fields beyond the pack data and layout, and read-only observations are synthetic. Counts include folder roots and helper files. Each mutable store is compared separately by destination alone.
+
+| Terminal build | Matching immutable rows | Required mutable folder |
+| --- | --- | --- |
+| Claude 2.1.332 | 9 with empty `agents`, 10 with `agents/reviewer.md` and the corresponding folder digest | `/home/lead/.claude/projects` |
+| Codex 0.172.0 | 6 including both policy files and the empty `rules` folder | `/home/lead/.codex/sessions` |
+
+The comparison rejects altered bytes, writable or missing artifacts, extra policy, stale identity, absent, duplicate or extra stores and overlaps with protected paths. Even matching inventories fail when both omit a required bind. Scratch supplies neither helper nor a separate store bind. Its policy row alone fails even when the test grants the store destination.
+
+| Terminal build | What the scratch bind table can show | Missing candidate evidence beyond the helper files |
+| --- | --- | --- |
+| Claude 2.1.332 | The default managed-settings destination is `/etc/claude-code/managed-settings.json`. The candidate includes hooks in that document. The test grants the matching digest. | Under `/home/lead/.claude`, both `settings.json` and `settings.local.json`, the whole `.claude.json` trust entry, the `agents` overlay with `reviewer.md` when selected, and the empty `plugins` overlay. The required empty `.claude` folder over the project tree is also absent. |
+| Codex 0.172.0 | Scratch omits the managed-settings destination, so the profile refuses it. Supplying `/etc/codex/requirements.toml` and the matching digest on a test copy establishes only that row. | The separate `/etc/codex/hooks.json` document, `/home/lead/.codex/config.toml` and the empty `/home/lead/.codex/rules` overlay. This build declares no tree overlay. |
+
+A match provides no installation, mount or read-back evidence. It cannot show that a provider consumed policy or ran a hook. Launch still requires `Source.Render` and the policy checks above. The current Claude file rules cover only the agent, and the Codex rules cover only the requirements document. Neither admits its complete candidate file set.
+
+The managed producer cannot encode these config folders as individual wire policy files. The [terminal qualification guide](../docs/terminal-qualification.md) separates that limit and the owner's remaining checks from `TestDeskTerminalContinuity`, which exercises viewer detach and reopen using the older 2.1.325 and 0.169 screen recordings.

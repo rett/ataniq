@@ -17,11 +17,13 @@ import (
 )
 
 // The managed view source returns the current row's holder only for a launch
-// this daemon process drove to released (N7 5.1 and section 7). A restarted
-// daemon has no secret and views no lead (O3). The source is the same in every
-// build; the release build releases nothing. Resolution reads the directory,
-// registry and memory and writes nothing. No error or formatted value holds
-// the secret, holder unit name, control group, ticket, binding or intent.
+// whose secret this daemon process has as released: one that it drove to
+// released itself or, in the dev launch build, one that it took back over a
+// planned restart. Any other restarted daemon has no secret and views no lead.
+// The source is the same in every build; the release build releases nothing and
+// takes nothing back. Resolution reads the directory, registry and memory and
+// writes nothing. No error or formatted value holds the secret, holder unit
+// name, control group, ticket, binding or intent.
 type managedViewHolders struct {
 	launches deskcontrol.Directory
 	reg      interface {

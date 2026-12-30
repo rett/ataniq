@@ -96,7 +96,8 @@ func (c *connState) setReason(r CloseReason) {
 }
 
 // closeNow ends the connection for reason r: its context ends and the stream
-// closes, which ends the goroutine that serves it.
+// closes, which ends the goroutine that serves it. It takes no write lock, and
+// the close ends a write that is blocked.
 func (c *connState) closeNow(r CloseReason) {
 	c.setReason(r)
 	c.cancel()
@@ -120,11 +121,7 @@ func (c *connState) finalReason(ctx context.Context) CloseReason {
 // write sends one line to the peer under the connection's write lock and the
 // server's write timeout.
 func (c *connState) write(line []byte) error {
-	c.wmu.Lock()
-	defer c.wmu.Unlock()
-	c.conn.SetWriteDeadline(time.Now().Add(c.m.s.write))
-	_, err := c.conn.Write(line)
-	return err
+	return c.writeWithin(line, c.m.s.write)
 }
 
 // ViewStream is the server's end of a view stream, for the [ManagedOptions]
@@ -134,8 +131,13 @@ type ViewStream struct {
 	cs     *connState
 	parent ConnID
 	target string
+	launch string
 	ctx    context.Context // producer context, independent of the transport on a graceful end
 }
+
+// Keep the launch intent and connection IDs out of diagnostics.
+func (ViewStream) String() string     { return "clientapi.ViewStream{redacted}" }
+func (v ViewStream) GoString() string { return v.String() }
 
 // ID returns the view stream's own connection ID.
 func (v *ViewStream) ID() ConnID { return v.cs.id }
@@ -146,6 +148,9 @@ func (v *ViewStream) Parent() ConnID { return v.parent }
 
 // Target returns the one target the stream carries.
 func (v *ViewStream) Target() string { return v.target }
+
+// Launch returns the opaque launch ID from the single-use grant.
+func (v *ViewStream) Launch() string { return v.launch }
 
 // Principal returns the principal that opened the stream: the one that the
 // gate resolved the token for, and the principal of its parent.
@@ -160,8 +165,8 @@ func (v *ViewStream) Principal() Principal {
 // closes it. It may be called more than once, from any goroutine.
 func (v *ViewStream) Close() { v.cs.closeNow(CloseEnded) }
 
-// ErrBadFrame is returned by [ViewStream.Send] for a frame that is not one
-// line within the response cap.
+// ErrBadFrame is returned by [ViewStream.Send] and [ViewStream.SendEnd] for a
+// frame that is not one line within the response cap.
 var ErrBadFrame = errors.New("clientapi: a stream frame must be one line within the response limit")
 
 // ErrViewClosing is the cause of the view producer's context when the
@@ -172,13 +177,25 @@ var ErrViewClosing = errors.New("clientapi: the daemon is closing the view")
 // Send writes one frame to the peer: the bytes of frame followed by an LF.
 // The frame must hold no LF and be within [MaxResponseBytes] with its LF. A
 // failed write ends the stream, and Send returns its error; so does a Send
-// after the stream ended.
+// after the stream ended. The write may take [ManagedOptions].ViewWriteTimeout.
 func (v *ViewStream) Send(frame []byte) error {
+	return v.sendWithin(frame, v.cs.m.viewWrite)
+}
+
+// SendEnd is Send for the last frame of the stream, with the general
+// [ManagedOptions].WriteTimeout: nothing follows it, so a peer that does not
+// read must not hold the producer's place any longer than that. It does not
+// close the stream; the producer does that with [ViewStream.Close].
+func (v *ViewStream) SendEnd(frame []byte) error {
+	return v.sendWithin(frame, v.cs.m.s.write)
+}
+
+func (v *ViewStream) sendWithin(frame []byte, limit time.Duration) error {
 	if len(frame)+1 > MaxResponseBytes || bytes.IndexByte(frame, '\n') >= 0 {
 		return ErrBadFrame
 	}
 	line := append(append(make([]byte, 0, len(frame)+1), frame...), '\n')
-	if err := v.cs.write(line); err != nil {
+	if err := v.cs.writeWithin(line, limit); err != nil {
 		v.cs.closeNow(CloseEnded)
 		return err
 	}
@@ -281,7 +298,7 @@ func (s *server) openDesk(ctx context.Context, conn net.Conn, cs *connState, f f
 			grant, err = gate.ResolveView(ctx, p, f.token)
 			return err
 		})
-		if err != nil || grant.Parent.IsZero() || grant.Target == "" {
+		if err != nil || grant.Parent.IsZero() || grant.Target == "" || grant.Launch == "" {
 			return forbidden
 		}
 		m.mu.Lock()
@@ -298,7 +315,7 @@ func (s *server) openDesk(ctx context.Context, conn net.Conn, cs *connState, f f
 			}
 			parent.children[cs] = struct{}{}
 			cs.parent, cs.kind = parent, KindViewStream
-			cs.view = &ViewStream{cs: cs, parent: grant.Parent, target: grant.Target, ctx: ctx}
+			cs.view = &ViewStream{cs: cs, parent: grant.Parent, target: grant.Target, launch: grant.Launch, ctx: ctx}
 			if grant.GracefulEnd && m.serveView != nil {
 				cs.view.ctx, cs.stopView = context.WithCancelCause(ctx)
 				cs.transportDone = ctx.Done()
@@ -350,8 +367,11 @@ func (s *server) serveViewStream(ctx context.Context, conn net.Conn, br *bufio.R
 	if _, _, err := readLine(br, nil, MaxRequestBytes); err != nil {
 		return
 	}
-	// Anything the peer says is a request, and a view stream accepts none.
+	// Anything the peer says is a request, and a view stream accepts none. The
+	// refusal waits for a frame that is being written, but not for longer than
+	// the write timeout.
 	s.counters.forbidden.Add(1)
+	defer time.AfterFunc(s.write, func() { cs.closeNow(CloseEnded) }).Stop()
 	cs.write(encodeError(ProtocolV2, "", &ErrorBody{Code: CodeForbidden, Message: msgForbidden}))
 }
 

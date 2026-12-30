@@ -1,6 +1,7 @@
 package inject
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -91,6 +92,51 @@ func TestReadingStringPutsTheShapeAfterTheFailedList(t *testing.T) {
 	}
 }
 
+// The hard case of a reading with open tasks: more than the tracker follows,
+// with the longest ids, a composer that is known and holds a draft, and a title
+// whose first glyph was not recorded. The reading keeps the whole detail of the
+// report signal, and the first condition that failed, the one that decided the
+// result, ends inside the first 512 bytes, the wire's cut (a literal, as below).
+// The view's quiet times are whole seconds. Longer ones, such as 12.345s, push it
+// past the cut in this case, because three bytes are left; the result's own
+// detail, at the front of the line, names the condition all the same.
+func TestReadingKeepsTheOpenTasks(t *testing.T) {
+	for _, rt := range runtimes {
+		f := newFake(t, rt).withDraft("a draft", time.Hour)
+		cl, ok := idle.Lookup(rt, f.version)
+		if !ok {
+			t.Fatalf("%s: no classifier", rt)
+		}
+		var tr osc7501.Tracker
+		tr.Observe([]byte("state=working:app="+f.app), time.Time{})
+		for i := range osc7501.MaxTasks + 1 {
+			tr.Observe([]byte(fmt.Sprintf("state=working:id=%064d", i)), time.Time{})
+		}
+		snap, st := f.snapshot(), tr.Status()
+		snap.Title = "★ topic"
+		c := cl.Classify(idle.Input{Report: st, Screen: snap, ExpectedMode: "manual"})
+		if c.State != idle.StateWorking || !c.Screen.Composer || !strings.Contains(c.Signals[1].Detail, "not recorded") {
+			t.Fatalf("%s: not the hard case: %+v", rt, c)
+		}
+		r := newReading(stubView{}, snap, c, st, "")
+		if got := r.Signals[0]; got != c.Signals[0] || !strings.HasSuffix(got.Detail, "; 32+ open tasks: 0000000000000000 and 31 more") {
+			t.Errorf("%s: the reading's report signal %+v, want the whole of %+v", rt, got, c.Signals[0])
+		}
+		r.fail("state working")
+		r.fail("composer not empty")
+		line := Result{Outcome: OutcomeNotIdle, Written: WrittenNothing, Detail: "state working", Before: r}.Readings()
+		const first, second = ", failed: state working", ", composer not empty"
+		at := strings.Index(line, first+second)
+		if at < 0 || at+len(first) > 512 {
+			t.Errorf("%s: the first failed condition starts at %d and ends past the wire's cut: %q", rt, at, line)
+		}
+		if !strings.HasPrefix(line, "not idle, written nothing: state working; ") {
+			t.Errorf("%s: the line does not begin with the result: %q", rt, line)
+		}
+		t.Logf("%s: the first failed condition ends at byte %d", rt, at+len(first))
+	}
+}
+
 // The line of an unknown screen on a live claude, the one the wire carries in
 // its first 512 bytes (SanitizeDetail), fits with room to spare, also with
 // three-digit sizes. The bound is the wire's, written as a literal: the test
@@ -118,5 +164,28 @@ func TestUnknownScreenLineFitsTheWireCut(t *testing.T) {
 		if !strings.Contains(line, "last-row ") || !strings.HasSuffix(line, "; after: not read") {
 			t.Errorf("%s: %q", name, line)
 		}
+	}
+}
+
+// The number of removal keys stands before the detail, and only when there is one.
+// The line stays inside its bound.
+func TestReadingsCountTheKeys(t *testing.T) {
+	r := Result{Outcome: OutcomeNotIdle, Written: WrittenNothing, Detail: "state working"}
+	const plain = "not idle, written nothing: state working; before: not read; after: not read"
+	if got := r.Readings(); got != plain {
+		t.Errorf("without keys: %q, want %q", got, plain)
+	}
+	// What the caller must remember, and that text is held, are not in the line.
+	r.HeldText, r.Pasted = true, Removal{Text: "SECRET", Marker: true, MarkerLines: 77, Begun: true}
+	if got := r.Readings(); got != plain {
+		t.Errorf("with a text to remember: %q, want %q", got, plain)
+	}
+	r.Keys = maxKeys
+	if got, want := r.Readings(), strings.Replace(plain, "nothing:", "nothing, keys 24:", 1); got != want {
+		t.Errorf("with keys: %q, want %q", got, want)
+	}
+	r.Detail = strings.Repeat("x", 2*maxReadingText)
+	if got := r.Readings(); len(got) != maxReadingText || !strings.HasPrefix(got, "not idle, written nothing, keys 24: x") {
+		t.Errorf("a long line has %d bytes", len(got))
 	}
 }

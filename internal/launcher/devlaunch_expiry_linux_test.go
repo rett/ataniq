@@ -4,10 +4,12 @@ package launcher
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -94,6 +96,93 @@ func (u closingUnits) Empty(ctx context.Context, st leadunit.State) (bool, error
 	empty, err := u.Units.Empty(ctx, st)
 	u.atReply()
 	return empty, err
+}
+
+func TestDevExpiryClocks(t *testing.T) {
+	for _, tc := range []struct {
+		name                  string
+		stepAt, wall, elapsed time.Duration
+		restart               bool
+	}{
+		{"back just before expiry", 59 * time.Second, -time.Minute, time.Minute, false},
+		{"back after start", time.Second, -time.Hour, time.Minute, false},
+		{"back then restart", 59 * time.Second, -time.Hour, time.Minute, true},
+		{"suspend", time.Second, time.Hour, time.Hour, false},
+		{"forward", time.Second, time.Minute, 2 * time.Second, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rg := newRig(t)
+			begin := fixtureNotAfter.Add(-time.Minute)
+			base := rg.clock.now
+			rg.useClock(begin)
+			l := rg.startLead(1, 'a')
+			rg.mustOK(rg.startWorkload(l.line))
+			check := func(wall, elapsed time.Duration) {
+				rg.clock.set(bootA, base+uint64(elapsed))
+				rg.useClock(begin.Add(wall))
+				rg.srv.uses.expire(context.Background(), rg.srv)
+			}
+			check(tc.stepAt, tc.stepAt)
+			if tc.wall < 0 {
+				check(tc.wall, tc.stepAt)
+				if tc.restart {
+					rg.restartAt(begin.Add(tc.wall))
+				}
+				check(tc.wall, time.Minute-time.Nanosecond)
+			}
+			if rg.signals() != 0 {
+				t.Fatal("stopped before either deadline")
+			}
+			check(tc.wall, tc.elapsed)
+			if rg.signals() != 2 {
+				t.Fatalf("got %d signals, want both units stopped", rg.signals())
+			}
+			rg.wantExpired(l.rec)
+			check(-time.Hour, tc.elapsed)
+			if !rg.srv.uses.deadlinePassed(rg.act.state.Verified) {
+				t.Fatal("rollback reopened an expired waiver")
+			}
+		})
+	}
+}
+
+func TestDevExpiryBootClockLost(t *testing.T) {
+	rg := newRig(t)
+	l := rg.startLead(1, 'a')
+	rg.clock.set(bootA, 0)
+	rg.srv.uses.expire(context.Background(), rg.srv)
+	rg.wantExpired(l.rec)
+	if calls := rg.fake.CallsOf(leadunit.MethodSignal); len(calls) != 1 || calls[0].Signal != syscall.SIGKILL {
+		t.Fatalf("no safe grace without boot time, got %+v", calls)
+	}
+}
+
+func TestDevExpiryBetweenReadings(t *testing.T) {
+	for _, offset := range []time.Duration{-time.Minute, time.Minute} {
+		t.Run(offset.String(), func(t *testing.T) {
+			rg := newRig(t)
+			base := rg.clock.now
+			// The daemon saw two minutes left. The launcher sees one or three.
+			rg.useClock(fixtureNotAfter.Add(-2*time.Minute + offset))
+			line, rec := testRecord(t, recOpts{})
+			rg.mustOK(rg.call(brokerwire.KindStartHolder, &brokerwire.StartHolderRequest{
+				Seq: rg.next(), Line: line, HolderSecret: rigSecret, Definition: rigDefinition(),
+				BootLimitNS: frame.Counter(base + uint64(2*time.Minute)),
+			}))
+			first := min(2*time.Minute, 2*time.Minute-offset)
+			rg.clock.set(bootA, base+uint64(first))
+			u := rg.restartAt(fixtureNotAfter.Add(-time.Hour))
+			u.expire(context.Background(), rg.srv)
+			rg.wantExpired(rec)
+			if !u.inGrace(rec.ActivationDigest) {
+				t.Fatal("no TERM grace at the earlier deadline")
+			}
+			rg.clock.set(bootA, base+uint64(first+expiryTermWait))
+			if u.inGrace(rec.ActivationDigest) {
+				t.Fatal("rollback extended TERM grace")
+			}
+		})
+	}
 }
 
 func TestDevExpiry(t *testing.T) {
@@ -502,4 +591,89 @@ func TestDevExpiry(t *testing.T) {
 		}
 	})
 
+}
+
+// A refusal whose audit line cannot be written, because the trust root no
+// longer names an instance of the caller, leaves one line in the launcher's
+// journal with the operation and the code and nothing else. The answer is the
+// one a sound trust root gets.
+func TestDevRefusalAuditNotWritten(t *testing.T) {
+	type outcome struct {
+		code, detail string
+		lines        []string
+		journal      string
+	}
+	// run starts the holder or the workload of a lead. The start reads the
+	// ptrace floor after its checks; the hook there damages the trust root
+	// and returns a floor that refuses the start.
+	run := func(t *testing.T, purpose string, damage func(*tree)) outcome {
+		t.Helper()
+		rg := newRig(t)
+		line, _ := testRecord(t, recOpts{})
+		start := rg.startHolder
+		if purpose == "workload" {
+			line = rg.startLead(1, 'a').line
+			start = rg.startWorkload
+		}
+		rg.ptrace = func() ([]byte, error) {
+			if damage != nil {
+				damage(rg.tree)
+			}
+			return []byte("0\n"), nil
+		}
+		ok, ref := start(line)
+		rg.mustRefuse(ok, ref, brokerwire.CodePtraceScope)
+		return outcome{ref.Code, ref.Detail, rg.tree.usesLines(), rg.journal.String()}
+	}
+	kinds := func(t *testing.T, lines []string) []string {
+		t.Helper()
+		var out []string
+		for _, l := range lines[1:] { // the header has no kind
+			var v struct{ Kind string }
+			if err := json.Unmarshal([]byte(l), &v); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, v.Kind)
+		}
+		return out
+	}
+	damages := []struct {
+		name   string
+		damage func(*tree)
+	}{
+		{"instance file broken", func(tr *tree) { tr.writeInstance(tr.instanceText() + "extra value\n") }},
+		{"instance of another daemon", func(tr *tree) { tr.writeInstance(tr.instanceWith("daemon-uid", fmt.Sprint(tDaemonUID+1))) }},
+	}
+	for _, purpose := range []string{"holder", "workload"} {
+		op := map[string]string{"holder": usesOpStartHolder, "workload": usesOpStartWork}[purpose]
+		t.Run(purpose, func(t *testing.T) {
+			// A sound trust root writes the refused line and no journal line.
+			sound := run(t, purpose, nil)
+			last := sound.lines[len(sound.lines)-1]
+			if !strings.Contains(last, `"kind":"refused"`) || !strings.Contains(last, brokerwire.CodePtraceScope) {
+				t.Fatalf("the newest line of a sound run: %s", last)
+			}
+			if sound.journal != "" {
+				t.Fatalf("a sound run wrote to the journal: %q", sound.journal)
+			}
+			want := fmt.Sprintf("ataniq-launcher: waiver-uses: refused line not written: %s %s\n", op, brokerwire.CodePtraceScope)
+			for _, d := range damages {
+				t.Run(d.name, func(t *testing.T) {
+					got := run(t, purpose, d.damage)
+					if got.code != sound.code || got.detail != sound.detail {
+						t.Errorf("answer %s %q, a sound run got %s %q", got.code, got.detail, sound.code, sound.detail)
+					}
+					// Times and hashes differ between runs; the kinds of the
+					// lines show that only the refused line is missing.
+					soundKinds := kinds(t, sound.lines)
+					if want := soundKinds[:len(soundKinds)-1]; !slices.Equal(kinds(t, got.lines), want) {
+						t.Errorf("record kinds %q, want %q: those of a sound run without the refused line", kinds(t, got.lines), want)
+					}
+					if got.journal != want {
+						t.Errorf("journal %q, want %q", got.journal, want)
+					}
+				})
+			}
+		})
+	}
 }

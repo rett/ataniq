@@ -12,10 +12,8 @@ assertion over a challenge the daemon binds to its own record, is specified in
 verifies grants. Its handler for pairing and reads and its assertion verifier
 are built and used by no command; its decision path is not built. Until it and
 the owner channel are qualified, it decides nothing real. Today approvals are
-the owner's direct words. The formats, key handling and storage of grants are
-still to be designed and reviewed. A paragraph that begins "Proposed, not yet
-the owner's decision" is a proposal for the owner to decide, not part of the
-owner-approved direction.
+the owner's direct words. The key handling and storage of grants on Ataniq's
+side are still to be designed and reviewed.
 
 ## Who can approve
 
@@ -59,23 +57,34 @@ Ataniq qualifies on the owner's hosts. No grant is issued to, held by or passed
 through a role whose holder runs outside such a boundary: not a supervisor or a
 lead that runs on a provider's cloud, and not a relay such as a gateway.
 
-Proposed, not yet the owner's decision: no grantee holds a signing key. A
-sub-grant would be issued by an issuer inside a qualified boundary on the
-owner's hosts, which checks that it narrows its parent and records it in the
-one store below, never by the role that receives or relays it. The issuer, its
-key and its place in the chain are still to be designed.
+The owner has ruled the shape of the chain. It is not built, and no grant is
+honoured yet. Ataniq is the supervisor and holds a grant from the owner, which
+it passes on to leads as narrower grants. The depth is the owner, the
+supervisor, a lead: a lead never passes a grant on. Qargi owns the format of a
+grant, its checks and its enforcement. The format is `qargi.grant/1`: an SSH
+signature over canonical JSON, chained by the digest of the parent grant. How
+Ataniq holds the supervisor's key is still to be designed.
 
-Whether a locally held supervisor is a grantee at all is open, and it is the
-owner's decision. Until the owner decides, no supervisor is a grantee and the
-interim arrangement in [roles and authority](roles-and-authority.md) carries no
-grant. If the owner makes it one, its root grant may let part of its scope pass
-on as narrower sub-grants to individual leads whose holders also run inside a
-qualified boundary. Every grant has:
+No supervisor grant exists today. As interim practice none is issued until the
+supervisor's key lives under a service user of Ataniq's own; the owner has not
+confirmed that condition yet. Until then the interim arrangement in
+[roles and authority](roles-and-authority.md) carries no grant.
 
-- scope: the projects, actions and, for a sub-grant, the one lead and one
-  project it is issued to; a sub-grant can never exceed its parent;
-- expiry;
-- a use count, with a sub-grant single-use;
+Releases, tags, any change to `master` and the removal of a security policy are
+never delegable: they need the owner's direct words. A card on the seat stays
+the fallback for everything else.
+
+Every grant has:
+
+- scope: the exact operations, the projects they apply to, the gate instance
+  the grant is bound to and, for a sub-grant, the one lead and one project it
+  is issued to; a sub-grant can never exceed its parent;
+- expiry: a time window for each operation, at most 72 hours for a lead's grant
+  and 30 days for the supervisor's;
+- a use count for each operation, at most 10 uses for a lead's grant and 100
+  for the supervisor's;
+- suspension: a grant is suspended when more than 5 of its uses are unreviewed
+  or one is older than 7 days;
 - revocation, which the gate checks;
 - audit: each use writes an audit entry, and a use whose audit cannot be
   written is refused.

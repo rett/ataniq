@@ -16,6 +16,13 @@ import (
 	"ataniq/internal/leadunit"
 )
 
+// coordProfile is the profile a coordinator of the tests is defined with: the
+// runtime of profile() and a model, which a coordinator needs, and nothing
+// else.
+func coordProfile() leadregistry.Requested {
+	return leadregistry.Requested{Provider: profile().Provider, Model: "model-c"}
+}
+
 // status dials the daemon's socket and asks for the status.
 func status(t *testing.T, socket string) clientapi.StatusResult {
 	t.Helper()
@@ -64,7 +71,7 @@ func registryOfEveryKind(t *testing.T, e *env) {
 			t.Fatal(err)
 		}
 		feat := coordinator(t, "alpha", "feat")
-		if _, err := reg.Define(feat, leadregistry.ManagerAtaniq, leadregistry.Requested{}); err != nil {
+		if _, err := reg.Define(feat, leadregistry.ManagerAtaniq, coordProfile()); err != nil {
 			t.Fatal(err)
 		}
 		e.launch(reg, feat, leadregistry.StateReady)
@@ -147,7 +154,7 @@ func TestStatusOverTheSocket(t *testing.T) {
 		cr.Identity != "alpha-lead@e1:coord:feat:1" || cr.State != clientapi.StateReady || cr.Epoch != 1 {
 		t.Fatalf("coordinator %+v", cr)
 	}
-	if cr.Requested.Provider != "claude" || cr.Requested.Model != "fable" {
+	if cr.Requested.Provider != string(coordProfile().Provider) || cr.Requested.Model != coordProfile().Model {
 		t.Fatalf("coordinator profile %+v", cr.Requested)
 	}
 

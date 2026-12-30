@@ -3,10 +3,12 @@ package sessionpane
 import (
 	"crypto/sha256"
 	"encoding/binary"
-	"hash"
 	"image/color"
+	"io"
+	"maps"
 
 	uv "github.com/charmbracelet/ultraviolet"
+	"github.com/charmbracelet/x/vt"
 )
 
 // digestDomain starts every digest, so that a digest of another kind of data
@@ -46,17 +48,26 @@ const digestDomain = "ataniq sessionpane digest v2\n"
 // length before it, a link in a cell is a number of a fixed length that the
 // list after the cells explains, and a list has its length before it.
 func (p *Pane) Digest() [32]byte {
+	h := sha256.New()
+	p.writeDigest(h)
+	var out [32]byte
+	h.Sum(out[:0])
+	return out
+}
+
+// writeDigest writes the v2 bytes to an infallible writer.
+func (p *Pane) writeDigest(dst io.Writer) {
+	h := digestWriter{dst: dst, buf: make([]byte, 0, 4096)}
+	h.buf = append(h.buf, digestDomain...)
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	h := &digestWriter{h: sha256.New()}
-	h.raw([]byte(digestDomain))
 	h.u32(p.cols)
 	h.u32(p.rows)
 	// The links in the order of their first use, each hashed once after the
 	// cells: a screen whose cells are under links of 2 KiB would otherwise
 	// hash megabytes, under the pane's lock.
 	links := map[uv.Link]int{}
-	var order []uv.Link
+	order := make([]uv.Link, 0, vt.MaxLiveLinks)
 	var prev uv.Link
 	prevN := 0
 	for y := 0; y < p.rows; y++ {
@@ -65,24 +76,29 @@ func (p *Pane) Digest() [32]byte {
 			if c == nil {
 				c = &uv.Cell{}
 			}
-			h.u32(c.Width)
-			h.str(c.Content)
-			h.style(&c.Style)
-			l := normLink(c.Link)
+			l := c.Link
+			n := prevN
 			switch {
 			case l.URL == "":
-				prevN = 0
+				n = 0
 			case l != prev:
-				n, ok := links[l]
-				if !ok {
+				n = links[l]
+				if n == 0 {
+					// Keep small maps cheap. Once the first eight slots
+					// fill, avoid repeatedly rehashing long links as the
+					// table grows to the screen limit.
+					if len(order) == 8 {
+						full := make(map[uv.Link]int, vt.MaxLiveLinks)
+						maps.Copy(full, links)
+						links = full
+					}
 					order = append(order, l)
 					n = len(order)
 					links[l] = n
 				}
-				prevN = n
+				prev, prevN = l, n
 			}
-			prev = l
-			h.u32(prevN)
+			h.cell(c, n)
 		}
 	}
 	h.u32(len(order))
@@ -107,56 +123,59 @@ func (p *Pane) Digest() [32]byte {
 		h.u32(m)
 	}
 	h.str(p.title)
-	return h.sum()
+	h.flush()
 }
 
 // digestWriter buffers what it hashes, so that the 100000 cells of a large
 // screen cost few calls into the hash.
 type digestWriter struct {
-	h   hash.Hash
-	buf [4096]byte
-	n   int
-}
-
-func (w *digestWriter) raw(b []byte) {
-	for len(b) > 0 {
-		if w.n == len(w.buf) {
-			w.flush()
-		}
-		c := copy(w.buf[w.n:], b)
-		w.n += c
-		b = b[c:]
-	}
+	dst io.Writer
+	buf []byte
 }
 
 func (w *digestWriter) flush() {
-	w.h.Write(w.buf[:w.n])
-	w.n = 0
+	w.dst.Write(w.buf)
+	w.buf = w.buf[:0]
 }
 
-func (w *digestWriter) byte(v byte) { w.raw([]byte{v}) }
+func (w *digestWriter) byte(v byte) {
+	if len(w.buf) == cap(w.buf) {
+		w.flush()
+	}
+	w.buf = append(w.buf, v)
+}
 
 func (w *digestWriter) u32(v int) {
-	var b [4]byte
-	binary.BigEndian.PutUint32(b[:], uint32(v))
-	w.raw(b[:])
+	if cap(w.buf)-len(w.buf) < 4 {
+		w.flush()
+	}
+	w.buf = binary.BigEndian.AppendUint32(w.buf, uint32(v))
 }
 
 func (w *digestWriter) str(s string) {
 	w.u32(len(s))
 	for len(s) > 0 {
-		if w.n == len(w.buf) {
+		if len(w.buf) == cap(w.buf) {
 			w.flush()
 		}
-		c := copy(w.buf[w.n:], s)
-		w.n += c
-		s = s[c:]
+		n := min(len(s), cap(w.buf)-len(w.buf))
+		w.buf = append(w.buf, s[:n]...)
+		s = s[n:]
 	}
 }
 
-func (w *digestWriter) style(s *uv.Style) {
-	var buf [styleBytes + 3*4]byte
-	b := append(buf[:0], s.Attrs, byte(s.Underline))
+// Reserve space once for the entire cell. Each fallback colour can take
+// four more bytes than the longest snapshot colour.
+func (w *digestWriter) cell(cell *uv.Cell, link int) {
+	const overhead = 3*4 + styleBytes + 3*4 // width, length, link and style
+	if cap(w.buf)-len(w.buf) < overhead+len(cell.Content) {
+		w.flush()
+	}
+	b := binary.BigEndian.AppendUint32(w.buf, uint32(cell.Width))
+	b = binary.BigEndian.AppendUint32(b, uint32(len(cell.Content)))
+	b = append(b, cell.Content...)
+	s := &cell.Style
+	b = append(b, s.Attrs, byte(s.Underline))
 	for _, c := range [3]color.Color{s.Fg, s.Bg, s.UnderlineColor} {
 		var ok bool
 		if b, ok = appendColour(b, c); !ok {
@@ -167,12 +186,5 @@ func (w *digestWriter) style(s *uv.Style) {
 			}
 		}
 	}
-	w.raw(b)
-}
-
-func (w *digestWriter) sum() [32]byte {
-	w.flush()
-	var out [32]byte
-	copy(out[:], w.h.Sum(nil))
-	return out
+	w.buf = binary.BigEndian.AppendUint32(b, uint32(link))
 }

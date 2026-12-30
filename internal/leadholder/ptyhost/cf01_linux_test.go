@@ -6,7 +6,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 
@@ -14,6 +13,11 @@ import (
 
 	"ataniq/internal/leadholder/fakeagent"
 )
+
+// cf01Aliases holds the second files a test makes on a descriptor another
+// file owns. They are never closed and never collected: a collected *os.File
+// closes its descriptor a second time.
+var cf01Aliases []*os.File
 
 // report starts the fake agent with cfg's changes, waits for it to exit and
 // returns what it reported of its own descriptors.
@@ -111,8 +115,14 @@ func TestCF01(t *testing.T) {
 		closed := open()
 		closed.Close()
 		a, b := open(), open()
-		alias := os.NewFile(b.Fd(), "alias") // a second *os.File on the same descriptor
-		runtime.SetFinalizer(alias, nil)     // b owns it: the alias must never close it
+		// A second *os.File on the same descriptor; b owns it. Keep the alias
+		// reachable for the life of the process: when the garbage collector
+		// takes an *os.File it closes the descriptor, and by then the number
+		// may belong to another test. runtime.SetFinalizer(alias, nil) does
+		// not prevent that, because package os sets the finalizer on the
+		// file's inner value, not on the *os.File itself.
+		alias := os.NewFile(b.Fd(), "alias")
+		cf01Aliases = append(cf01Aliases, alias)
 		var nine []*os.File
 		for range MaxInherit + 1 {
 			nine = append(nine, open())

@@ -139,7 +139,7 @@ func TestOwnerChannelTagManagedListeners(t *testing.T) {
 		}
 		want := managedAdminOps
 		if hostlayout.Mode == "devlaunch" {
-			want = append(slices.Clone(want), "devlaunch.define")
+			want = append(slices.Clone(want), "devlaunch.define", "devlaunch.retire")
 		}
 		if !slices.Equal(sorted(listed), sorted(want)) {
 			t.Fatalf("the admin socket's kinds are %v, want %v (layout %s)", listed, want, hostlayout.Mode)

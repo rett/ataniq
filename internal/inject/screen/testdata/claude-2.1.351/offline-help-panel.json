@@ -1,0 +1,17 @@
+{
+ "source": "offline/help-panel",
+ "description": "the help panel below an empty composer; the panel takes the place of the footer; recorded offline",
+ "cols": 80,
+ "rows": 24,
+ "cursor_x": 2,
+ "cursor_y": 13,
+ "cursor_hidden": false,
+ "alt_screen": true,
+ "title": "Claude Code",
+ "faint": [],
+ "want": {
+  "notes": [
+   "no composer box: no rule line directly above the last row"
+  ]
+ }
+}

@@ -1,0 +1,1 @@
+refused: usage --collector is given twice

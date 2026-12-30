@@ -163,8 +163,8 @@ func OpenCampaign(path string) (*Campaign, error) {
 		c.Close()
 		return nil, err
 	}
-	entries, err := d.ReadDir(MaxEntries + 1)
-	if err != nil || len(entries) > MaxEntries {
+	entries, err := scanCampaign(d)
+	if err != nil {
 		c.Close()
 		return nil, errors.New("campaign scan failed or excessive")
 	}
@@ -189,6 +189,35 @@ func OpenCampaign(path string) (*Campaign, error) {
 		}
 	}
 	return c, nil
+}
+
+// scanCampaign lists the campaign folder held by dir on a fresh handle of the
+// same folder, opened through dir so that it is the folder dir holds whatever
+// its path names now. On some file systems a handle opened before an entry was
+// made lists nothing, and ReadDir(n) then reports io.EOF. The caller has just
+// made controller.lock in the folder, so an empty list is wrong and io.EOF is
+// a failure like any other. An error, more than MaxEntries entries or a list
+// without controller.lock is refused. The new handle is closed on every path.
+func scanCampaign(dir *os.File) ([]os.DirEntry, error) {
+	fd, err := syscall.Openat(int(dir.Fd()), ".", syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_NOFOLLOW|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return nil, err
+	}
+	scan := os.NewFile(uintptr(fd), "campaign scan")
+	defer scan.Close()
+	entries, err := scan.ReadDir(MaxEntries + 1)
+	if err != nil {
+		return nil, err
+	}
+	if len(entries) > MaxEntries {
+		return nil, errors.New("excessive campaign entries")
+	}
+	for _, e := range entries {
+		if e.Name() == "controller.lock" {
+			return entries, nil
+		}
+	}
+	return nil, errors.New("campaign scan lacks controller.lock")
 }
 
 func (c *Campaign) Close() {

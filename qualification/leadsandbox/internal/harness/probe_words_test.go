@@ -3,8 +3,10 @@
 package harness_test
 
 import (
+	"fmt"
 	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -26,11 +28,71 @@ func optionWords(line string) []string {
 		if field == "--" {
 			break
 		}
-		if w := strings.TrimPrefix(field, "["); strings.HasPrefix(w, "--") {
-			out = append(out, w)
+		if w, optional := strings.CutPrefix(field, "["); optional {
+			// A bare flag can close several nested optional groups.
+			field = strings.TrimRight(w, "]")
+		}
+		if strings.HasPrefix(field, "--") {
+			out = append(out, field)
 		}
 	}
 	return out
+}
+
+func checkInsideOptions(line string, words []string) error {
+	// Check the syntax before stripping brackets. Strict delivery is a bare
+	// flag nested under the binding, itself nested under the descriptor.
+	before, _, end := strings.Cut(strings.Join(strings.Fields(line), " "), " -- ")
+	form := " [" + plan.ProbeReleaseFD + " M [" + plan.ProbeReleaseExpect + " EPOCH:INTENT:DIGEST [" + plan.ProbeStrictDeliveryV2 + "]]]"
+	required, found := strings.CutSuffix(before, form)
+	if !end || !found || strings.ContainsAny(required, "[]") {
+		return fmt.Errorf("want only %q as optional arguments before -- in %q", form, line)
+	}
+
+	// The harness has no gate. These must be the only omitted words, in order.
+	gate := []string{plan.ProbeReleaseFD, plan.ProbeReleaseExpect, plan.ProbeStrictDeliveryV2}
+	for _, w := range gate {
+		if contains(words, w) {
+			return fmt.Errorf("the harness plan has no gate, so it must not pass %s to the probe inside: %q", w, words)
+		}
+	}
+	documented := optionWords(line)
+	if !slices.Equal(documented, slices.Concat(words, gate)) {
+		return fmt.Errorf("the plan passes %q to the probe inside, the documentation must list those words then %q, got %q", words, gate, documented)
+	}
+	if !contains(words, plan.ProbeReportFD) || !contains(documented, plan.ProbeReportFD) {
+		return fmt.Errorf("%q is not on both sides: plan %q, documentation %q", plan.ProbeReportFD, words, documented)
+	}
+	return nil
+}
+
+func TestPlanUsesTheOptionWordsTheProbeParsesInside(t *testing.T) {
+	const line = "ataniq-probe --spec PATH --report-fd N [--release-fd M [--release-expect EPOCH:INTENT:DIGEST [--strict-delivery-v2]]] -- AGENT ARGV..."
+	words := []string{"--spec", "--report-fd"}
+	if err := checkInsideOptions(line, words); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, old, replacement string }{
+		{"flag takes a value", "--strict-delivery-v2", "--strict-delivery-v2 VALUE"},
+		{"wrong word", "--strict-delivery-v2", "--strict-delivery-v1"},
+		{"wrong order", "--release-expect EPOCH:INTENT:DIGEST [--strict-delivery-v2", "--strict-delivery-v2 [--release-expect EPOCH:INTENT:DIGEST"},
+		{"missing bracket", "]]]", "]]"},
+		{"extra optional word", "[--release-fd", "[--other] [--release-fd"},
+		{"missing flag", " [--strict-delivery-v2]", ""},
+		{"required words reversed", "--spec PATH --report-fd N", "--report-fd N --spec PATH"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := strings.Replace(line, tc.old, tc.replacement, 1)
+			if checkInsideOptions(bad, words) == nil {
+				t.Errorf("accepted %q", bad)
+			}
+		})
+	}
+	for _, w := range []string{plan.ProbeReleaseFD, plan.ProbeReleaseExpect, plan.ProbeStrictDeliveryV2} {
+		if checkInsideOptions(line, append(words, w)) == nil {
+			t.Errorf("accepted %s in the harness plan", w)
+		}
+	}
 }
 
 // The plan's command line is read by the probe, which is a program of its own
@@ -171,44 +233,8 @@ func TestPlanUsesTheOptionWordsTheProbeParses(t *testing.T) {
 		t.Fatalf("the plan has no %q: %q", profile.ProbeInside, argv)
 	}
 	words, values = optionsAt(probe)
-	documented = optionWords(inside)
-	// An option the documentation gives in brackets may be left out, but
-	// only the two of the gate (the release descriptor and the binding it
-	// expects, which the harness plan, with no gate, passes neither of): any
-	// other bracketed option the plan leaves out is a difference.
-	optional := map[string]bool{}
-	for _, field := range strings.Fields(inside) {
-		if field == "--" {
-			break
-		}
-		if w := strings.TrimPrefix(field, "["); w != field && strings.HasPrefix(w, "--") {
-			optional[w] = true
-		}
-	}
-	var expected, omitted []string
-	for _, w := range documented {
-		if optional[w] && !contains(words, w) {
-			omitted = append(omitted, w)
-		} else {
-			expected = append(expected, w)
-		}
-	}
-	for _, w := range []string{plan.ProbeReleaseFD, plan.ProbeReleaseExpect} {
-		if !optional[w] {
-			t.Errorf("%s is not bracketed in the documented inside line: %q", w, inside)
-		}
-		if contains(words, w) {
-			t.Errorf("the harness plan has no gate, so it must not pass %s to the probe inside: %q", w, words)
-		}
-	}
-	if strings.Join(omitted, " ") != plan.ProbeReleaseFD+" "+plan.ProbeReleaseExpect {
-		t.Errorf("the plan leaves out the documented optional words %q, want exactly %q then %q", omitted, plan.ProbeReleaseFD, plan.ProbeReleaseExpect)
-	}
-	if strings.Join(words, " ") != strings.Join(expected, " ") {
-		t.Errorf("the plan passes the options %q to the probe inside, the documented command line has %q (optional: %v)", words, documented, optional)
-	}
-	if !contains(words, plan.ProbeReportFD) || !contains(documented, plan.ProbeReportFD) {
-		t.Errorf("%q is not on both sides: plan %q, documentation %q", plan.ProbeReportFD, words, documented)
+	if err := checkInsideOptions(inside, words); err != nil {
+		t.Fatal(err)
 	}
 	for i, w := range words {
 		switch w {

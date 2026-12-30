@@ -24,6 +24,12 @@ const (
 	bothQueries = "\x1b]7501;?\x1b\\\x1b[c"
 )
 
+// answerSupport sends the reply to the support query, alone, to a run.
+func answerSupport(t testing.TB, run *standinRun) {
+	t.Helper()
+	run.pty.send(t, osc7501.QueryReply)
+}
+
 // replayDir is the replay folder of a home.
 func replayDir(r testRepo) string { return filepath.Join(r.Home, ReplayDir) }
 
@@ -44,15 +50,17 @@ func copyFixture(t testing.TB, from, dir, to string) {
 
 // writeReplay makes the replay folder of the repo's home: the idle screen and
 // the collapsed-paste screen of the injection library's fixtures, the report
-// and, when on is true, the switch file.
+// and, when on is true, the switch file. They are the two screens the canary's
+// accepting path replays: an empty composer, then a marker that stands alone,
+// which is what the fence takes before it writes the Enter these tests send.
 func writeReplay(t testing.TB, r testRepo, on bool) {
 	t.Helper()
 	dir := replayDir(r)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	copyFixture(t, "idle-before-paste", dir, "1")
-	copyFixture(t, "collapsed-paste-footer-a", dir, "2")
+	copyFixture(t, "offline-idle-empty", dir, "1")
+	copyFixture(t, "offline-paste-collapsed", dir, "2")
 	if err := os.WriteFile(filepath.Join(dir, ReportFile), []byte(sampleReport+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -163,7 +171,11 @@ func TestReplayTypedKeysAndAPasteWithoutATokenCommitNothing(t *testing.T) {
 	run.pty.waitFor(t, 0, bothQueries)
 	run.pty.send(t, "typed\r"+pasteOf("no token here")+"\r"+pasteOf(message(""))+"x")
 	run.pty.send(t, "ZZ")
-	time.Sleep(200 * time.Millisecond)
+	// The stand-in handles its input in order, and answers the first reply to
+	// the support query with the idle report: when the report is there, every
+	// input before the reply has been handled.
+	answerSupport(t, run)
+	run.pty.waitFor(t, 0, "\x1b]7501;"+sampleReport+"\x1b\\")
 	if err := run.finish(t); err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +266,7 @@ func TestReplayLateReplyGetsTheReportAndRewritesTheOrder(t *testing.T) {
 	if got := readOrder(t, r); got != "no-7501-reply\n" {
 		t.Fatalf("order.txt %q before the reply", got)
 	}
-	run.pty.send(t, osc7501.QueryReply)
+	answerSupport(t, run)
 	run.pty.waitFor(t, 0, "\x1b]7501;"+sampleReport+"\x1b\\")
 	if got := readOrder(t, r); got != "7501-first\n" {
 		t.Fatalf("order.txt %q", got)
@@ -273,7 +285,7 @@ func TestReplayReportWithoutAFileNamesNoApp(t *testing.T) {
 	}
 	run := startRun(t, r, 0)
 	run.pty.waitFor(t, 0, bothQueries)
-	run.pty.send(t, osc7501.QueryReply)
+	answerSupport(t, run)
 	run.pty.waitFor(t, 0, "\x1b]7501;state=idle\x1b\\")
 	if err := run.finish(t); err != nil {
 		t.Fatal(err)

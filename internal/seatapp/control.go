@@ -114,10 +114,12 @@ type ControlWindow struct {
 	Leads, Operations int
 }
 
-// ControlItem is one control card waiting in the list.
+// ControlItem is one control card waiting in the list. Code is the card's own
+// short code as the daemon lists it, or empty when it gave none: the app never
+// makes one, and a row does without.
 type ControlItem struct {
-	ID, Kind, Principal string
-	Asked, Expires      time.Time
+	ID, Kind, Code, Principal string
+	Asked, Expires            time.Time
 }
 
 // ControlCredential is one paired credential of the seat. Kind is what the
@@ -180,6 +182,21 @@ type ControlCard struct {
 	Cut bool
 }
 
+// HoldToApprove reports whether the card's page takes Approve as one press and
+// hold: the cards that only allow a desk operation, which are a window, its
+// renewal, a start and an unlock. A card that adds or removes a passkey, and one
+// of a kind the app does not know, is approved in two steps.
+func (c ControlCard) HoldToApprove() bool {
+	if c.AddKey != nil || c.RemoveKeyID != "" {
+		return false
+	}
+	switch c.Kind {
+	case ControlKindWindow, ControlKindRenew, ControlKindStart, ControlKindUnlock:
+		return true
+	}
+	return false
+}
+
 // ControlAddKeyCard is the proposed passkey. Model labels the claimed
 // AAGUID. Expires is the deadline covered by the assertion.
 type ControlAddKeyCard struct {
@@ -222,6 +239,41 @@ type ControlWindowCard struct {
 	LastClosedReason string
 	// Held is the number of held sends waiting.
 	Held int
+}
+
+// AllowsStart reports whether the window's operations list start. The card
+// then says that a window starts nothing and that each start needs its own
+// card.
+func (w ControlWindowCard) AllowsStart() bool {
+	for _, op := range w.Ops {
+		if op == "start" {
+			return true
+		}
+	}
+	return false
+}
+
+// AllowsSend reports whether the window's operations list send. The card
+// then says in plain words what a send may do and that it approves nothing.
+func (w ControlWindowCard) AllowsSend() bool {
+	for _, op := range w.Ops {
+		if op == "send" {
+			return true
+		}
+	}
+	return false
+}
+
+// AllowsInterrupt reports whether the window's operations list interrupt.
+// The card then says in plain words what an interrupt may do and that it
+// approves nothing.
+func (w ControlWindowCard) AllowsInterrupt() bool {
+	for _, op := range w.Ops {
+		if op == "interrupt" {
+			return true
+		}
+	}
+	return false
 }
 
 // ControlQueued is the sends one lead has queued.
@@ -451,6 +503,7 @@ func (a *app) controlCardPage(w http.ResponseWriter, r *http.Request, s Session,
 			}
 		}
 		d.Decide = (d.Offer.Approve || d.Offer.Deny) && !d.Offer.Inhibited
+		d.Past = !d.Decide && !cc.Expires.IsZero() && !now.Before(cc.Expires)
 	}
 	var form pageForm
 	if d.Decide {
@@ -491,8 +544,42 @@ type controlCardData struct {
 	Decide    bool
 	Form      string
 	Unsettled bool
-	Watch     watchPage
-	Nav       *navView
+	// Past says the card was read as pending and nothing is offered for it,
+	// since its time ran out by the seat's clock. The page then says that the
+	// request expired and when, as it does for a card of state "expired", but
+	// names no state and does not say that nothing was approved: the host has
+	// not said what became of the card.
+	Past  bool
+	Watch watchPage
+	Nav   *navView
+}
+
+// codeParts are the parts of a short code between which a line may break when
+// the text is very large: after the hyphen of a code such as "K7M-4QP". Any
+// other text is one part. The page writes each part through [Text].
+func codeParts(code string) []string {
+	if i := strings.IndexByte(code, '-'); i > 0 && len(code) <= 16 && strings.Count(code, "-") == 1 {
+		return []string{code[:i+1], code[i+1:]}
+	}
+	return []string{code}
+}
+
+// ListCode is the short code a list shows for a card: the daemon's when it has
+// the form of one, two groups of three capitals and digits with a dash between
+// and none of I, L, O and U, or else none. The app imports only the standard
+// library, so the form is written again here, and the tests package holds it to
+// the wire's (ownerwire.ValidControlCode).
+func ListCode(code string) string {
+	if len(code) != 7 || code[3] != '-' {
+		return ""
+	}
+	for i := 0; i < len(code); i++ {
+		c := code[i]
+		if i != 3 && (!(c >= '0' && c <= '9' || c >= 'A' && c <= 'Z') || strings.IndexByte("ILOU", c) >= 0) {
+			return ""
+		}
+	}
+	return code
 }
 
 // span writes a number of seconds as the card draws a limit: "30 min", "8 h".
