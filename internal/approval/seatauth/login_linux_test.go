@@ -337,12 +337,18 @@ func counterNeverLowered(t *testing.T) {
 	}
 }
 
-// countingRand counts the reads of its source.
+// countingRand counts the reads of its source. Each read starts with the byte
+// ab, so that a challenge id always holds a letter: about one in 1800 random ids
+// is all digits, and such an id is the same in upper case.
 type countingRand struct{ reads atomic.Int64 }
 
 func (c *countingRand) Read(p []byte) (int, error) {
 	c.reads.Add(1)
-	return io.ReadFull(crand.Reader, p)
+	n, err := io.ReadFull(crand.Reader, p)
+	if n > 0 {
+		p[0] = 0xab
+	}
+	return n, err
 }
 
 // seatSourceDrawsNothing holds that a call from a source that is not a seat
