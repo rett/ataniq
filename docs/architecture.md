@@ -100,6 +100,13 @@ short-lived members. Qargi keeps tasks, skills, review and gates. Ataniq may
 also define and change other agents with custom skillsets for any project,
 including work beyond code.
 
+The owner's ruling of 2026-12-29 goes further: supervisors and agents are
+general purpose and persistent, and are not only for software. The binding to a
+Qargi project therefore holds for software projects. A supervisor for other work
+needs neither Qargi nor a Git repository. How its workspace, tools and results
+look is not designed yet. Web access and each outside service are to be set for
+each agent separately, and are off unless the owner allows them for that agent.
+
 To create an agent, a request comes first. Qargi then seals the skillset, and
 Ataniq defines the agent from the pinned hashes. One seat card shows the
 definition and hashes; each start gets its own card. A managed lead reaches
