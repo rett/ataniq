@@ -1,0 +1,1 @@
+- The front page says in plain words what Ataniq is for, what works today and how to try the console. The detail moved to `docs/status.md`.

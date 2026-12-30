@@ -349,7 +349,7 @@ func TestCanaryRunKitInstructionLines(t *testing.T) {
 		"Only the daemon, into `build/scratch-seat/`", "Owner's own trial of real scratch leads with the seat gate",
 		"No release, CI job or other target uses or depends on it")
 	// The guides that name the builds with a tag name the pair's build too.
-	for _, name := range []string{"README.md", "docs/lead-daemon.md", "docs/seat-gate.md"} {
+	for _, name := range []string{"docs/status.md", "docs/lead-daemon.md", "docs/seat-gate.md"} {
 		data, err := os.ReadFile(filepath.Join(root(t), name))
 		if err != nil {
 			t.Fatal(err)
