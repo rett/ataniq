@@ -33,9 +33,10 @@ sh scripts/go-tool.sh build -o build/ataniq-console ./cmd/ataniq-console
 
 If a step fails, `make doctor` names what is missing.
 
-The demo opens in your terminal, best at 100 by 30 characters or more. It shows sample projects, a recorded session and twelve approval requests.
-All of it is made up: nothing you press starts an agent or changes a file. Press
-`g` for the approvals, `?` for help and `q` to quit. The
+The demo opens in your terminal, best at 100 by 30 characters or more. It shows
+sample projects, a recorded session and twelve approval requests. All of it is
+made up: nothing you press starts an agent or changes a file. Press `g` for the
+approvals, `?` for help and `q` to quit. The
 [console guide](docs/terminal-console.md) explains the rest.
 
 ## What works, and what doesn't yet
@@ -71,10 +72,10 @@ on your distribution and report what fails, and read the
 [sandbox design](docs/lead-sandbox.md) and say what it misses. Please use
 [issues](https://github.com/rett/ataniq/issues).
 
-To change code, start with [CONTRIBUTING.md](CONTRIBUTING.md). Agents that work on this repository
-follow [AGENTS.md](AGENTS.md). Run the check that covers your change while you work.
-Before a feature is merged, the whole offline suite runs once with `make suite`.
-Both guides say which checks exist and when to run them.
+To change code, start with [CONTRIBUTING.md](CONTRIBUTING.md). Agents that work
+on this repository follow [AGENTS.md](AGENTS.md). Run the check that covers your
+change while you work. Before a feature is merged, the whole offline suite runs
+once with `make suite`. Both guides say which checks exist and when to run them.
 
 ## License
 
