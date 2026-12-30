@@ -104,8 +104,10 @@ The owner's ruling of 2026-12-29 goes further: supervisors and agents are
 general purpose and persistent, and are not only for software. The binding to a
 Qargi project therefore holds for software projects. A supervisor for other work
 needs neither Qargi nor a Git repository. How its workspace, tools and results
-look is not designed yet. Web access and each outside service are to be set for
-each agent separately, and are off unless the owner allows them for that agent.
+look is not designed yet. The ruling also asks that web access and access to
+outside services can be set for each agent separately. The plan is to keep each of
+them off until the owner allows it for that agent. Today they are off for every
+managed lead.
 
 To create an agent, a request comes first. Qargi then seals the skillset, and
 Ataniq defines the agent from the pinned hashes. One seat card shows the

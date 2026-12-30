@@ -119,8 +119,8 @@ See [the design contract baseline](design/README.md) and
 ## Toolchain
 
 Install Git, Make, a POSIX shell, grep, `flock`, Python 3 and a Go bootstrap
-driver with toolchain selection support (Go 1.21 or newer). The driver selects the developer Go
-version pinned in `.go-version`; see [Go toolchains](https://go.dev/doc/toolchain).
+driver with toolchain selection support (Go 1.21 or newer). The driver selects
+the developer Go version pinned in `.go-version`; see [Go toolchains](https://go.dev/doc/toolchain).
 Review `make -n bootstrap` and `scripts/go-tool.sh` before running `make bootstrap`.
 The helper selects the exact pinned toolchain and downloads it and module dependencies
 using Go's verified mechanism. It records the resolved executable in ignored local

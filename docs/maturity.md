@@ -62,7 +62,7 @@ This table describes [release 0.0.21](../CHANGELOG.md#0021---2026-12-15), includ
 | Phone approval of authority-host releases (WebAuthn over NFC) | Proposed | [Outward keys](outward-keys.md) |
 | Peer federation | Proposed | [Federation](federation.md) |
 | Provider feature packs | Proposed | [Architecture decisions](status.md#architecture-decisions) |
-| Persistent supervisors bound to Qargi projects and skillsets; other custom agents | Proposed | [Qargi and Ataniq](architecture.md#qargi-and-ataniq) |
+| Persistent general-purpose supervisors, bound to a Qargi project and skillset for software; other custom agents | Proposed | [Qargi and Ataniq](architecture.md#qargi-and-ataniq) |
 | Requested agent creation from sealed skills and pinned hashes, with seat cards | Proposed | [Qargi and Ataniq](architecture.md#qargi-and-ataniq) |
 | Host-side request channel to Qargi gates for a managed lead | Proposed | [Qargi and Ataniq](architecture.md#qargi-and-ataniq) |
 | Creation proof before lead migration, with tamper refusal and retirement | Proposed | [Qargi and Ataniq](architecture.md#qargi-and-ataniq) |
