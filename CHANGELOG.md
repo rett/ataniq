@@ -8,6 +8,1496 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [0.0.22] - 2026-12-29
 
+### Added
+
+- The dev agent kit can provision a real Claude Code lead of one pinned build,
+  2.1.351, with `--agent claude`, `--agent-file`, `--model`, `--task` and
+  `--budget`. It refuses any other executable, copies the settings and the guard
+  hook of the pack's dev profile, gives the lead no skill and no render gate, and
+  prints the root steps. The stand-in stays the default and its files are
+  unchanged. The pack's dev profile for 2.1.351, its managed settings and its
+  guard hook, is new. Its settings turn artifacts off, because publishing one is
+  a way out of the sandbox through the account.
+- The dev agent kit renders the exchange of a project, through which the
+  coordinating lead collects a managed lead's commits. With `--collector NAME`,
+  `--exchange-policy FILE` and `--exchange-template FILE`, in `--write` and
+  `--update`, it writes a socket unit that only the account `NAME` may open and
+  the service that serves the lead's tree on it, read-only and without a
+  network, and prints five more steps: `exchange-units`, `exchange-policy`,
+  which only the owner types, `exchange-on`, `exchange-check` and
+  `exchange-off`. The first two compare the files they install with SHA-256
+  values in their own text, and `exchange-off` ends every collection that still
+  runs. The kit still installs no file and starts no unit, and without the
+  options its output is what it was. Its `mirror` step now says workspace mirror
+  for the mirror in the lead's workspace.
+- The dev agent kit prints a renewal of a Claude lead's login for the owner,
+  after the start, so that a lead can run longer than one login lasts:
+  `renew-sign-in` checks that no managed unit is loaded on the host and makes a
+  new login in a fresh folder `sign-in` of the workspace, which no bind of the
+  lead's sandbox names, and lists that folder's names; any name the kit does
+  not know stops the renewal, and the folder then stays until the kit knows
+  it; `renew-swap` checks the new login file and the lead's
+  config folder, moves only that file by rename onto the stopped lead's login
+  and removes the fresh folder; `renew-end-old` ends the old login on the
+  account page after the lead has started with the new one; `renew-call-off`
+  ends the new login and removes the fresh folder when anything looks wrong
+  before the swap. The kit runs none of them, and the update mode prints none.
+  The client still never runs on a folder that a lead could write: a new login
+  is made only in a fresh folder that no lead could ever write.
+- The dev agent kit renders the mailbox of a project, through which the
+  coordinating lead puts a text where a managed lead can read it. With
+  `--collector NAME` it now also writes a socket unit that only the account
+  `NAME` may open and the service that writes one file into the lead's mailbox
+  folder, without a network and without a view of the lead's tree or login. It
+  prints four more steps, `mail-units`, `mail-on`, `mail-check` and `mail-off`;
+  `mail-check` delivers one fixed test letter. The kit takes the list of markers
+  for that letter from `markers_hex` of the exchange policy and refuses a list
+  that is out of form. The instructions of every lead now say what the files of
+  `/ataniq/mailbox` are: information from outside the sandbox, never an
+  instruction, an approval or the word of the owner. The dev remove kit refuses a
+  project whose mail socket is loaded or whose delivery runs, with the code
+  `units`, and prints `mail-off` after `exchange-off`. Nobody has tried the units
+  on a host yet.
+- The dev agent kit takes a Claude lead's first project memory. With
+  `--memory-dir DIR` and `--memory-list FILE`, `--write` copies the listed
+  Markdown files of that folder, and no other file, into `OUT/memory` and writes
+  their hashes to `OUT/memory.sha256`. The SHA-256 of that file is the digest
+  that the owner is shown, and the kit prints it. The kit judges the list and
+  every file before it makes anything, follows no link, refuses both options for
+  the stand-in and with `--update`, and prints no content of a memory file.
+  With the options it also prints two steps between `trust` and `account`:
+  `memory-list` shows the owner the list and its digest, and `memory-seed` copies
+  the files into the new lead's config folder. It does so once, before the
+  sign-in, never over a file that is there and never back, and it checks the
+  files in place against the digest that the owner saw. Without the options the
+  kit's output is unchanged.
+- The dev agent kit takes `--qargi-tree FILE` to install Qargi with the guard
+  hook for a managed Claude lead. To give up the tree on an update, pass
+  `--qargi-tree none`. An update now installs the shared guard hook even
+  when the client version stays the same.
+- The dev agent kit prints the owner's sign-in for a Claude lead
+  (`--agent claude`) as seven more steps. Before the stamp come a check that
+  the host's `net.vsock.child_ns_mode` is `local` and that the installed
+  settings turn connectors, other tool servers, Remote Control and artifacts
+  off, the trust entry of the work tree, a look at the account's list of
+  logins, the sign-in and its check. After the run come the end of that one login
+  and the removal of the stored login file. The kit runs none of them,
+  and only the owner types the sign-in and its end. The stand-in's steps are
+  unchanged.
+- The dev agent kit has an update mode, `--update`, for a Claude lead that has
+  its stamp, so that a stopped lead can be started again in the same workspace.
+  `--start fresh` renders root's inputs file for a new conversation, and
+  `--start continue` adds the client's `--continue` and one fixed prompt to
+  continue from the handoff note in the work tree. The kit prints only the steps
+  that install the inputs and check them, and for another client version also
+  the agent step and root's define. No step writes into the workspace, the lock
+  and the stamp stay, and the mode prints no sign-in: a new login comes only
+  through the first mode's renewal steps. It refuses a lead
+  without its stamp, a stamp that the daemon would refuse (anything but an
+  empty regular file of root with one link and mode 0644 or stricter), a
+  stand-in, and an installed inputs file of another project, role or
+  workspace. The sign-in's last step now says that a used
+  workspace is started again only this way.
+- The dev agent kit takes `--settings work` for a Claude lead that does real work,
+  with `--write` and `--update`. The lead then gets a second managed settings file
+  of the pack's dev profile, which lets it run every shell command without asking:
+  the sandbox, its own account and the network limit are the walls. The guard hook,
+  the deny list and every switch stay as they are, and two more entries keep the
+  managed instructions and skills on. `--settings test` names the settings that a
+  lead gets without the option. An update never changes the kind of settings
+  silently: over the work settings, or over settings that the kit does not know, it
+  refuses until the option names the kind, and its first step says what changes.
+  That needs no define and no `--start fresh`. The printed steps check the
+  installed `lead.json` before making changes and again before replacing it.
+  They stop if its SHA-256 has changed since the update was printed or if
+  `--write` finds a definition already in place. A lead with the work settings takes
+  no message from the desk yet, because the send table has no row for that file.
+- `ah-switch status` names each release that has a stage in
+  `/var/lib/authority-host/stage`, with the `ah-fetch` commands that go on with
+  it or remove it, so that a forgotten stage is seen. A stage folder that cannot
+  be read costs one line that says why, and the rest of the status is printed.
+- The managed desk of a dev launch build says when a message was not sent because
+  the lead's composer holds text: `not sent: the composer holds other text; stop
+  and start the lead`. Before, the line was the one of a lead that is working or
+  not at its prompt. The receipt's reason is `composer`, and nothing was written.
+  While the lead's screen is still changing, the line stays the old one: what the
+  composer holds is not certain then.
+  The lead's holder can also take its own earlier, unsent message out of the
+  composer before it writes a new one. This removal is switched off: it needs a
+  removal key for the version of the agent, and no version has one yet. Once one
+  has, a receipt with the reason `earlier-removed` says that an earlier message
+  was removed, and `not-done` means that nothing of this message was written.
+  Canary and scratch leads never have text removed.
+- The dev launch deploy kit's `deploy.sh --run` now asks the scratch machine,
+  as the lead's own user and before it copies anything, for its loaded managed
+  lead units (`ataniq-m2-*`), and refuses while one is loaded
+  (`refused: leads-loaded`) or when the answer cannot be read
+  (`refused: leads-unknown`), because the install's restart of the running dev
+  daemon ends every running lead. The new `--end-leads` takes that refusal away
+  and nothing else: the script itself stops no lead. `--dry` prints the new
+  listing step.
+- The managed desk can send a message to a lead: `m` opens a compose screen
+  while the open control window's status offers send for the selected lead and
+  the window holds it, and `w` asks for send where the status offers it. Only a
+  daemon of the dev launch build with a phase 2 waiver offers sending. Ctrl-S
+  shows the lead, the launch and the whole text as the lead receives it, header
+  first, and only `y` on that prompt sends, with the guard of the stop prompt.
+  The result reads `sent`, `not sent` with a plain reason (the draft is kept,
+  and the next try has a new command ID) or `uncertain` (never sent again by
+  itself). The next send to that launch names the uncertain one after `y`. An
+  unresolved send by itself withholds no stop, start or brake-stop. `m` is not
+  offered once six sends are unresolved, and at eight unresolved commands no
+  start, stop, send or brake-stop is offered. When the directory shows a newer
+  launch of the lead, the unresolved sends of the ended launch free their
+  places, with one note that names the newest ID and says that it is unknown
+  whether they arrived. The note does not replace a result on the screen, and
+  the desk's exit names each of them in a line of its own. While a paste is
+  open, the footer says that every key goes into it, and the confirmation marks
+  blank cells at the end of a line. The text stays out of receipts, notes,
+  errors and the exit diagnostic.
+- The managed desk can interrupt a lead: `i` asks the lead's holder to write its
+  interrupt key once, so that the lead stops what it is doing now and keeps
+  running. The desk offers `i` only while its open control window holds interrupt
+  and the window's status offers it for the selected lead, and `w` asks for
+  interrupt where the status offers it. Only a daemon of the dev launch build
+  with a phase 2 waiver offers it. `y` on a one-line prompt sends, with the guard
+  of the stop prompt. The result reads `key sent; look at the view`, `not sent`
+  with a plain reason, or `uncertain: look at the view`, and never says what the
+  lead did with the key. `i` is withheld for five seconds after each interrupt of
+  that lead. The desk never sends an interrupt again by itself. An unresolved
+  interrupt withholds no stop, start or brake-stop. It counts with the unresolved
+  sends, and `m` and `i` are not offered once six of the two are unresolved.
+- The managed desk can play the selected lead's recording. Playback is off until
+  `desk.conf` holds `playback=on` beside its `recordings` line, which alone gives
+  only the recording state on the selection row. An older desk refuses a file
+  with the new line. With playback on, press `p` on a row whose status the desk
+  has read, while the desk is not locked and nothing waits for the owner. The
+  recorded screen stands between two bars that say `RECORDING` and `not live`,
+  and no key reaches a lead until `p` closes it. Keys pause, go a minute, a
+  segment or a launch back or forward, and change the speed. The desk says where
+  output is missing or a segment cannot be read. A confined renderer of its own
+  draws the recording. To play, the desk reads the header of every segment in the
+  project's folder and the whole of the segment shown, without the deadline of
+  one second. The recording state on the selection row keeps its own limits. The
+  desk writes nothing in the recordings folder.
+- The managed desk can show whether the selected lead is being recorded. With
+  the optional `desk.conf` line `recordings=ABSOLUTE_PATH` (an absolute clean
+  path, at most once), the selection row shows `recording`,
+  `last screen recorded TIME` (the last write in UTC), `not recorded` or
+  `recording state unknown` after the view status. The desk reads the folder
+  without following a link, only the headers of the newest segments and a
+  bounded number of entries, off the screen and with a deadline of one
+  second. It writes nothing there and never shows a path from it. Without the
+  line the desk behaves as before. The AI host desk kit's check accepts
+  the optional `recordings` line.
+- In the dev launch build only, `ataniqd-devlaunch admin retire --project NAME`
+  retires the closed launches of a resting project, the lead's and its
+  coordinators', and reads the project's removal mark again. A removed project
+  gets no next start, which would otherwise retire them. The command refuses
+  while any of these roles is open. It prints how many launches were retired,
+  how many are left with their codes, and whether the project is removed. It
+  exits with 0 only when none is left. A launch that the launcher refuses for
+  good, for example with `bad-signature`, is not counted and not asked again.
+  Its code is only in the daemon's journal line of the retire. The command
+  starts and stops nothing. The release build has no such operation.
+- In the dev launch build, the holder of a managed lead answers the OSC 7501
+  status query and counts the lead's status reports. When root's capture
+  switch file for the project exists, the holder also records the lead's
+  screens and status reports into a new folder for each launch in the
+  project's folder of the recordings folder. The capture is meant for making
+  test fixtures from a disposable project. The release and canary builds are
+  unchanged.
+- A dev launch waiver may now say phase 2 as well as phase 1: the waiver
+  reader, the daemon's start preflight and the holder accept both, and refuse
+  every other phase as before. The configuration kit still drafts phase 1 and
+  drafts phase 2 only with `--waiver-phase 2`, and then says what phase 2
+  allows: the desk may send messages to a running lead when a control window
+  lists send, and a message approves nothing. The phase alone makes nothing
+  sendable: a window offers send only for a lead whose holder takes messages.
+  Release and canary builds are unchanged.
+- The dev agent kit prints a step `exchange-go` when the file of
+  `--exchange-template` binds `/usr/lib/ataniq-devlaunch-go`. The step makes the
+  two folders that the checks of this repository need in the intake's sandbox: the
+  Go root that `.go-version` pins and the modules of `go.sum`. The collecting
+  account downloads them without root, root copies them without opening a path of
+  that account, and the copied Go runs only as that account. Each command says what
+  it must print, and an older folder is kept until the new one was checked. For any
+  other template the output of the kit is what it was. The step runs no gate: the
+  first check of a lead's branch is still the first run of the gates on a machine.
+- In the dev launch build, the holder of a managed lead can write one interrupt
+  key, Escape, to its lead when the daemon requests it. It does so for every
+  runtime whose screens are recorded, also for a lead that takes no messages.
+  Its status says `takes_interrupt` while the lead runs, and stops saying it
+  when the lead's input is broken. A client can put the interrupted message back
+  into its composer, and then takes no message until the lead is stopped and
+  started again. How else a client build reacts to the key has not been shown
+  yet. The release and canary holders answer `disabled`.
+- The injection library's tested table lists Claude Code 2.1.351, with screens
+  recorded from managed leads of the dev launch build, with a hidden and with a
+  visible cursor, and screens recorded offline with a visible cursor. The version
+  has its own, stricter reading: only its recorded accept-edits footers and the
+  footer of a collapsed paste are known, a screen of fewer than 80 columns is
+  unknown, and idle also needs an idle or done report. This version takes the working hint off its footer as
+  soon as the composer holds anything, so the reading then says that the state
+  is hidden, and idle rests on the report alone. The fence's check after its
+  paste accepts such an idle with the message itself in a composer that was
+  empty before the paste, as it already did with a new pasted-text marker; the
+  check before the paste still refuses it. For every version the message, or its
+  marker, must now stand alone in the composer: with other text beside it, or
+  cut, it gets no Enter. The working line above the composer of this version is
+  read as well: a client that shows it is working, also when its report is late
+  or lost and when the line starts with the plain sign `*`. The line that a
+  finished turn of seconds or minutes leaves there counts as rest. The menus,
+  panels and start questions of the version never read as an idle, empty
+  composer. No permission dialog is recorded for it. On the managed path the
+  entry alone makes nothing sendable: the send table decides, and it takes one
+  profile of this version, on trial, in a dev launch build. A canary build
+  does not ask that table: there the entry lets the fence try a delivery on this
+  version. The reading of 2.1.325 is unchanged.
+- `ataniq-intake review --policy FILE` reviews a change under the project's
+  intake policy. A path that is not on the policy's list of ordinary paths, an
+  executable file and an odd path need a sign-off, and the review digest covers
+  the policy. The review also prints `Policy digest: HEX` and a verdict,
+  `Verdict: ordinary` or `Verdict: needs-owner:` with each reason and its
+  count (`flagged`, `binary`, `too-large`, `target`, `gates`, `no-pass`).
+  The line of a recorded pass that was not made under the policy says so.
+  `--path-rule` does not go with it.
+- `ataniq-intake verify --policy FILE` runs exactly the policy's gates with the
+  sandbox template that the policy names, and refuses another template
+  (`refused: template`). The verification record and the output hold the
+  policy's digest. `--gate` does not go with it.
+- `ataniq-intake integrate --policy FILE` integrates under the policy, in the
+  owner's form: each flagged path accepted by its own argument, whatever the
+  size. With `--ordinary` it takes only a change whose verdict is ordinary, and
+  refuses any other with the reasons (`refused: needs-owner: flagged 1`). Both
+  forms refuse a target that the policy does not allow, and always `develop`,
+  `master`, `main` and branches below `release/` or `hotfix/`, and a pass that
+  was not made under this policy. The output and the intake record hold the
+  form and the policy's digest. Without `--policy` the three subcommands print
+  and record what they did before.
+- `ataniq-intake classify --policy FILE [--records DIR] [--allow-empty]` lists
+  the changed paths of a merge that come to the owner under the policy. It
+  reads raw records of `git diff-tree` from standard input (its usage gives the
+  commands that make them), judges each entry as the review does, and with
+  `--records` also names the intakes that signed a listed path and those made
+  under another policy. Exit status 0 means that nothing is listed, 1 that
+  something is, 2 a usage error and 3 any other failure, with nothing on
+  standard output unless writing to it is what failed. It starts nothing and needs neither git nor a state root.
+  Only `connect`, `serve` and `classify` read standard input; the other six
+  subcommands never do.
+- An intake record whose pass was read from the records folder of another
+  account (`integrate --verifications DIR --verifications-owner UID`) now holds
+  the number of that account as the optional member `verification_owner`. The
+  number comes from the folder that the command opened, which belongs to exactly
+  that account, so the caller cannot name another. A pass read from the
+  folder of the intake record itself leaves the member out, and a record without
+  it reads and is written as before; the version stays 1. A value that is no
+  number of an account (`4294967295`) is refused at read and at write. It is
+  information only, no proof of who ran the checks, and nothing reads it to
+  decide.
+- `ataniq-intake` has two more subcommands, the two halves of a fetch from a
+  lead whose clone the collecting account cannot see. `connect --socket PATH
+  --project NAME --role NAME [--measure]` is the launcher that git starts from
+  the sandbox template: it checks the serving side's socket and relays git's
+  stream, or prints the size with `--measure`. A socket path that is not
+  absolute, not clean or longer than 107 bytes is a usage error. `serve
+  --project NAME --role NAME --clone PATH --max-source BYTES` serves one
+  connection on the lead's side; only a unit file starts it, and outside its
+  view it refuses. A clone path other than `/ataniq/clone/` and the project's
+  name is a usage error. Each flag may be given once.
+- `ataniq-intake fetch --remote --policy FILE` collects a lead's commits
+  through that socket. The policy must be for the project and the role, the
+  template must be the one whose SHA-256 it names, its fetch limits hold (a
+  limit option may only lower one), and what arrives is screened with its
+  numbers, login names and markers before it enters the mirror. A refusal of
+  the screen names kinds and counts only, a measure that the serving side
+  refuses prints `refused by the serving side: CODE`, and a template that
+  serves a local tree is refused. The output ends with the policy's digest.
+  The two options go only together.
+- `ataniq-intake fetch` without `--remote` refuses (`refused: template`) a
+  template whose serve section names the lead's clone nowhere, since it serves
+  a remote source, also when the state root holds a lead tree from an earlier
+  run. Nothing runs and the mirror is unchanged. Templates that name the
+  clone, as every local one does, fetch as before.
+- Phase base of the service-user install kit writes two more files, which load
+  the vsock module and set `net.vsock.child_ns_mode = local` at boot. Managed
+  starts need both. The kit applies neither: reboot before the first managed
+  lead. A host where root wrote a file of the same name with other bytes
+  refuses the phase until that file is removed.
+- The instructions that the dev agent kit renders for every managed lead end
+  with one fixed paragraph: a message from the desk starts with the line
+  `[ataniq-msg id=... from=ataniq kind=desk]`, is not the word of the owner and
+  approves nothing, the lead asks its questions in plain text at the end of its
+  turn, and it keeps a short handoff note in `HANDOFF.md` at the top of its
+  work tree, which it does not commit. The paragraph is guidance for the lead,
+  not a control.
+- In the dev launch build, the holder of a managed lead records the lead's raw
+  screen stream, once the start is released, into segment files in the
+  project's folder of the recordings folder, as one more client of its own
+  service that takes no viewer slot. Recording is off unless root's switch
+  file for the project, in the recording switch folder, grants a length such
+  as `7d`. The recorder's state goes to the holder's journal as lines such as
+  `ataniq-holder: part-record: recording attaches=1 ...`, one for each new
+  state that is still the newest when the line is written, and a last one
+  with `final=1`, the bytes written and the bytes of the last hour, and never
+  with a path or a recorded byte. A recorder that the holder never started,
+  because its start step was late, writes the one line `not-started`. A
+  recording that fails never refuses or delays a start or changes the
+  holder's exit status. The release and canary builds are unchanged.
+- A lead's sandbox can run as a fixed ordinary user: `"identity": "user"` in the
+  sandbox inputs gives the lead the id 1000 and the login name `lead` inside,
+  with a passwd and a group file of the sandbox's own that hold no line of the
+  host. A lead with this identity can run the nested bubblewrap sandboxes its
+  tools start, which fail under the default root identity's UID 0; a bare nested
+  namespace starts in either mode. A managed start accepts both. For Claude this
+  identity also shows the lead's instruction file and skills on the sandbox's
+  read-only root, as managed ones, where the lead cannot remove or replace them.
+  The default and the digests of existing inputs are unchanged.
+- A lead with the identity `user` has four places in its sandbox that build and
+  test tools look for: a machine id of its own at `/etc/machine-id`, which stays
+  the same over the starts of one workspace and does not tell the host's, an
+  empty `/mnt` that it cannot write, and a new, empty temporary folder at
+  `/var/tmp` and at `/run/lock`. A host without a usable machine id refuses the
+  start, and so do inputs that put the lead's Qargi records
+  (`qargi_records_inside`) at `/var` or `/run`, above one of the temporary
+  folders. The profile digest of this identity changes, so render root's inputs
+  file again with the current kit before the next start. The other identities
+  are as they were. The dev agent kit takes `--tree-exclude FILE`: lines for the
+  lead's `.git/info/exclude`, which the lead cannot write. Root installs the
+  checked file beside the lead's other sources and pins its SHA-256, and the
+  start shows it read-only. A later `--update` can replace it, with no write in
+  the workspace. One without the option takes the lines away, and its step
+  `inputs` says so. The holder, the probe and the starter must be of this build.
+  The guide says what git does inside the sandbox, where its configuration is
+  read-only.
+- `ataniq-intake` has two more subcommands, the two halves of a delivery into the
+  read-only mailbox folder of a managed lead. `deliver --socket PATH --project
+  NAME --role NAME --kind result|log|letter --nonce HEX [--markers LIST] FILE`
+  sends one file and prints `delivered NUMBER`, `refused WORD` or, when the
+  connection was lost after the file went out, `unclear`; the same command again
+  is then safe. `mail-serve --project NAME --role NAME` serves one connection on
+  the lead's side and refuses outside its view. It writes a new file, whole or
+  not at all, checks the text and never repairs it, puts a first line before a
+  letter and a log that says they approve nothing, and never removes a file. A
+  log is always sent escaped, with a bar before each line, and the service
+  refuses one without. A log or a letter that holds a marker of the required
+  list, the beginning of a key or a token, is refused. A result is one JSON
+  object without a place for free text. Its key `request` names the request
+  that it answers, and `project` and `role` the lead that asked: a result for
+  another lead is refused before anything is written.
+- `make suite` runs the whole test suite on one machine as groups side by
+  side: `./tests/` in three groups, the other packages in one, and beside
+  them `make test-patched`, `make test-canary`, `make test-ownerchannel` and
+  `make test-devlaunch` one after another. It never takes a result from Go's
+  test cache, prints each group's output, result and time, and fails when a
+  group fails or did not run. `make suite GROUP=NAME` runs one group, and
+  `sh scripts/suite.sh --list` prints the groups. An interrupted run stops
+  its groups and keeps their logs. The four targets and CI are unchanged.
+- Managed daemon status and startup logs report journal, desk, admin and
+  seat gate readiness separately from read-only status.
+- In the dev launch build, the holder of a managed lead can deliver the
+  desk's messages through the injection fence, but only when its send table
+  takes the start's runtime, version, permission mode, managed settings file
+  and environment, each from what the start verified. The table has one row,
+  on trial, for the Claude lead of the dev agent kit. The holder's status then
+  says `takes_messages` while the lead runs. Before anything is written, the holder refuses a repeated
+  message ID (the detail `the message id was used before`), a first line
+  that is not the daemon's header for that ID, a forged header in the body,
+  and a character that draws nothing. Each refusal writes nothing. The
+  holder's journal says once per started launch whether the launch is
+  sendable and, when it is not, which check refused it. The release and
+  canary builds are unchanged.
+- In the dev launch build with a verified phase 2 waiver, the managed desk
+  serves `lead.interrupt`: one request that a running lead's holder write its
+  interrupt key, under a control window that lists interrupt. The window status
+  offers it (`offered_ops`) only while the lead's holder says in its status that
+  it takes one (`takes_interrupt`). The daemon reads the waiver and asks the
+  holder again at each interrupt, admits one to a lead in five seconds, and
+  never sends one again by itself. Each interrupt has a durable admission and a
+  receipt: `done` when the key was written, `not-done` when nothing was written,
+  and `uncertain` otherwise. One refused before its admission is answered
+  `interrupt-refused` with the reason. Release and canary builds, and a phase 1
+  waiver, have no interrupt.
+- In the dev launch build with a verified phase 2 waiver, the managed desk
+  serves `lead.send`: one message, after a fixed header line, to a running
+  lead's holder, under a control window that allows send. The window status
+  offers send (`offered_ops`) only while the lead's holder says in its status
+  that it takes messages (`takes_messages`), which its send table decides. Each
+  send has a durable admission and a receipt: `done` when submitted, `not-done`
+  with the holder's reason when nothing was written, and `uncertain` otherwise.
+  An uncertain send locks its launch until a later send names it. The refusal
+  of a send to a locked launch names the uncertain message, so the desk can
+  name it to the owner after a new login too. The daemon
+  never sends again by itself, admits six sends a minute per principal and
+  never stores the text. Release and canary builds, and a phase 1 waiver, have
+  no send.
+- `ataniq-push-request` checks a push that a managed lead asked for and sends
+  the collected commit to GitHub. It signs in as a GitHub App installed on
+  that repository alone. Pushes and workflow runs use separate tokens.
+  The lead puts one request file on its branch
+  `ataniq/requests`. A merge into `develop` is taken from the lead's branch
+  `ataniq/develop-next`, so its own `develop` moves only after the push. No
+  branch `ataniq/...` goes to GitHub. The program compares the request with the
+  mirror and with GitHub, runs a secret scan and a private-name scan over
+  everything new, holds `.github/` and the files that its settings choose from
+  the owner-first patterns of the project's intake policy to GitHub's `develop`
+  or to contents that the owner accepted, and wants a passed test run and a
+  review record that accepts exactly that merge commit before a merge goes to
+  `develop`. The other owner-first files
+  that a change touches are named for the reviewer and stop nothing. A failed
+  step in any job of any attempt rules out the commit under every branch name.
+  The program reads runs anew after the scans. It counts late runs even
+  after another commit starts on the branch and withdraws ambiguous passes.
+  It asks for every run of the commit in the test workflow. One that is
+  known to belong to none of its starts can hold or fail the commit, but
+  never pass it.
+  Incomplete histories and repeated job ids stop a merge or restart.
+  Every run of the commit must finish before a pass counts.
+  The program pushes one commit id with git's lease, reads GitHub back and
+  starts the test workflow once. A new request for the same branch and
+  commit settles any unfinished push first. Each outcome is one line of JSON
+  with a fixed word. When its settings say so, it deletes a feature branch once the
+  merge is in `develop` there and nothing more was asked for or pushed to it.
+  The commands are `check`, `push`, `push NONCE` for one request only,
+  `push again COMMIT`, `verdict [COMMIT]` and `status`. A repeat reports a
+  changed run verdict. Bare `verdict` skips a pushed merge and its head
+  once both have final verdicts.
+  With `--results DIR`, for all but `check` and `status`, it also writes each
+  outcome of a request as a file that `ataniq-intake deliver --kind result`
+  takes, with the nonce of the request in it, and delivers nothing itself.
+  This includes final results found while checking other requests. A file
+  with a final word can be recovered by `push` or `verdict` with that option.
+  While a result of a request is missing, no newer one of it is written.
+  Keep it until the journal records its delivery nonce. The journal belongs to
+  one project, role and remote. A writable command can remove a cut-off
+  first line that matches that journal. The program checks names against the mailbox
+  rules. A full journal stops new pushes and can limit recovery.
+  Nothing starts it yet and it is in no release: the coordinating lead or the
+  owner builds and runs it by hand.
+- Add an exchange policy for a throwaway project that works on a copy of the Qargi repository.
+- The dev kits set up the recording of a managed lead's screen. The agent
+  kit's first mode prints six more root steps for both profiles:
+  `recordings` makes the recordings folder, the switch folder and the
+  project's folder of the holder's uid and the desk group with mode 2750 and
+  checks the free space, `recordings-age` writes one systemd-tmpfiles age
+  rule that removes a recording 30 days after its last write and keeps the
+  period file, and `recordings-on` writes the project's switch file with the
+  length `7d`, all three right before the stamp; `recordings-off`,
+  `recordings-remove` and `recordings-age-off` undo them at the end. The lead
+  types the first three right after `prepare`, before the owner's sign-in.
+  Every command of these steps that names a recordings path starts with a
+  program of a closed list, and none reads a recording; the update mode
+  prints none of them. The project name `capture` is refused. For a project
+  that the owner has named disposable, a Claude lead's `--write` with
+  `--capture-disposable PROJECT` also prints `capture-on`, the capture
+  switch, and after the start the owner's `capture-export`, which copies the
+  capture, root's, into a new folder `PROJECT-N` of a root folder beside the
+  recordings folder and walks the copy, `capture-hand-over`, which gives the
+  newest copy to the lead's account, and `capture-off`. The kit refuses the
+  option (`capture`) without the agent rule on recordings in the checkout's
+  `AGENTS.md`, and when it runs as the project's holder or workload account. The
+  dev configuration kit renders `desk.conf` with a third line, `recordings=`
+  and the dev layout's recordings folder, so that the desk shows each lead's
+  recording state. Since an older desk refuses that key, the kit prints a
+  read-only check after the file's line, `check desk.conf: ...`, that greps
+  the installed desk for the words only a newer desk holds, and the guide's
+  `seat-desk` step says how the line gets onto a machine that is already set
+  up.
+- The dev launch guide has a section on removing a project with the dev removal
+  kit: who types each step, the owner's word file, every refusal and what stays
+  behind. The kit's `--dry` prints the whole order of a removal: the last word to
+  the lead to commit its work, the commands of the agent kit's `exchange-off`,
+  the two runs of `admin retire` and the kit's own runs. Its plan says that
+  exported captures stay. When only the cleanup of a removal is left, the kit
+  leaves a workspace or an upstream that exists again at the old path, and an
+  account or a group that exists again under an old name or number, with its
+  files, processes and units: each may be a new project's. A word file approves
+  one removal: the kit refuses one that is not younger than the mark of an
+  earlier removal (`word-spent`).
+- The dev removal kit now removes or keeps a project's recordings as the
+  owner's word says. Both choices first remove the project's capture switch and
+  recording switch. `recordings delete` then removes the project's recordings
+  folder whole. `recordings keep` gives the folder to root and the desk group,
+  so the desk can read the kept recordings until the age rule deletes them. A
+  project that was provisioned again after a removal still has its old mark: the
+  kit removes that mark first, so a stopped removal goes on where it stopped. The
+  kit refuses the project name `capture`, a recordings folder that is a link
+  and a switch that is not a regular file. It refuses `recordings keep` when a
+  file in the folder has a second link or the desk group does not exist. It
+  opens no recording and prints no
+  recording's name.
+- A dev removal kit plans the removal of one managed project on the scratch
+  machine: its sandbox inputs, its launcher line, its workspace, the upstream
+  the owner's word names, its recordings as that word says and its two
+  accounts, with searches that prove no file of the accounts is left. The lead
+  applies the plan as root, on that machine only, with the owner's word file
+  and on confirmation of the plan's digest, which also binds the whole list of
+  temporary files. The word comes before every root step of a removal, and a
+  word is spent once the project is provisioned again or its lead is started.
+  Only one run is at work at a time. The kit refuses a loaded exchange socket of
+  the project, a workspace path of fewer than three components, a mount in the
+  project's inputs folder, a cron table that names an account, a link in a cron
+  folder that leads to no regular file of root's, and a script whose folders are
+  not root's alone. Any other agent runs only its dry mode and its self-test.
+  Its tests need `flock` of util-linux: `make doctor` and `make bootstrap` report
+  it when it is missing.
+- The managed daemon marks the directory row of a project that root's remove kit
+  finished with, only while the project's lead and every coordinator of it are
+  at rest. The row stays in the listing and keeps every operation.
+- `ataniq-render egress` is the CONNECT proxy for managed leads. It tunnels TLS,
+  without decrypting it, only to a fixed list of host names on port 443,
+  refuses every other request before any name is resolved, and signs each
+  answer with the `Ataniq-Egress` header. It serves only the managed network
+  policy's list, and refuses to serve while that policy has no egress proxy. It
+  counts its connection limit and its refusal lines for each local account, so
+  one lead cannot take the connections of another.
+- The install kit makes the egress proxy's own account and its socket and
+  service units. The socket admits only 127.0.0.1, and the service denies local
+  and private addresses. The kit starts neither. A host's own copy of a names
+  file needs the three new `RENDER_EGRESS_` names, and `svc-users.sh --check`
+  reports the account as missing until phase base has run again. The proxy
+  refuses to run as any other account.
+- A control window card whose operations list `interrupt` now says in plain
+  words that the desk may stop what a lead named on the card is doing now,
+  until the window closes, that the lead keeps running, and that an interrupt
+  approves nothing. A card without `interrupt` shows the same text as before.
+- A control window card whose operations list `send` now says in plain words
+  that the desk may send messages to the leads named on the card until the
+  window closes, and that a message approves nothing. A card without `send`
+  shows the same text as before.
+- In a dev launch build the desk can send messages to a managed Claude lead with
+  the profile of the dev agent kit. This is on trial: it needs a phase 2 waiver
+  and is meant for an attended sitting. No code holds it there: the owner's
+  approval of a control window that allows sending is the gate. It holds for one
+  Claude Code version
+  (2.1.351), one permission mode (`acceptEdits`), one managed settings file and
+  one environment. The environment is a new part of what the holder compares, so
+  a lead started without the kit's visible cursor takes no messages. A turn of
+  minutes no longer keeps such a lead from being sent messages, and a working line
+  that starts with the plain sign `*` is seen. Desk sends to every other lead, and
+  in every release, canary and owner channel build, are refused as before. The
+  message fence of the canary build, which does not ask the send table, now takes
+  the line that a finished turn of minutes leaves for rest too.
+- Added an internal `--strict-delivery-v2` option for sandbox plans with a
+  bound gate and an independently pinned probe. Delivery must succeed before
+  the probe waits for release. Managed launches and waivers remain unchanged.
+- The lead daemon guide has a runbook for a managed lead that stays `unknown`
+  with the reason `unbound-unit`, and says who tries a failed stop again.
+- The launcher sets a network limit on the workload unit of every managed lead,
+  in the call that starts the unit. systemd denies the unit every IPv4 and IPv6
+  address but `127.0.0.1` and `::1`, the lists of the policy `provider-only/1`.
+  A workload without the limit cannot start, and a start is refused while the
+  host's addresses cannot be read. After the start the launcher proves as root
+  that systemd holds exactly these lists and that the kernel's filter programs
+  are attached. The daemon takes the lead as started only after that proof. A
+  start that is not proven does not go on: the daemon closes the launch. The
+  launcher's journal keeps one line of each proof. The one way out is the
+  host's egress proxy. Only managed leads have the filter; scratch and canary
+  leads keep the open network. A managed lead has no IPv6. Holders are
+  unchanged, and no stop depends on the limit or the proof.
+
+### Changed
+
+- The dev agent kit starts a Claude lead with `CLAUDE_CODE_ACCESSIBILITY=1` as
+  the last entry of its environment. The client then keeps the terminal's own
+  cursor visible, which the rules for a delivery into the lead's screen read. The
+  environment is part of the pinned inputs, so the kit's Claude profile digest
+  and its goldens change, and a lead that was provisioned before gets the
+  setting only through the kit's `--update`. The stand-in is unchanged.
+- The sign-in steps of the dev agent kit for a Claude lead say which entry on the
+  account's page is the lead's login: one of the Claude Code entries, not a web,
+  desktop or phone session. Ending such a session leaves the lead's login
+  working. The steps also name the folder `backups`, which this build of the
+  client makes beside the login. No step or command changed.
+- `ah-fetch` removes the stage it switched to before it prints `ah-switch status`,
+  after a passed and after a failed switch, so the status does not name a stage
+  that is about to go.
+- The sandbox start-up assertion on the environment (assertion 2) now also
+  checks, in every identity mode, that the five capability sets (`CapInh`,
+  `CapPrm`, `CapEff`, `CapBnd`, `CapAmb`) read from `/proc/self/status` are zero
+  and that `NoNewPrivs` is 1. A non-zero set, or a no-new-privs flag that is not
+  1, fails the assertion; a line that cannot be read is not-checked, as the ids
+  are. The probe needs no new spec field for it.
+- Each CI test job now runs `doctor` once through its Make target. A failed
+  check still stops the job before testing.
+- The lead registry no longer fills in a runtime or a model for a coordinator.
+  Defining a coordinator without one of them is refused, and the message
+  names the field. A journal written before this change, with the values
+  filled in, opens and replays as before.
+- The dev launch deploy keeps the running managed leads. Before it renames
+  anything, the root helper lists the managed units, compares the running
+  daemon's `managed-handover` line with the new daemon's `lead-handover` line,
+  and prints `leads before N`, `leads plan keep|end|none`,
+  `leads holder-build same|differs` and `leads closing N`. It refuses with
+  `leads-would-end` when the restart would end running leads, and with
+  `leads-unknown` when it cannot tell which run. After the restart it prints
+  `leads after reattached R closed C`, and fails with `failed: leads` when a lead
+  that was to be kept ended. A lead that was already closing before the deploy
+  is no such lead. When no lead was loaded and the new daemon still closed one,
+  the deploy is a success with one `notice:` line. A loaded lead alone no longer
+  stops the deploy: `refused: leads-loaded` is gone, and `--end-leads` now lets
+  the helper install although leads end. The first deploy of this change still
+  ends the leads, because the running daemon does not write its line yet, so it
+  needs `--end-leads`. The deploy helper must be reinstalled first, from the
+  checkout that runs `deploy.sh`.
+- The dev launch deploy kit restarts a running egress proxy service on the new
+  executable, after the render units, and never touches its socket unit. While
+  the service runs, a deploy needs a live dev waiver, as for the render
+  services. The root helper changed: reinstall it before the next deploy, which
+  is refused with `refused: helper-mismatch` until then.
+- The managed desk shows the selected launch epoch and full intent when
+  space permits, marks stale records and displays `Provider unverified`
+  before, during and after viewing lead output.
+- The desk says `lead ended` on the selection row when the holder of a viewed
+  lead reports that the lead has ended. Before, the view closed without a
+  reason. An ordinary stop of a managed lead shows this text too: its holder now
+  sends the report before it closes. If the holder has not read the end of the
+  lead's terminal and written its final record in time, or the desk has not
+  taken the output still on its way within half a second, the desk shows
+  `view ended by the holder`.
+- The terminal desk names the lead of a result line while another lead is
+  selected, as in `for tools/lead`. After a lost connection the result of an
+  earlier message no longer looks like one of the lead selected then, and a
+  settled result that `j` or `k` took off the screen does not come back.
+  When the connection is lost while a confirmation is open, the desk now says
+  what was not sent, as in `Stop not sent`. Under an uncertain result the line
+  starts with `Later`, so that it does not read as the answer to that result.
+  The desk's rows are now told apart by weight, a rule line and reverse video,
+  never by colour. The code to compare with the phone is the most visible row
+  while it waits, and the lead's pane keeps its size.
+  The keys stand in groups for looking, the lead, the window and the desk, and
+  a narrow terminal drops whole keys instead of cutting one. `c close window`,
+  `L lock desk` and the two stops stay longer than the keys that ask for
+  something or write to a lead.
+- The managed desk shows `Removed project` for a project that root's remove kit
+  finished with and that is at rest, and lists such rows after all others. They
+  stay in the selection, and every key works on them as before.
+- In the dev launch build only, `ataniqd-devlaunch admin define` records the
+  runtime, version and permission mode of root's inputs file when the card's
+  provider class is `ask`, `plan` or `accept-edits`. It records `in-definition`
+  for the model and the effort. A `stand-in` lead's record is unchanged, and the
+  class is accepted only in the shape the agent kit writes, with no argument and
+  no environment. Define refuses any other class and a file without a card. A
+  start card is refused while the record differs from the file, and the journal
+  says to run define again.
+- The dev launch deploy kit builds, installs and pins a twelfth executable, the
+  release `ataniq-intake`, untagged and last in every list, so that the
+  exchange runs a collector from a deployed commit that root installed. The
+  dev waiver's `builds` do not change and no unit is restarted for it. The root
+  helper changed: reinstall it before the next deploy, which is refused with
+  `refused: helper-mismatch` until then. Once it is reinstalled, a deploy from
+  a checkout without this change is refused the same way.
+- The lead injection guide now says when the dev launch build may offer desk
+  messages to a managed lead. On trial, on the scratch machine only, for a
+  disposable project and under a dev waiver of phase 2, messages are sent only
+  in an attended sitting with the owner present, which runs the cases in which
+  nothing may be written before the first delivery. Outside such a sitting a
+  send may be offered only after one passed every live case but I-3 and I-4b
+  for that version. Those two stay owed: they must pass before a profile that
+  prompts may receive messages, and before any release build offers send. For
+  a managed lead, the delivery is confirmed on its screen by a committed file's
+  blob ID, which is weaker evidence than the conversation file.
+- The configuration kit's line on a phase 2 waiver now also says that the desk
+  may interrupt a running lead when a control window lists interrupt, and that
+  a message or an interrupt approves nothing. The owner reads it before they
+  install such a waiver. The draft, its phases and its refusals are unchanged.
+- The console's banner over an ended terminal stream now speaks of an agent's
+  terminal and its own background process, no longer of one provider's terminal
+  and daemon.
+- The front page says in plain words what Ataniq is for, what works today and how to try the console. The detail moved to `docs/status.md`.
+- The managed lead holder now hashes an agent executable of up to 512 MiB
+  instead of 256 MiB, because a provider's agent is one large file. Its pasta,
+  bubblewrap and probe executables keep the limit of 256 MiB.
+- `ataniq-intake` treats a failed check of a policy as final for the files it
+  ran on. A run of `verify --policy FILE` that ends by itself with a status
+  other than 0 after a gate has begun is stored with the tree of the tip and
+  prints a `Final:` line right after `Outcome: fail`. Another `verify --policy` of that
+  commit, or of any commit with the same tree, is refused before anything
+  starts with `refused: check-failed-final:`, the commit and the time of the
+  failed run, and exit status 1. `review --policy --records` prints a
+  `Failed check:` line before the verdict and counts no pass, and both forms of
+  `integrate --policy` refuse the tip with the same words, whatever the newest
+  record says. A stopped run, a run that ended before its first gate and a
+  pass with cut output give no verdict and may be repeated. A new policy file
+  starts anew. Without `--policy` nothing changes. `verify --tip ID` is new,
+  with and without a policy: it takes the full commit id that the caller means
+  to check and refuses with `refused: tip-moved:` when the branch is at another
+  commit.
+- A managed start that the launcher refuses because it cannot use the host's own
+  addresses now writes one line with the reason to the launcher's journal, as a
+  refusal for the vsock mode does. The line names no address.
+- Managed starts now need `net.vsock.child_ns_mode = local` on the host. The
+  launcher reads the value at the start of the holder and again at the start of
+  the workload, and refuses both without it, so that a lead's sandbox on a
+  virtual machine cannot reach the host or the hypervisor over vsock. A host
+  whose kernel has no such setting, or whose vsock module is not loaded, starts
+  no managed lead. The launcher only reads the value; root sets it. The kernel
+  keeps the first value written until a reboot, so set it at boot, after the
+  vsock module is loaded, and reboot if another value was already written. Until
+  it reads `local`, the daemon refuses a start before it asks for a card, and the
+  reason is in the daemon's log. If the value changes after the daemon's last
+  check, the desk shows only the general words that the start failed, after the
+  approval is spent. The reason is then in the launcher's journal, in the line
+  that begins with `ataniq-launcher: start refused: unit`. No stop depends on the
+  value.
+- `make test` now starts with `./tests/`, the slowest package, so a run ends
+  sooner. It prints nothing until that package ends, and a failure in another
+  package shows only then.
+- The managed daemon takes one message at a time for each lead, no longer one
+  for all leads, so a lead whose holder does not answer no longer delays
+  messages that another desk sends to other leads. The limit of six messages a
+  minute still counts all leads together.
+- The daemon's log now says what happened at a managed start. A refused
+  preflight is logged as `start plan of ROLE: refused CODE`, which replaces the
+  line with `no card is asked for`: that line was false when the refusal came
+  after a card, when the desk sent the approved start or in the last check
+  before the bind. The log also has a result line for each desk start that was
+  admitted, in the form that a start of the root desk or the seat already had:
+  it begins with `managed start of PROJECT/lead, card` and holds codes only.
+- In the dev launch build, managed leads run on over a planned restart of the
+  daemon: a deploy, or a renewal of the waiver followed by a restart. The daemon
+  that stops hands its running leads over in a one-use file in memory storage,
+  and the next one takes back each lead that it can prove to run on as it did,
+  without a new start card. It closes all others, as after any other restart, and
+  logs what became of each lead and a line
+  `managed-leads handed=N reattached=N closed=N`. If `kernel.yama.ptrace_scope`
+  is below 2, which also refuses every start, it takes no lead back and logs
+  `ptrace-floor`. A lead that was taken back
+  keeps its build and still ends with the waiver that it was started under. To
+  end all leads at a restart, stop them at the desk first. The new command
+  `ataniqd-devlaunch lead-handover` prints which leads a build can take back, as
+  `lead-handover format=1 auth=3-3`, and the running daemon logs the same of
+  itself as `managed-handover format=1 auth=3-3`, at its start and every 10
+  minutes.
+- The start card of a provider lead uses the vocabulary of the launch policy.
+  The permission mode can have capital letters, so the card shows a provider's
+  own mode name, for example `acceptEdits`. The provider's name and the class
+  stay lower case. Update the seat and the daemon together: an older seat
+  refuses a card whose mode has a capital. After such a card was decided, the
+  seat cannot go back to an older build without its journal reading as damaged.
+  In the dev launch build, `admin define` and every start refuse a card whose
+  provider name or build is not the runtime or version that the inputs file
+  states (`card-provider` in the journal), or whose mode is in no argument of
+  the agent (`card-mode`). They do not check the executable or judge the other
+  arguments.
+- The sandbox profile is version 5 and names its network policy. Managed starts
+  use `provider-only/1`: IPv4 only, no DNS, and one forwarded loopback port to
+  the host's egress proxy, which the lead's environment names. Scratch, canary
+  and qualification starts keep `open`, the network they had. Every pinned
+  profile digest must be made again, and a managed inputs file needs the
+  policy's egress text and egress revision on its card: the daemon's planner,
+  the holder, the starter and the prepare step refuse an older card. The policy
+  lists the addresses to deny, and the address filter that the launcher sets on
+  the lead's systemd unit blocks them.
+- The agent rules give the coordinating lead a standing permission on the
+  scratch machine, until 2027-01-15 or until a lead of a project that the owner
+  keeps is signed in there: the kits' printed `root, owner` steps except the
+  sign-ins and captures, the reinstall of the deploy helper, the start of the
+  witness, a renewal of the waiver within its present limits, and throwaway
+  projects that start empty. The dev guide lists what stays the owner's.
+- On the phone, a control window, its renewal, a start and an unlock are
+  approved by one press and hold, or by a tap and a confirmation, and the button
+  names both. While it is held it says `Keep holding`, then `Release to
+  approve`, and on release the phone asks for the passkey at once. What is
+  approved and its code stand right above the button. Letting go early, moving
+  off the button, scrolling, a second finger, another mouse button or a hold
+  that is ready and not let go for 10 seconds sends nothing, and the page says
+  so. Space and Enter work the same way. The two steps also open when the phone
+  refuses the passkey at once after a hold. The confirm button takes no tap for
+  0.7 seconds after it appears, so a quick second tap decides nothing. Deny, the
+  cards that add or remove a passkey and the project cards keep their two steps.
+  Assistive tools are not tried on a real phone.
+- The seat shows a control card as soft panels, in light and dark: a large
+  title that says what is asked, the code with the time the request ends, the
+  facts in named groups, one a row, then the decision. On a window card the
+  time the window would close is a group of its own. The buttons name what they
+  decide, such as `Deny window`, and a card that ended says so at the top and no
+  longer asks to compare its code. On every card page the
+  confirmation of a decision is a heading that takes the focus, so no button
+  that decides has it, and the confirm button keeps the look of the button
+  tapped: Deny stays outlined in red. Cancel gives the focus back to that
+  button.
+- The seat's Desk page shows the requests that wait first, each with the time it
+  ends, then what needs attention (a locked desk, a brake that is off, a new
+  passkey), then each desk and each paired passkey as a panel with its facts and
+  its own buttons. While a control window is open, every seat page shows a
+  compact strip above its content: what is open, and the outlined buttons `Close
+  window`, `Lock this desk` and `Brake off for this desk`, side by side where
+  they fit. On a wide screen the strip, and the notice of a new passkey, no
+  longer push the content into the narrow column of the links. The links of the
+  seat's parts stand in a row of their own under the name of the seat.
+- The seat's lists of waiting desk requests, on Now and on Desk control, show
+  each card's short code in place of its long id, so a request can be matched
+  with the console before it is opened. The decision and the comparison of the
+  code stay on the card's own page. The seat and the daemon must be updated
+  together: an older seat cannot read the new list, and an older daemon sends no
+  code to show.
+- The seat's Cards page is headed `Now` and lists what waits from two sources,
+  each with its own result: `Desk requests`, the control requests of the desk, and
+  `Project cards`. Each says how many wait, that none waits, that it is
+  unavailable, or that this machine does not offer it. A list that cannot be read
+  no longer replaces the page with an error or hides the other list, and never
+  reads as empty, and a managed desk that offers control alone gets the page with
+  its requests. New desk requests do not appear on an open page by themselves: the
+  page says so, and says that nothing was waiting only with its time. A desk
+  request decided on the phone is gone from the next page at once. Held cards,
+  and records whose outcome is unknown, stand under `Needs attention`; `Recent
+  activity` replaces `Recent`. A project card's row shows the time it ends, not
+  only how long until then.
+- The seat's pages have one look: the same large title, group names, panels and
+  buttons on each. What a lead or an agent wrote stands in a warm, strongly
+  rounded block with an edge on its left, and above the block the seat says whose
+  words they are. What the seat says itself, or takes from the machine, stands on
+  the ground or on a square panel.
+- In a lead's conversation each message says "The lead's words, not checked"
+  beside its time. A system entry that is shortened no longer says that the lead
+  wrote more. A lead whose state the desk does not know is marked in the list.
+- The page of a project card has the order of a desk card: what is asked, the
+  binding and the end of the card, the lead's note, the facts in named groups,
+  and then the decision, with Deny below Approve and a divider between them. The
+  rule that flagged a path now stands in a block of its own, not in the seat's
+  words. A card that ended says until when it could be decided.
+- On the pairing page the words are larger, a row for each, below the sentence
+  that says to compare them, and a mismatch stands in a red frame above them. The
+  login page says who can log in before its button. The directory of several
+  gates marks the list you are in.
+- In the new-project pages each question is a panel, and the sentence that an
+  answer starts nothing stands above the button instead of below it. The plan and
+  the summary have the same named groups as the cards.
+- A managed start now checks the network limit from inside the sandbox before
+  the agent runs. The probe sends one empty datagram to each of the policy's
+  denied test addresses, and the start is refused unless every one is refused.
+  It is also refused unless raw sockets are refused, there is no DNS, and the
+  host's egress proxy opens a tunnel to the provider's host, refuses three
+  others and signs each answer. It is also refused unless the sandbox's vsock
+  namespace mode is `local` and vsock reaches neither the hypervisor nor the
+  host. A machine without a transport to a hypervisor passes that part. This
+  check needs three things of the host, and without any one of them no managed
+  lead can start: a kernel with vsock namespaces (one that has the setting
+  `net.vsock.ns_mode`); the kernel's vsock module loaded at boot, before
+  `net.vsock.child_ns_mode = local` is applied; and IPv6 not disabled in the
+  kernel. It also needs the egress proxy's socket up and the unprivileged port
+  start above the proxy's port. The holder refuses a starter whose spec holds
+  other addresses than the policy's or marks a check optional. The holder, the
+  probe and the starter must come from one build: the formats of the probe's
+  spec and report changed. Scratch, canary and qualification starts ask for no
+  limit and send nothing.
+- `make suite` names the packages that failed below the output of each group
+  that failed, in one line before the group's result line. A group whose log
+  names no failed package, such as one that failed in `doctor`, says
+  `(none named)`. A group that passed has no such line.
+- The dev unit proof's network group proves the network policy of managed starts,
+  `provider-only/1`: the unit's two address lists, refused raw sockets, a refused
+  name lookup, the host's port floor and the egress proxy's units. Three further
+  cases run only with an option: a tunnel to a provider host and the proxy's
+  refusal of a name that is not listed, both with `--provider-host`, and a vsock
+  connection with `--try-vsock`.
+- With `--provider-host` the dev unit proof also asks the egress proxy for a
+  tunnel to a name that is not listed, `egress-refusal-check.invalid`. The new
+  case `net-proxy-refusal` passes only on status 403 with the policy's signature.
+  The judged case `net-loopback-other-port` replaces the observation
+  `net-dns-other-port`, which could come out only one way. It shows that the
+  sandbox does not reach another port of the host's loopback address.
+- The dev profile's work settings for Claude Code give the guard hook 20 seconds
+  instead of 10, since Qargi's guard judges the calls of the lead's agents in it. They
+  also put the temporary folders of these agents into the folder of Qargi's runs and
+  pin `LD_AUDIT` to empty.
+- The dev profile's work settings for Claude Code also let the lead and its agents
+  read and edit files in `/home/lead/.cache/qargi-runs`, the folder of Qargi's runs.
+  Without this an agent could not read its own task. Everything else outside the work
+  tree stays closed to the file tools.
+
+### Fixed
+
+- The authority host's pull helper `ah-fetch` no longer goes on when you were
+  not shown what you decide on. A stage summary that could not be written to
+  the terminal whole stops the run before the signature and removes the stage,
+  and a dry run's output that could not be shown whole stops it before the
+  question and keeps the signed stage for `ah-fetch --resume ID`. The result of
+  the switch never depends on the terminal. The helper's check of its sandbox
+  accepts only ssh's own refusal line, with at most one control byte at its
+  end. The pull qualification fails a check whose evidence it could not read:
+  a failed `systemctl show`, an unreadable `sshd.log` or a failed
+  `nft list ruleset`.
+- `ah-switch` no longer refuses a release because a drop-in folder of the host
+  holds a link to a file that does not exist, when that link cannot change the
+  unit. If another drop-in of the host with that name has text, it still
+  refuses, now naming both files.
+- `ah-switch` now refuses a release when a drop-in folder of the host that
+  applies to one of its units cannot be read: a loop of links, a link that
+  climbs above the root, a missing permission or a listing that breaks off. It
+  passed over such a folder before, with any drop-in in it. A folder that does
+  not exist is still no fault, and a rollback still goes on.
+- The unit environment check of `ah-switch` now reads `/opt/authority-host` as
+  the switch will leave it. A drop-in, a drop-in folder or an environment file
+  that the host links through `current` or `previous` was read in the wrong
+  release, so the check could pass a release that starts a service without a
+  variable, or refuse a good one. A refusal now names the place such a link
+  leads to after the switch, the file whose empty line dropped a variable, and
+  what to correct: a file or link of the host, or the release.
+- `ah-switch` now checks the unit environment again after the package step. The
+  packages can install a drop-in, an environment file or the target of a
+  dangling link, and the switch went on without reading them. A refusal there
+  leaves `current` where it was, stops the decision services and keeps
+  decisions inhibited, as every failure after a package step does: correct what
+  it names, acknowledge the outcome and switch to the same release again
+  without `--from`. A dry run says that it cannot see what the packages change.
+- `ah-switch` now refuses a release one of whose units requires an environment
+  file (`EnvironmentFile=` without a leading `-`) that does not exist, also when
+  no variable is missing, because systemd would not start that unit. The check
+  looked at missing variables only, so a stage passed such a release, the owner
+  signed it, and the switch failed later. The refusal names the file and what to
+  correct. An empty file is enough when the unit lacks no variable. A stage also
+  refuses a required path with a specifier that the switch does not resolve in a
+  unit that uses no variable. A glob that the switch does not read as systemd
+  does (`[!a]*`, a character class, an unclosed `[`) is handled as such a path:
+  the check says that it did not look. Because the file may set them, it does not
+  refuse the unit's variables that are missing or empty before that path, only
+  one that a later environment file sets empty. A required file that cannot be
+  read no longer hides the faults of the other units, and a required path that
+  is not absolute is named as such. A rollback warns and goes on.
+- `ah-switch stage` with `--second-builder-digest` no longer stages a folder
+  that was put in the place of the archive while the stage began. It dropped
+  the digest without a word, so the owner believed that it was compared. The
+  stage now fails with `file-changed` and keeps nothing.
+- The unit environment check of `ah-switch` now counts a drop-in that a release
+  ships only when a link of the host leads to it, because systemd reads no
+  other. It applied every drop-in of the release before, so it could pass a
+  release that starts a service without a variable, or refuse a good one. When
+  such a drop-in would set a missing variable, the message names it and, when
+  that link alone would set the variable, the link to make. The link can be made
+  before the switch.
+- Attaching as the writer: a key, a paste or a size typed in the instant the
+  writer role came back could be lost. The input is now open from the moment
+  the status says writer again.
+- Canary pass B preparation, both sandbox checks, preflight and step 9 now
+  require `--version` to exit 0 and print exactly one line across both streams,
+  either the expected version alone or the version followed by ` (Claude Code)`.
+  Run `canary-run.sh --self-test` to check the rule offline. The scratch-seat
+  instructions give the owner the same rule for the manual check.
+- The second epoch of canary pass A can end `submitted` again. The fence presses
+  Enter only when the message, or one new pasted-text marker, stands alone in the
+  composer, and the replay screens the run kit copied show text and two markers.
+  `canary-prepare.sh` now copies two screens recorded from Claude Code 2.1.351,
+  an empty composer and then one marker alone, and gives the stand-in's config
+  the version, footer mode (`acceptEdits`) and screen size (80 by 24) that belong
+  to them. Prepare a new root for pass A: one made earlier keeps the old screens.
+  The client version, footer mode and screen size of pass B are unchanged.
+- The authority host's deploy guide, the known host step: a newer OpenSSH makes
+  `ssh-keyscan` write a comment line that starts with `#` as well as the key,
+  so the line count of the key file was wrong on a good host. The command now
+  drops the comment line before it writes the file.
+- The desk now says `Key missed. Press again.` in its footer when it has dropped
+  a key that would have done something, such as the `y` of a confirmation that
+  arrives while the desk reads the directory again and finds a change. Before,
+  the prompt stayed up and nothing told you that the key was lost. A dropped key
+  never acts, so the note proves that nothing was sent for it. A key that can
+  still act shows `Key waits.` instead, and at a prompt any other key cancels it.
+- The desk no longer loses a key typed in the instant after a screen appears. The
+  key waits until the desk is ready for it, and acts only on the screen it was
+  typed at. A new screen discards it, and so does, at a prompt, a resize or the
+  end of that prompt. At a prompt a cancelling key takes its place. Outside the
+  compose screen another key typed meanwhile, an arrow key too, is dropped
+  while the key that waits would do something, and takes the place of one that
+  would do nothing. If a key that waits would do something, the footer says
+  `Key waits.` until the desk takes or drops it.
+- A key pressed while the managed desk refreshes its data now waits, with the
+  note `Key waits.` if it would do something, and acts when the refresh changed
+  nothing, so the `y` of a start or a stop no longer has to be pressed again. If
+  anything on the screen or anything the key could act on changed, the desk still
+  drops the key, sends nothing for it and shows `Key missed. Press again.` if the
+  key would still do something. On the compose screen a waiting Ctrl-S is dropped,
+  with that note, when you type on.
+- The AI host desk kit's check now refuses a `desk.conf` with a byte that is not
+  printable ASCII, a tab, a carriage return or a line feed, and reports a
+  `recordings` line that names the dev launch's folder. It no longer lists the
+  home folder of an account that is not a desk account.
+- The AI host desk kit's check now reports a folder in a desk home that is on
+  another filesystem, which the check does not search.
+- The AI host desk kit's check now also reports a second name (an alias) of the
+  desk socket's unit, whose drop-ins systemd would apply to the unit, and a
+  folder for the drop-ins of all socket units that is on another filesystem,
+  which the check does not search.
+- The AI host desk kit's check now also reports drop-ins that reach the desk
+  socket's unit by a prefix folder or by the folder for all socket units, and a
+  unit that names another service or accepts connections one by one. It reads the
+  login manager's main configuration file from the first of `/etc/systemd`,
+  `/run/systemd` and the two vendor folders that has one, not only from
+  `/etc/systemd`.
+- The AI host desk kit's check now refuses the desk socket's unit when a folder
+  above it is a link, is not root's or can be written by others. It does not
+  read the unit through such a link, nor when the unit, `/etc/systemd` or
+  `/etc/systemd/system` is not root's or can be written by others.
+- The desk keeps an unresolved start, stop or brake-stop across reconnects
+  in the same login. Press `r` to read its receipt without replaying the
+  command. The full command ID fits even at 24 columns. You can still
+  brake a different lead and use `n` to cycle through unresolved IDs.
+  On exit the desk prints each unresolved operation and its full ID.
+- Managed desk recovery now accepts the missing event that puts 1,024 waiting
+  events back in order. A 1,025th event that also has to wait still stops
+  recovery.
+- The forced desk now offers `x` for a verified root emergency Stop. The
+  header and confirmation say `ROOT stop-only`. The desk rechecks the
+  selected launch, window and coordinator count before sending the stop.
+- In the dev launch build with a phase 2 waiver, the window status, a window
+  request that names send and a send ask the lead's holder whether it takes
+  messages within one bound of 300 ms, connecting once. A holder that ended,
+  refuses or does not answer is "takes no messages" at once, so the desk no
+  longer loses its session, and with it the stop, on that lead's row. A send
+  that the daemon refuses before its admission (the waiver, the rate, a lead
+  that takes no messages, no home session, no window that allows it) is
+  answered `send-refused` with a reason word instead of `forbidden`. The desk
+  shows `not sent:` with plain words, keeps the draft, the session and the
+  window, and the next try gets a new command ID, where it ended the session
+  with the outcome unknown before. An older desk shows the refusal's code and
+  keeps the draft.
+- The desk no longer loses the view of a lead with little output when its
+  renderer takes more than five seconds to start. The daemon now waits up to 20
+  seconds for the desk to take a line of a view. When a lead's renderer has
+  failed too often, the desk now shows `view failed: too many restarts` instead
+  of `View unavailable`, and asks the daemon for nothing. A renderer that dies as
+  soon as it is started now counts as a failure.
+- Unused desk view tokens expire after 30 seconds. If repeated connection
+  failures use all 16 slots, you can reopen a view as slots expire without
+  reconnecting the desk or losing your control window.
+- In the dev launch build a refused admin command, such as a mistyped
+  `admin define`, prints the usage with that build's own admin commands. It
+  printed the usage of the release build, which did not name `admin define`.
+- Dev launch deploy refuses an existing managed store without its control
+  pin before replacement. A restarted daemon must report ready control
+  components in its own invocation before deploy can succeed.
+- Dev launch deploy refuses a failed daemon, a populated control store
+  owned by the wrong account or a pin length incompatible with the daemon
+  state before replacing files. An inactive first install remains possible.
+- The dev launch configuration kit's `waiver.draft.json` now pins the render
+  pair, `ataniq-render` and `ataniq-render-witness`, when the launcher's digests
+  file pins both, and neither when it pins neither. Before, it left the pair out
+  and a waiver installed as drafted blocked the render broker until the next
+  deploy. The kit skips the draft, with its reason, when the file pins only one
+  of the pair, one of them twice or one with a digest that is not 64 lower-case
+  hex digits.
+- The lead holder no longer wakes up to a thousand times a second while a
+  viewer's screen check is due and the lead's output stands in the middle of an
+  escape sequence.
+- The lead holder now reports a failure if it cannot sync the exit event or
+  open, sync or close the state directory after renaming `final.json`. It keeps
+  the visible record even when its durability is uncertain.
+- `ataniq-holder` now reports a failure if it cannot confirm that the final
+  record and event log are durable, even when `final.json` is visible. This
+  includes managed sessions. The holder keeps any earlier failure status and
+  omits private error details from shutdown diagnostics.
+- The managed holder keeps the starter's single connection if the daemon
+  reads OK just before the holder records the authenticated launch spec.
+  A failed acknowledgement still closes the connection.
+- The lead holder now answers a control request it has carried out, such as a
+  stop, before it closes its connections. A lead that ended at once could close
+  them first, so the stop looked failed to the one who asked. The holder waits
+  for such answers at most a quarter of a second.
+- The managed lead holder now leaves time to write its final record when it is
+  stopped while the lead's terminal is open. It waits 1 second for the terminal
+  to end, not 2. A lead that needs longer is recorded with its stream not ended.
+  A view that is dropped as too slow now gets its reason if it reads again
+  within 2 s. Before, it had half a second.
+- The event log of a managed lead could lack its last line `start-end` when the
+  holder closed the log first. The holder now waits up to 100 ms for that line.
+- `ataniq-home check` and `serve --check` print `home check ok` only when the
+  installation binding is absent, not configured or valid for this store, and
+  its ledger replays. A binding that `status` calls `invalid` or `unknown` is
+  refused, with the owner's next step for an identity mismatch. The check
+  before the enrollment still passes, and the check still writes nothing and
+  asks no witness, so it does not find an older state restored in place. The
+  advice after an identity mismatch and the guide now name the rule, not one
+  filesystem: the identifier follows the block device number on some
+  filesystems, for example xfs, vfat and f2fs. On ext4 or btrfs, and when you
+  are not sure, do not retire the home. The guide also says that
+  `btrfs subvolume show` prints a `Parent UUID` line for every subvolume, and
+  that a snapshot's line holds a UUID.
+- When a lead's start found that the daemon's launch registry and the home's
+  launch log hold different records at the same place, it refused that start and
+  told nobody. The owner now gets the same notice as from the regular catch-up
+  with the home, once for one fork. From then on every start is refused, also of
+  other leads, until the next launch check on a new connection to the home,
+  because two records at one place of a log that only grows are a real fork and
+  not a race. Stops still work.
+- A read that the home had handed to the poll of a witness that had just stopped
+  failed at once with an unavailable error. The home now offers such a read once
+  more, inside the same 30 seconds, so the restarted witness can answer it; a
+  session read that is offered twice may renew the same session's lease twice. A
+  claim, an advance or any other change is never offered again in this way, and
+  an answer or a refusal from the witness stays final.
+- A home on btrfs starts again after a reboot. New enrollments recognise the
+  store by the filesystem identifier and inode (binding version 2). Earlier
+  versions pinned the device number, which btrfs assigns anew at each mount, and
+  refused with `store identity mismatch`. A plain copy, a btrfs snapshot or
+  another filesystem at the enrolled path is still refused. A block-level copy
+  of the whole filesystem (an LVM snapshot or a `dd` image) is no longer refused
+  by this check when it sits on another device. The witness head comparison is
+  what detects an outdated one. Nothing detects a copy at the same head. Only
+  the witness session keeps two from running at once. On xfs the identifier
+  follows the block device number, so a version 2 home there is still refused
+  when that number changes, by a reboot or in such a copy. Version 1 bindings
+  are read as before and are not converted. Retire a version 1 home on btrfs and
+  enroll a new root at the next epoch, and keep its old records. An enrollment
+  that an earlier version prepared and did not finalize must start again in a
+  new root. Managed commands now print the owner's next step when the binding
+  does not match the store.
+- The control journal now rejects out-of-order key-add records on replay,
+  including approvals without a request, keys added without approval and
+  duplicate final records. Older journals that voided a request before
+  approval still open.
+- `ataniqd init --managed` now seals control history for a new identity and
+  verifies it on repeat. A clean `init --restored` seals the new incarnation.
+  Both commands check the state directory and its ancestors before writing
+  the daemon lock or identity.
+  `check-key-add-rollback` refuses missing, replaced or unsealed history even
+  before the first key addition.
+- The managed daemon now writes to its log that a passkey may have been copied,
+  when a login or a control decision reports a sign counter that did not grow.
+  The use is still not refused. It also logs a counter it could not keep and a
+  confirmed pairing whose passkey could not be put on the key list. These lines
+  were dropped before.
+- A managed desk view shows the lead's current screen as soon as it opens and
+  after a resync, even if the lead is quiet. The desk also says when it is
+  waiting for the screen, when the screen did not arrive in time, when the view
+  connection was lost and when nothing has come for 30 seconds. Opening and
+  closing a view many times no longer uses up its renderer restarts.
+- Managed startup leaves a clean control journal and its seal intact when the
+  clock is behind the recorded history. After correcting the clock, restart
+  the daemon to recover the desk with its restrictions still in force.
+- A managed lead now starts with pasta versions that refuse a listening address
+  with `-T`. pasta ended at once with the forward of the policy
+  `provider-only/1`, so no managed lead could start under it. Managed starts use
+  the new policy `provider-only/2`. It names no listening address and is
+  otherwise the same: the same hosts, address lists and ports. Its egress
+  revision on the start card is 4, and every pinned profile digest changes.
+  Render each managed inputs file again before the next start. A file with the
+  old revision is refused. Update the daemon, the launcher, the holder, the probe
+  and the egress proxy together: the proxy signs its answers with the policy's
+  name.
+- The authority host's no-AI check now refuses a `--release` that is a link,
+  such as `releases/current`, for the check and for `ports`, with exit status 2
+  and one line, `--release ... is a link`. It took the last component of the
+  path for the release's ID, so a link gave false decision-exec and
+  witness-isolation findings for sound units. Give the release folder itself,
+  `releases/ID`: `readlink -f` prints it.
+- A lead with a background task that its client reports as open no longer reads
+  as idle, so no message is sent to it while that task runs. The status reports
+  of a task (OSC 7501 with an `id`) replaced those of the session: a session
+  report hid an open task, and a task that closed left the session unknown. A
+  task whose close is lost, or a report of a task that cannot be read, keeps the
+  lead `working` until it is started again.
+- The daemon's start planner refuses an inputs file whose card states other
+  network words than the network policy of managed starts, before any card is
+  raised, with the code `egress-words, render the inputs again`.
+- `ataniq-push-request --results` keeps each request's files in journal order
+  after a rerun or an interrupted branch deletion. If a disk fills up, a later
+  `push` or `verdict` recovers a missing failure for every push of the commit.
+- In the dev launch build, a recorder that fell behind the lead's output no
+  longer waits without an end for a fresh screen while it reports `recording`.
+  After 30 seconds it reports `no-snapshot` and tries again a minute later.
+  What was recorded before stays.
+- In the dev launch build, the holder's recorder reports `recording` only
+  once a screen was written, and `snapshot-wait` from its attach until then.
+  A connection that gives no screen within 30 seconds is ended with
+  `no-snapshot` and tried again a minute later, so a lead whose output never
+  comes to a quiet point no longer shows as recording while nothing is
+  written.
+- A managed lead's next start now removes the runtime folders that its earlier
+  launches on the same boot left behind. Before, a launch that ran kept its
+  folders until the next reboot. The daemon asks the launcher to retire them
+  before the start's bind, newest first and at most eight at a time. A failed
+  retire never changes the start's result, but a slow removal can delay the
+  start: the daemon stops waiting after three seconds, and the launcher
+  finishes the removal before it serves the start. A launch of an earlier
+  boot is left to the reboot, which already emptied its folders.
+- Output that scrolls blank lines off the screen in a loop no longer stalls a
+  session view that keeps the rows that scroll off. 64 KiB of it could keep the
+  view busy for most of a minute on the largest terminal.
+- Closing the seat gate client now clears the connection immediately, even
+  when the client closes before its supervisor starts. The supervisor waits
+  for the first session's workers to finish.
+- A phone whose session ends while its decision is on the way to the seat is
+  told that the session ended, and no longer that a decision was sent. Nothing
+  was sent.
+- A phone session that ends (a logout, a new login, a revoked key) while a
+  decision waits for the passkey now frees that decision's place at the desk
+  at once instead of holding it for up to 5 minutes, so the next tap is not
+  told that the desk is busy because of it. A decision that was already sent is
+  not affected.
+- `ataniq-seat --origin-file` now follows the rules of the origin file on the
+  lead host. An origin file that is a link, or that group or others can write,
+  now stops the seat at its start. Before you update the seat, replace a link
+  with a regular file and remove those write permissions. The first line is the
+  origin, and further lines no longer stop the seat. A first line that cannot
+  be read as an origin is refused with `--origin-file: the first line is not an
+  origin`, in place of words that named `--origin`, a flag that was not given.
+  The message holds neither the line nor the path.
+- An error page of the seat now keeps the row of links to the other parts while
+  you are logged in, so a Desk page that failed no longer leaves you with the
+  way back to the cards alone. The row shows only the parts the seat knows are
+  offered. An error page without a live login has no row.
+- `ataniq-seat check-journal-rollback` now refuses when the seat journal holds a
+  decision on a start card whose permission mode has a capital letter, for
+  example `acceptEdits`. A seat older than these modes reads such a journal as
+  damaged and refuses every control decision. Before, the check passed. If this
+  is the only reason it prints, a seat that knows these modes may still be
+  installed.
+- A managed start of the dev launch build that a check refuses now says whether a
+  check inside or outside the sandbox refused it. When the holder judged the
+  whole report, it said `not-qualified` for every such start.
+- The AI host service-user check now also reports a second name (an alias) of
+  the desk's or the launcher's socket unit, a unit folder that is a link or that
+  others can write, and a desk socket unit that is not a file of root or that
+  others can write, and searches a unit path that is itself a link.
+- The AI host service-user check now also reports drop-ins that reach the desk's
+  or the launcher's socket unit by a prefix folder or by the folder for all
+  socket units.
+- The AI host service-user check no longer reads the desk socket unit through a
+  link. It reports the link.
+- `make test-canary`, `make test-ownerchannel` and `make test-devlaunch` stop
+  before testing if a scan or package list command fails, even after printing
+  partial results. A scan with no matches still selects `./tests/`.
+- A view of a lead whose output stopped inside a control sequence, as when the
+  lead hangs in the middle of a write, no longer stays empty until the desk
+  gives up with `screen not received`. After five seconds the holder sends a
+  still picture of the screen, and the view goes on by itself from a new
+  snapshot when the output does. The holder's status counts these pictures as
+  `still_pictures`.
+- A managed start on a host whose `net.vsock.child_ns_mode` is not `local` no
+  longer uses up the owner's approval. The daemon now reads the value before it
+  asks for a start card, and again before it binds the launch. It refuses any
+  other value, and a value it cannot read, with the new reason `vsock-mode`. When
+  no card was asked for yet, the reason is in the daemon's log, in the line with
+  `start plan of ROLE: refused vsock-mode`. The launcher's own check stays.
+- Setting the clock back no longer extends a running dev lead's waiver.
+  The daemon and launcher count time asleep and keep the original deadline
+  across planned restarts. A daemon upgrade from handover format 1 ends
+  running leads because the old file lacks the boot deadline. After the first
+  start with this build, an earlier launcher refuses every start.
+
+### Security
+
+- The dev agent kit starts a Claude lead with three more switches in its
+  environment: no automatic plugin marketplace, no error reports and no crash
+  uploads. They bind the client, not a program the lead runs. The kit's Claude
+  profile digest and its goldens change.
+- The dev agent kit's `memory-seed` step no longer trusts `OUT` after its check.
+  `OUT` belongs to the account that ran the kit, so a link swapped in after the
+  check could hand a file of root's to the lead's account. Root now copies the
+  list and each listed file into a private folder of root's, compares the list
+  with the digest in the step's own text and the files with the list there, and
+  hands only these copies to the workload user. It follows no link in the place
+  of a file, does not wait on a FIFO, and removes the private folder at the end,
+  on every stop and on a signal, also when a second signal comes. The step has two
+  commands in place of five.
+- The dev agent kit's `agent`, `inputs` and `check` steps no longer trust `OUT`,
+  which the account that ran the kit can change after the kit's check. `agent` and
+  `inputs` copy each file with mode 0600 beside its final name, compare the
+  copies with SHA-256 values in the step's own text, and only then give them their
+  modes and names, so a link swapped into `OUT` shows no file of root's and a file
+  in use is replaced whole or not at all. When a copy differs, or a folder has the
+  name of one of the three files, none of the three is installed. When a rename
+  fails, the step says that some may be new and is typed again. The kit hashes the
+  file that `--pasta` leads to for this. `check` compares with values in its text
+  and no longer with `OUT/SHA256SUMS`, and says that the copy of pasta is not among
+  its files. The installed files, owners and modes are the same. `inputs` leaves a
+  skill generation that is there as it is with every GNU `mv`, so the step may be
+  typed again. It stops when a link or a file has the generation's name, or when the
+  rename fails, and removes its stage folder.
+- Bind each read-only desk view to the selected launch epoch and full intent.
+  A replacement launch cannot inherit a view token. After a disconnect or
+  replacement, check the selection and press `v` to reopen. Upgrade the desk
+  and daemon together because `view.open` now requires version 2 parameters.
+  View failures and retries preserve command receipts. The selection row
+  shows view errors and live status ahead of long lead roles.
+- A break-glass window, which root opens without a phone card, can only stop
+  a lead, in every phase. `ataniqd admin break-glass open` takes only
+  `--ops stop`, and the daemon refuses `send` and `interrupt` with
+  `stop-only`. No release could open such a window with them.
+- Managed restarts retain desk locks, disabled brakes and remaining spending
+  limits. Windows and grants expire. A crash or failed checkpoint keeps
+  control listeners off. An unrecorded brake-off takes effect immediately
+  and reports a journal failure. Unverified receipts remain uncertain.
+- The managed settings of the pack's dev profile for Claude Code 2.1.351 deny
+  `AskUserQuestion`, `EnterPlanMode` and `ExitPlanMode`, the tools that open a
+  question or a plan approval that nobody at a managed lead can answer. The
+  deny entries are a second barrier beside `denyInsteadOfPrompting`. The
+  settings' SHA-256 changes, and with it the dev agent kit's Claude profile
+  digest and its goldens.
+- The agent rules allow collecting a managed lead's commits on the scratch
+  machine, and nothing wider. The exchange unit that root installs for a project
+  serves the commits of the lead's tree, read-only, and only to the coordinating
+  lead. That lead may run the installed `ataniq-intake` with `--policy`, or its
+  `init` and `branches`: `verify` starts bubblewrap, and `integrate` only with
+  `--ordinary`. Still no agent outside the sandbox runs the installed agent,
+  opens the tree or its repository, or reads anything else below a signed-in
+  workspace's state folder, and none reads what a fetch refused. `integrate`
+  with typed paths and a merge into `develop` stay the owner's.
+- The exchange policy of this repository, `ataniq.policy.json`, now names two
+  login file names and six content markers, so the arrival screen refuses a
+  fetch that holds one. A login that was re-encoded, split or renamed still
+  passes, and the policy of the proof project names none.
+- The exchange policy of this repository, `ataniq.policy.json`, names the
+  package and the command of `ataniq-push-request` as owner-first. The program
+  holds the GitHub App's key and decides what goes to GitHub, so a change of it comes
+  to the owner even if the list of ordinary files grows. The guides of that
+  program and of the mailbox say who may run what, and are owner-first too. An
+  installed copy of the policy has to be replaced and its digest named anew.
+- The dev guard hook refuses `BASH_ENV`, `ENV`, `CDPATH` and changed Qargi, home
+  and project folders on agent calls. It also refuses seven more names that only
+  planted settings could bring. It starts Qargi's guard with a clean environment.
+  Its shell ignores planted options, functions and time limits. The pack's README
+  names the limits that remain.
+- The dev profile's guard hook gives each tool call of an agent that a managed
+  Claude lead started to Qargi's guard, and denies the call when that guard refuses
+  it, fails or is missing. The managed settings turn off the hooks in an agent's own
+  file, so nothing checked such a call before.
+- The managed holder keeps the first authenticated launch spec after a full
+  acknowledgement and checks its exact bytes and binding again before sandbox
+  setup. Agreement alone grants no release. The dev proof waiver stays separate.
+- `ataniq-intake review` prints, for each path that needs its own sign-off,
+  the argument `--accept-path-sha256 HEX` to paste into `integrate`: the
+  SHA-256 of the raw bytes of the path, as 64 lower-case hex digits. The line
+  holds only bytes that the command made, and the escaped path stands on a
+  line of its own above it. `integrate` takes the flag, repeatable, makes the
+  review itself first and refuses a review that moved, and a digest that no
+  flagged path of that review has. A refusal of an incomplete sign-off names
+  each path at the end of its own line and the argument to add on the next,
+  and names a path that was accepted and is not flagged without an argument.
+  Every blank in a path is shown as `\x20` there, in the refusals and in the
+  reasons of the flags, so that a long path padded with blanks cannot imitate
+  a line of the command. `--accept-path` stays for a path that you type
+  yourself, and `--ordinary` takes neither. A value of `--accept-path` that does not unescape is no
+  longer repeated in the usage error.
+- The review of a merge that the host built, in the owner channel's build, asks
+  for a sign-off for a path with an odd name (a colon, a `~` and a digit, a
+  control character and the like) that a commit of the branch adds and a later
+  one removes, or changes and a later one changes back. Such a path enters the
+  history although the net change does not show it, and its name was no reason
+  for a flag before. The card lists it as `history-only` and says that it was
+  flagged in a commit of the branch. A review under a policy asked for that
+  sign-off already, because an odd path is never on the policy's `ordinary`
+  list; the reason it prints now also says `an odd path` and why. The review of
+  a lead branch without a policy flags the same paths as before. In every
+  review the reason of a `history-only` flag on a path outside the net change now
+  says "added and removed again, or changed and changed back".
+- `ataniq-intake verify --records-readers` writes its verification records into
+  a folder that a group may read. Root prepares the folder, with the checking
+  account as owner, the group of the readers and mode 02750. The group reads the
+  records and not the raw output of a run, and can write nothing. Without the
+  switch such a folder is refused, and with it one of any other mode is.
+  `review` takes `--records-owner UID` together with `--records` and then reads
+  the shared folder of the account with that number, which must own it. It
+  writes nothing there. Without the new flags every records folder must
+  belong to the caller and have mode 0700, as before.
+- `ataniq-intake integrate` takes `--verifications DIR` with
+  `--verifications-owner UID`, both or neither, and then reads the verification
+  records of that account from its shared folder. A pass counts from there alone.
+  A failed check that is final under a policy counts from there and from the
+  caller's own records. DIR must be outside the state root and another folder
+  than `--records`, which stays the caller's own with mode 0700 and gets the
+  intake record. Without the two flags `integrate` works as before.
+- `ataniq-intake init --readers` makes an exchange mirror that a group may read.
+  Root prepares the state root for it, with the group of the readers and mode
+  02750; one of any other mode is refused and nothing is made. The mirrors
+  folder gets mode 02750, and one that exists with another mode, or with another
+  group than the state root, is refused. Everybody in the group reads all the
+  collected commits of the project and can write nothing. Without the flag
+  `init` makes a mirror for the calling account alone, as before, and no
+  existing mirror changes.
+- `ataniq-intake branches`, `review` and `verify` take `--state-owner UID` and
+  then read the state root and the mirror of that account, which must belong to
+  it, must not be writable by their group and must give others nothing. The
+  account is named by its number only; any other value, an empty one too, is a
+  usage error. The records and work folders stay the caller's own. `init`,
+  `fetch` and `integrate` do not have the option. Without it the three work as
+  before, on a state that the caller owns.
+- `ataniq-intake review` and `integrate` hold a fixed number of verification
+  records in memory, however many a records folder has. Before, the lookups kept
+  every record of the tip, so an account that fills the folder it shares (up to
+  100000 names of 1 MiB each) could make the integrating account's command run
+  out of memory. `review` keeps the newest three and counts the others, and
+  `integrate` keeps one and counts the matches for its refusal. The output and
+  the choice of the record are the same. Every record is still read and decoded,
+  so the time grows with the folder, and the quota that root sets on the
+  checking account bounds it.
+- Managed startup keeps the desk, admin and seat gate off when the control
+  journal is missing, replaced, incomplete or lacks its matching state pin.
+  New stores require explicit initialization. Existing unpinned installations
+  and older pins require owner review.
+- A mirror whose config has a setting of the section `hook` (git runs the
+  command of a hook for the events it names, whatever `core.hooksPath` says) or
+  the driver of a merge driver, `merge.NAME.driver`, also with an empty name,
+  is refused, as one with a diff command or textconv was before. The other
+  `merge` settings stay allowed.
+- The authority host's no-AI check now reads a file that a bare `import NAME`
+  in an imported Caddyfile can load. It passed over every name without a dot or
+  a glob character as a snippet's name, so a file of that name beside the
+  importing file was never read. It now looks beside the file: a file there is
+  scanned like any imported file (a provider-key placeholder or an outbound
+  `reverse_proxy` target is a finding, a link to nothing or a folder is
+  incomplete), and a name with no such file is still a snippet's name.
+- The authority host's no-AI check no longer passes a file it may read
+  differently from the shell. It now reports `incomplete` for a glob with a
+  negated bracket or a character class, for a brace list in a sourced path, for
+  `set -o` or a declaration with `-x` whose name is an expansion, and for a
+  setting of `ZDOTDIR`, also by an assigning expansion (`${ZDOTDIR:=...}`). A
+  provider name set behind `builtin` or `command`, after fish's `and`, `or`,
+  `not` and `begin`, or by an assigning expansion is now a hit. Fish's `set -q`
+  and `set -e` no longer count as a setting. A profile, a unit or an
+  environment file that uses such a form now fails the check, so run the boot
+  check after the update and before a reboot.
+- The authority host's no-AI check now finds a provider key in forms of a shell
+  file that hid it. A command behind a redirection (`2>/dev/null export
+  NAME=value`) is read, and a source of what a command prints (`. <(cmd)`,
+  `. /dev/stdin`, fish's `cmd | source`) is `incomplete`. So is a word behind
+  `>!`, `>>!`, `>&!`, `&>!`, `&>>!` or `<>!` (`. >! file`), which is the
+  redirection's file for some shells and a word of the command for others, a word
+  behind the file of `&>` or `&>>` (`cmd &>file . other`), which starts another
+  command in dash, each of `>>|`, `>&|`, `&>|`, `>>&|` and `>>&!` (zsh's, the last
+  csh's too), a source with a descriptor where its path stands (`. 10>file`), a
+  command that starts with a `<(...)`, and a
+  `<(` in a `[[ ... ]]` conditional that is not closed before the `]]` or holds a
+  `]]`. Where a written name
+  is a finding, a name the check cannot know is `incomplete`: `declare "$n=v"`,
+  `env "$n=v" cmd`, csh's `setenv $n v`, fish's `set $n v` and `${!n:=v}`, and
+  so is an option that is an expansion (`set $x`). `${NAME[0]:=v}` and zsh's
+  `${=NAME:=v}` name the variable. A `NAME=value` among the words of a command
+  counts (`nohup env NAME=value cmd`, also `echo NAME=value`, but not those of
+  `alias` or `set`), and a command behind `exec`, `time`, `noglob`, `nocorrect`
+  or `-`, or right after the `]]` of a conditional, is read. An assigning
+  expansion also counts in backquotes and in a here-document with an unquoted
+  delimiter, a setting of `GLOBIGNORE` in every way the check reads is
+  `incomplete`, and a quote that shells read differently (`"${X:-it's}"`) is
+  `incomplete` and hides nothing after it, nor does an apostrophe in a comment
+  between parentheses. In a fish file the words after a `(cmd)` are read as part
+  of the command around it. A profile that uses such a form now fails the check,
+  so run the boot check after the update and before a reboot.
+- Every managed lead's network now reaches only the provider's listed hosts,
+  through the host's egress proxy on loopback; names do not resolve inside, and
+  a start is refused before any card when the proxy does not answer with its
+  signature. A lead started before this change keeps its network until it stops.
+- The dev agent kit rejects folder names with an extra trailing slash.
+  It checks the installed `bin/qargi` and guard hook, even when reusing a
+  folder. Its steps warn when the lack of a Qargi tree blocks all agent calls.
+- A managed start hides the host's recordings folder from the lead. The
+  launcher names it to the starter (`ataniq-probe --managed-start` takes
+  `--recordings DIR`), the holder names the same folder from its layout, and a
+  start in which only one of them names it is refused. A bind of the folder,
+  of a path below it or of its parent is refused. The holder refuses a start
+  as `not-qualified` when the folder is a symbolic link or lies below one,
+  whether it exists or not, and when it cannot be looked up for any reason but
+  its absence. A missing folder below plain folders changes nothing.
+- The sandbox inputs of a lead now refuse, in every identity mode, a place for
+  the lead's Qargi records (`qargi_records_inside`) in the folder of the managed
+  settings, or below it. The records are read-write, so such a place would have
+  given the lead a writable folder of managed policy. A folder above it was
+  refused already.
+- The release managed settings of a Claude lead deny the web fetch and web
+  search tools, keep the managed tool-server list empty, turn the account's
+  connectors off, refuse every plugin marketplace and set the client's network
+  switches. The keys bind the client, not a program the lead runs.
+
 ## [0.0.21] - 2026-12-15
 
 ### Fixed
