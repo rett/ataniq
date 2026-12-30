@@ -1046,7 +1046,8 @@ END { if (bad || rc == "") print "rc bad"; else print "rc " rc }
 # (one per line) that the search does not enter. Root may be refused the look at
 # such a point itself, and find then ends with status 1: when that is its status
 # and each line it wrote to stderr is this refusal for one of POINTS, the search
-# did finish. Any other line, status or silence is a failure.
+# did finish. After status 1, any other line or none is a failure, and so is every
+# status above 1.
 run_find() {
   _rf_ifs=$IFS
   _rf_points=${2:-}
