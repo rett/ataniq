@@ -1697,6 +1697,81 @@ func TestDevLaunchRemoveKitSearchPrunes(t *testing.T) {
 	})
 }
 
+// Root may be refused the look at a desktop session's user-space mount points.
+// The search accepts exactly that refusal: it still finds the files beside
+// them, and any other line, point, status or silence of find stops the plan.
+func TestDevLaunchRemoveKitUserSpaceMountPoints(t *testing.T) {
+	dlakUnprivileged(t)
+	bin := drkReal(drkFixed(t), "find")
+	if bin == "" {
+		t.Skip("no find in the kit's folders")
+	}
+	const (
+		run   = "/run/user/1000"
+		none  = "refused: foreign-files the search of the mount " + run + " did not finish"
+		doc   = "find: 'ROOT" + run + "/doc': Permission denied\n"
+		gvfs  = "find: 'ROOT" + run + "/gvfs': Permission denied\n"
+		other = "find: 'ROOT" + run + "/other': Permission denied\n"
+	)
+	for _, c := range []struct {
+		name, stderr, status, fs, want string
+		hit                            bool
+	}{
+		{name: "both points", stderr: doc + gvfs, status: "1", fs: "fuse.portal"},
+		{name: "a plain fuse point", stderr: doc, status: "1", fs: "fuse"},
+		{name: "a file beside them", stderr: doc + gvfs, status: "1", fs: "fuse.portal", hit: true, want: "refused: foreign-files 1 files "},
+		{name: "another folder too", stderr: doc + other, status: "1", fs: "fuse.portal", want: none},
+		{name: "another folder alone", stderr: other, status: "1", fs: "fuse.portal", want: none},
+		{name: "another error of a point", stderr: "find: 'ROOT" + run + "/doc': Input/output error\n", status: "1", fs: "fuse.portal", want: none},
+		{name: "a longer line", stderr: "x" + doc, status: "1", fs: "fuse.portal", want: none},
+		{name: "an empty line", stderr: doc + "\n" + gvfs, status: "1", fs: "fuse.portal", want: none},
+		{name: "another status", stderr: doc, status: "2", fs: "fuse.portal", want: none},
+		{name: "no line", status: "1", fs: "fuse.portal", want: none},
+		{name: "a network mount", stderr: doc, status: "1", fs: "nfs4", want: none},
+		{name: "a searched mount", stderr: doc, status: "1", fs: "tmpfs", want: none},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			r := drkRoot(t)
+			hook := "if [ \"$2\" = '" + r + run + "' ]; then '" + bin + "' \"$@\"\ncat '" + r + "/tools/stderr' >&2\nexit " + c.status + "\nfi\n"
+			p := drkPath(t, drkOpts{hook: map[string]string{"find": hook}, calls: r + "/tools/calls"})
+			if out, code := drkRun(t, p, "--self-test", "tree", r); code != 0 {
+				t.Fatalf("tree: %d %s", code, out)
+			}
+			drkWrite(t, r+"/tools/stderr", strings.ReplaceAll(c.stderr, "ROOT", r), 0o644)
+			for _, d := range []string{"doc", "gvfs", "other"} {
+				if err := os.MkdirAll(r+run+"/"+d, 0o755); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m := r + "/proc/self/mountinfo"
+			drkWrite(t, m, drkRead(t, m)+"50 21 0:50 / "+run+" rw - tmpfs tmpfs rw\n"+
+				"51 50 0:51 / "+run+"/doc rw - "+c.fs+" portal rw\n"+
+				"52 50 0:52 / "+run+"/gvfs rw - fuse.gvfsd-fuse gvfsd-fuse rw\n", 0o644)
+			if c.hit {
+				drkWrite(t, r+run+"/o921_921_left", "", 0o644)
+			}
+			if c.want == "" {
+				out, _ := drkPlan(t, p, r)
+				if !strings.Contains(out, "skipped "+c.fs+" "+run+"/doc\n") || strings.Contains(out, "Permission denied") {
+					t.Errorf("the plan does not list the point as skipped, or shows the refusal:\n%s", out)
+				}
+				drkApply(t, p, r)
+				return
+			}
+			out, code := drkRun(t, p, "--self-test", "run", r, "--project", "alpha")
+			if code != 2 || !strings.Contains(out, c.want) {
+				t.Fatalf("exit %d, want 2 with %q:\n%s", code, c.want, out)
+			}
+			if c.hit && !strings.Contains(out, "\n  921:921 f "+run+"/o921_921_left\n") {
+				t.Errorf("the file beside the points is not named:\n%s", out)
+			}
+			if !c.hit && c.stderr != "" && !strings.Contains(out, strings.Split(strings.ReplaceAll(c.stderr, "ROOT", r), "\n")[0]) {
+				t.Errorf("the error of find is not shown:\n%s", out)
+			}
+		})
+	}
+}
+
 // drkStartPoints fails when a find started at or below the workspace, the
 // upstream, another project's workspace or the recordings folder.
 func drkStartPoints(t *testing.T, p drkPlain, r string) {
