@@ -14,6 +14,11 @@ members. Qargi keeps tasks, skills, review and gates. Ataniq may define and chan
 and host fenced short-lived task agents with signed Qargi skillsets and
 owner-approved profile envelopes. This direction is not built yet.
 
+The owner's ruling of 2026-12-29 widens it: the agents that Ataniq runs are
+general purpose and persistent, and software is one kind of work among others.
+Qargi, a Git repository and code checks belong to software projects and are not
+to be a condition for running an agent. Today they still are.
+
 ## Maturity
 
 Ataniq is so far a developer foundation with offline development checks and
@@ -113,8 +118,8 @@ See [the design contract baseline](design/README.md) and
 
 ## Toolchain
 
-Install Git, Make, a POSIX shell, grep and a Go bootstrap driver with toolchain
-selection support (Go 1.21 or newer). The driver selects the developer Go
+Install Git, Make, a POSIX shell, grep, `flock`, Python 3 and a Go bootstrap
+driver with toolchain selection support (Go 1.21 or newer). The driver selects the developer Go
 version pinned in `.go-version`; see [Go toolchains](https://go.dev/doc/toolchain).
 Review `make -n bootstrap` and `scripts/go-tool.sh` before running `make bootstrap`.
 The helper selects the exact pinned toolchain and downloads it and module dependencies

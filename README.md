@@ -1,9 +1,12 @@
 # Ataniq
 
-Ataniq is being built to run AI coding agents on your own Linux machine for days
-at a time, without giving them the run of it. Each agent gets its own user account
-and its own sandbox. You watch its screen in a terminal console and approve each
-start from your phone.
+Ataniq is being built to run AI agents on your own Linux machine for days at a
+time, without giving them the run of it. Each agent gets its own user account and
+its own sandbox. You watch its screen in a terminal console and approve each start
+from your phone.
+
+The agents are meant for many kinds of longer work: software, but also writing,
+research and other projects. Software is the first kind being built and tried.
 
 **It is not ready for everyday use.** No release can start an agent yet. Today you
 can try the console with sample data, read the design, or help build it.
@@ -11,7 +14,8 @@ can try the console with sample data, read the design, or help build it.
 If you want something that works today, look at
 [Qargi](https://github.com/rett/qargi). It hands coding tasks to agents and
 checks their work before it reaches your branch. It works without Ataniq. Later,
-Ataniq is meant to run the agent that leads a Qargi project.
+Ataniq is meant to run the agent that leads a Qargi project. Work that isn't
+software won't need Qargi.
 
 ## Try the console
 
@@ -46,6 +50,8 @@ approvals, `?` for help and `q` to quit. The
 | Console with sample data | Yes, with the steps above |
 | Agents in a sandbox, with approval on the phone | Only in a development build, on a machine set aside for it |
 | Starting an agent with a release | No |
+| Work other than software | Planned. The guided project setup on the phone already asks about writing, podcasts and books, but only a software plan can be handed on |
+| Web access and outside services, allowed for each agent separately | Planned. Off for every agent today |
 | Several machines working together | Planned |
 | Other AI providers | Planned. The development build has run one provider's agent |
 
@@ -54,13 +60,15 @@ approvals, `?` for help and `q` to quit. The
 
 ## How it is meant to work
 
-1. You add a project. Ataniq gives its agent a separate user account, a copy of
-   the repository and a sandbox with a limited network.
+1. You add a project. Ataniq gives its agent a separate user account, a folder to
+   work in (for software, a copy of the repository) and a sandbox with a limited
+   network.
 2. The agent asks to start. Your phone shows what would run and where, and you
    approve or deny it.
 3. The agent works. You watch it in the console and can stop it.
-4. Its commits leave the sandbox through one checked path. Nothing reaches your
-   repository only because the agent says it is done.
+4. Its results leave the sandbox through one checked path. For software these are
+   commits, and nothing reaches your repository only because the agent says it is
+   done.
 
 The [architecture brief](docs/architecture.md) and the
 [design documents](docs/design/README.md) go deeper.
