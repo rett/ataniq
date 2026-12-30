@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -198,13 +199,61 @@ func (a dlakAgent) who() [][2]string {
 // dlakCodes are the refusal codes the README lists.
 var dlakCodes = strings.Fields("root names usage projects project capture memory exchange qargi-tree workspace upstream branch provider-host revision tool standin out production-host no-dev-config no-dev-libdir no-probe provisioned sample agent agent-file model task budget settings pack start not-provisioned stamp installed")
 
+// dlakFolded names, for each changelog fragment the kit's tests read, the first
+// line of its entry. A release folds the fragments into CHANGELOG.md and removes
+// them; dlakRead then takes that one entry from there, so that the same checks
+// hold before and after a fold.
+var dlakFolded = map[string]string{
+	"changelog.d/added-agent-kit-exchange-units.md":         "- The dev agent kit renders the exchange of a project, through which the",
+	"changelog.d/added-agent-kit-login-renewal.md":          "- The dev agent kit prints a renewal of a Claude lead's login for the owner,",
+	"changelog.d/added-agent-kit-memory-seed.md":            "- The dev agent kit takes a Claude lead's first project memory. With",
+	"changelog.d/added-agent-kit-update.md":                 "- The dev agent kit has an update mode, `--update`, for a Claude lead that has",
+	"changelog.d/added-agent-kit-work-settings.md":          "- The dev agent kit takes `--settings work` for a Claude lead that does real work,",
+	"changelog.d/added-exchange-go-step.md":                 "- The dev agent kit prints a step `exchange-go` when the file of",
+	"changelog.d/added-lead-message-instruction.md":         "- The instructions that the dev agent kit renders for every managed lead end",
+	"changelog.d/added-recording-kit-step.md":               "- The dev kits set up the recording of a managed lead's screen. The agent",
+	"changelog.d/changed-agent-kit-cursor-setting.md":       "- The dev agent kit starts a Claude lead with `CLAUDE_CODE_ACCESSIBILITY=1` as",
+	"changelog.d/security-agent-kit-memory-seed-private.md": "- The dev agent kit's `memory-seed` step no longer trusts `OUT` after its check.",
+	"changelog.d/security-agent-kit-root-copies.md":         "- The dev agent kit's `agent`, `inputs` and `check` steps no longer trust `OUT`,",
+	"changelog.d/security-recordings-folder-hidden.md":      "- A managed start hides the host's recordings folder from the lead. The",
+}
+
 func dlakRead(t *testing.T, rel string) []byte {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(root(t), rel))
+	if first, ok := dlakFolded[rel]; ok && errors.Is(err, os.ErrNotExist) {
+		return dlakFoldedEntry(t, first)
+	}
 	if err != nil {
 		t.Fatal(err)
 	}
 	return b
+}
+
+// dlakFoldedEntry returns the one entry of CHANGELOG.md whose first line is first.
+func dlakFoldedEntry(t *testing.T, first string) []byte {
+	t.Helper()
+	log, err := os.ReadFile(filepath.Join(root(t), "CHANGELOG.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.SplitAfter(string(log), "\n")
+	var entry []string
+	found := 0
+	for i, line := range lines {
+		if strings.TrimSuffix(line, "\n") != first {
+			continue
+		}
+		found++
+		entry = lines[i : i+1]
+		for j := i + 1; j < len(lines) && strings.HasPrefix(lines[j], "  "); j++ {
+			entry = lines[i : j+1]
+		}
+	}
+	if found != 1 {
+		t.Fatalf("CHANGELOG.md has %d entries that start with %q, want 1", found, first)
+	}
+	return []byte(strings.Join(entry, ""))
 }
 
 func dlakSha(b []byte) string {

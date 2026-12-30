@@ -895,7 +895,10 @@ func borderText(t *testing.T, p *policy.Policy, files []treeFile) string {
 // that is there do not change it. A change of the border does, and so does a
 // new folder directly in internal, which is not ordinary. -update rewrites it.
 func TestRepoPolicyBorderGolden(t *testing.T) {
-	got := borderText(t, readPolicy(t, ataniqPolicyFile), treeFiles(t))
+	// A release folds every fragment into CHANGELOG.md. The added one keeps the
+	// border the same then; the policy still decides whether it is ordinary.
+	files := append(treeFiles(t), treeFile{rel: "changelog.d/added-border-sample.md", mode: modeFile})
+	got := borderText(t, readPolicy(t, ataniqPolicyFile), files)
 	if *updateBorder {
 		if err := os.WriteFile(borderGolden, []byte(got), 0o644); err != nil {
 			t.Fatal(err)

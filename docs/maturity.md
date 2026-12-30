@@ -1,6 +1,6 @@
 # Maturity
 
-This table describes [release 0.0.21](../CHANGELOG.md#0021---2026-12-15), including the managed lead changes introduced in 0.0.20.
+This table describes [release 0.0.22](../CHANGELOG.md#0022---2026-12-29).
 
 | Capability | Status | Source |
 | --- | --- | --- |
