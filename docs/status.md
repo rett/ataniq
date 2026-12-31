@@ -1,68 +1,44 @@
 # Status in detail
 
-The [front page](../README.md) says in short what one can use today, and
-[the maturity table](maturity.md) lists every capability. This page keeps the
-detail for people who work on Ataniq.
+A persistent agent for any kind of work, on your own machine, locked in by
+default, that asks you on your own phone.
+
+That is the aim. Ataniq is still being built, and no release can start an agent
+yet.
+
+## Today
+
+Works: the provisional [console](terminal-console.md) with sample cards
+(`--demo`), built from source; a release's provisional [daemon](lead-daemon.md),
+which serves read-only `hello` and `status` requests by default; and, only in
+the development build on a machine set aside for it, unqualified managed leads
+in a sandbox, approved on the phone.
+
+Does not: the release build refuses `run --managed` and has no scratch owner
+channel. Production orchestration, authenticated durable admission, provider
+execution and a released CLI and console remain pending. Qargi, a Git repository
+and code checks belong to software projects and are not to be a condition for
+running an agent. Today they still are.
+
+Read on in the [front page](../README.md), [the maturity table](maturity.md) and
+the detail below.
 
 ## Direction
 
-Ataniq is a planned orchestration service for managing projects, agents, tools,
-and local or remote sessions through extensible feature packs. The owner's
-ruling of 2026-12-05 directs Ataniq to manage persistent supervisors. Each is
-bound to a Qargi project and its skillset and dispatches Qargi's short-lived
-members. Qargi keeps tasks, skills, review and gates. Ataniq may define and change other agents
-and host fenced short-lived task agents with signed Qargi skillsets and
-owner-approved profile envelopes. This direction is not built yet.
+The owner's ruling of 2026-12-05 directs Ataniq to manage persistent
+supervisors. Each is bound to a Qargi project and its skillset and dispatches
+Qargi's short-lived members. Qargi keeps tasks, skills, review and gates. Ataniq
+may define and change other agents and host fenced short-lived task agents with
+signed Qargi skillsets and owner-approved profile envelopes. This direction is
+not built yet.
 
 The owner's ruling of 2026-12-29 widens it: the agents that Ataniq runs are
 general purpose and persistent, and software is one kind of work among others.
-Qargi, a Git repository and code checks belong to software projects and are not
-to be a condition for running an agent. Today they still are.
 
-## Maturity
+## Lead management
 
-Ataniq is so far a developer foundation with offline development checks and
-internal libraries. It has a finite synthetic controller-handoff model and
-independent evidence verifier. The model's 32 lawful rows and four
-mutated-evidence controls matched the frozen expectations. Five supplemental
-verifier checks also passed. These results cover bounded model consistency and
-detection of the four frozen mutated-evidence controls only. Real controller
-authority, exclusive receiving routes and native attachment remain unqualified.
-
-It also provides private application contracts, an encrypted cursor
-codec with a bounded per-codec epoch reservation allocator, and Linux/amd64
-SQLite default-VFS qualification. SQLite qualification requires the strict gate
-on a capable host. Production storage lifecycle remains unqualified. Pooling
-and authenticated live admission remain pending implementation. See the
-[settlement qualification guide](../qualification/sqlitesettlement/README.md).
-
-| Area | Current status |
-| --- | --- |
-| Dispatch | Shipped internal deterministic coordinator exercised with fake boundaries. |
-| Journal | Shipped guarded persistent Linux SQLite journal and trusted read-only preflight for existing stores. Production durability remains unqualified. See the [journal design](design/journal.md) and [settlement limits](../qualification/sqlitesettlement/README.md). |
-| Commands | Shipped public typed command contracts, strict JSON codecs and canonical binary bindings. Private internal administration, resource, status and conflict contracts add bounded canonical arithmetic. Public v1 contracts and vectors are retained. See the [application contracts](design/application-contracts.md) and [private contract source](../internal/appcontract/admin.go). |
-| Cursors | Internal v2 encrypted cursor codec with strict canonical decoding and a bounded epoch reservation allocator per codec. Tests cover rotation, concurrent reservations, failed-mint consumption and fresh construction without received-epoch adoption. See the [cursor source](../internal/appcontract/cursor.go). |
-| Controller qualification | Finite synthetic ledger, proof and generation checks with an independent verifier. Broader model behavior and real authority, gate and provider composition remain unqualified. See the [controller qualification scope](../qualification/controllerhandoff/README.md). |
-| Service and clients | Production orchestration, authenticated durable admission, provider execution and a released CLI and console remain pending. The provisional [console](terminal-console.md) shows sample cards with `--demo`, attaches to a scratch holder with `--attach` and displays daemon status with `--daemon DIR`. The status view is read-only. A separate leads view controls scratch leads when the daemon offers lead control. |
-
-Cursor service composition must provide caller authentication and authorization,
-key provisioning and nonzero key/identity validation, one codec per composition,
-service error mapping, durable receipt integration and live delivery. These remain
-pending. Cryptographic assurance and conformance remain unqualified. Memory, VM
-or RNG-state cloning requires fresh-entropy restart before minting.
-
-The design intent is provider and platform neutral. Provider attachment
-tests include Codex mocks. Live Claude and Codex attachment remain unqualified.
-See [the Codex qualification guide](qualification-codex.md) and
-[the host manual](qualification-host.md) for their scope and limits.
-
-### Lead management
-
-The provisional [daemon](lead-daemon.md) serves read-only `hello` and
-`status` requests by default. The release build refuses `run --managed` and
-has no scratch owner channel. The [desk](desk-control.md) and
-[seat](seat-gate.md) have untagged builds, but only the dev launch
-daemon serves the managed desk and seat gate.
+The [desk](desk-control.md) and [seat](seat-gate.md) have untagged builds, but
+only the dev launch daemon serves the managed desk and seat gate.
 
 - The [attended canary](canary-slice.md) joins the daemon,
   [holder](lead-holder.md), [sandbox](lead-sandbox.md) and
@@ -85,6 +61,30 @@ the owner's signed budget envelopes for the managed leads' gates. It and its
 witness are provisional and unqualified, and only the dev launch build contains
 them. The service-user install kit provisions accounts and units without
 starting them. See [the render broker guide](render-broker.md).
+
+## Maturity
+
+The first weeks built offline development checks and internal libraries, with a
+finite synthetic controller-handoff model and independent evidence verifier.
+The model's 32 lawful rows and four mutated-evidence controls matched the frozen
+expectations. Five supplemental verifier checks also passed. These results cover
+bounded model consistency and detection of the four frozen mutated-evidence
+controls only. Real controller authority, exclusive receiving routes, native
+attachment, broader model behavior and real gate and provider composition remain
+unqualified ([scope](../qualification/controllerhandoff/README.md)).
+
+| Area | Current status |
+| --- | --- |
+| Dispatch | Shipped internal deterministic coordinator exercised with fake boundaries. |
+| Journal | Shipped guarded persistent Linux SQLite journal and trusted read-only preflight for existing stores. Production durability and storage lifecycle remain unqualified. Linux/amd64 SQLite default-VFS qualification requires the strict gate on a capable host. Pooling and authenticated live admission remain pending implementation. See the [journal design](design/journal.md) and [settlement limits](../qualification/sqlitesettlement/README.md). |
+| Commands | Shipped public typed command contracts, strict JSON codecs and canonical binary bindings. Private internal administration, resource, status and conflict contracts add bounded canonical arithmetic. Public v1 contracts and vectors are retained. See the [application contracts](design/application-contracts.md) and [private contract source](../internal/appcontract/admin.go). |
+| Cursors | Internal v2 encrypted cursor codec with strict canonical decoding and a bounded epoch reservation allocator per codec. Tests cover rotation, concurrent reservations, failed-mint consumption and fresh construction without received-epoch adoption. Service composition must provide caller authentication and authorization, key provisioning and nonzero key/identity validation, one codec per composition, service error mapping, durable receipt integration and live delivery, all pending. Cryptographic assurance and conformance remain unqualified. Memory, VM or RNG-state cloning requires fresh-entropy restart before minting. See the [cursor source](../internal/appcontract/cursor.go). |
+| Clients | The console also attaches to a scratch holder with `--attach` and displays daemon status with `--daemon DIR`. The status view is read-only. A separate leads view controls scratch leads when the daemon offers lead control. |
+
+The design intent is provider and platform neutral. Provider attachment
+tests include Codex mocks. Live Claude and Codex attachment remain unqualified.
+See [the Codex qualification guide](qualification-codex.md) and
+[the host manual](qualification-host.md) for their scope and limits.
 
 ## Architecture decisions
 

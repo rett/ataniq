@@ -1,15 +1,14 @@
 # Ataniq
 
-Ataniq is being built to run AI agents on your own Linux machine for days at a
-time, without giving them the run of it. Each agent gets its own user account and
-its own sandbox. You watch its screen in a terminal console and approve each start
-from your phone.
+A persistent agent for any kind of work, on your own machine, locked in by
+default, that asks you on your own phone.
+
+That is the aim. Ataniq is still being built, and **it is not ready for everyday
+use: no release can start an agent yet.** Today you can try the console with
+sample data, read the design, or help build it.
 
 The agents are meant for many kinds of longer work: software, but also writing,
 research and other projects. Software is the first kind being built and tried.
-
-**It is not ready for everyday use.** No release can start an agent yet. Today you
-can try the console with sample data, read the design, or help build it.
 
 If you want something that works today, look at
 [Qargi](https://github.com/rett/qargi). It hands coding tasks to agents and
@@ -57,6 +56,13 @@ approvals, `?` for help and `q` to quit. The
 
 [The maturity table](docs/maturity.md) lists every part, and
 [status in detail](docs/status.md) has the limits and the design decisions.
+
+What comes next, in the planned order:
+
+1. One agent on one machine, without a second machine, a domain or Git.
+2. Web access for each agent.
+3. Approval on the phone without a domain of your own.
+4. The console.
 
 ## How it is meant to work
 
