@@ -5,16 +5,18 @@ package main
 // The parts of a sandboxed start that are not canary mode's alone: the check of
 // a folder's real path, the answer about the held role lock, the launcher and
 // the child over a session, the state of a start that succeeded, the mark
-// lead-has-run, the control-group check and the bounded reads and reasons.
-// Canary mode (canary_linux.go) uses them. Nothing here starts a sandbox by
-// itself.
+// lead-has-run, the wait for a start sequence, the control-group check and the
+// bounded reads and reasons. Canary mode (canary_linux.go) uses them. Nothing
+// here starts a sandbox by itself.
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 	"unicode/utf8"
 
@@ -206,6 +208,55 @@ func markLeadHasRun(dir string) (first bool, err error) {
 	}
 	// The mark exists whatever the error: a lead may have run from now on.
 	return true, err
+}
+
+// leadMark says whether this is the first start for the state folder, and
+// returns the mark function of a sessionLauncher. Decide it before the start
+// sequence: the role lock keeps another holder from racing this. The mark
+// itself is made just before the plan's first process starts, so a start that
+// fails before the launch leaves none and the next start prepares the folders
+// again.
+func leadMark(dir string) (first bool, mark func() error, err error) {
+	first, err = leadHasRunAbsent(dir)
+	if err != nil {
+		return false, nil, err
+	}
+	return first, func() error {
+		// The mark is made exclusively, so it exists when the plan starts. For
+		// a first start, one that is there now appeared after the decision
+		// above, which nothing should do: the launch is refused. A later start
+		// made the decision with the mark there, and makes it again when it
+		// has gone since.
+		made, err := markLeadHasRun(dir)
+		if err == nil && first && !made {
+			err = errors.New("it appeared during the start")
+		}
+		return err
+	}, nil
+}
+
+// awaitStart runs a start sequence to its end. The first stop signal from sigc
+// ends the sequence's context, and the sequence then stops the child it
+// launched; stop is that signal, or nil.
+func awaitStart[T any](sigc <-chan os.Signal, sequence func(context.Context) (T, error)) (st T, stop *syscall.Signal, err error) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		st, err = sequence(ctx)
+	}()
+	for {
+		select {
+		case s := <-sigc:
+			if sg, ok := s.(syscall.Signal); ok && isStopSignal(sg) && stop == nil {
+				stop = &sg
+				cancel()
+			}
+		case <-done:
+			return st, stop, err
+		}
+	}
 }
 
 // The bounds of the control-group reading.

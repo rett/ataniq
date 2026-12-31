@@ -84,7 +84,6 @@ import (
 	"sort"
 	"strconv"
 	"sync"
-	"syscall"
 	"time"
 
 	"ataniq/internal/inject/osc7501"
@@ -506,73 +505,31 @@ func (m *canaryMode) start(sc startContext) (*session.Session, int) {
 	// The sequence hides the layout's holder folder itself, which --state-dir
 	// is exactly (vetMode).
 	in.PreviousInstanceStopped = aloneInControlGroup(m.d.procRoot, m.d.canary.cgroupRoot, os.Getpid())
-	// NoLeadHasRun is decided here, before the sequence: no lead has run when
-	// the mark is absent (the role lock keeps another holder from racing this).
-	// The mark itself is made by the launcher, just before the plan's first
-	// process starts, so a start that fails before the launch leaves none and
-	// the next start prepares the folders again.
-	first, err := leadHasRunAbsent(cfg.stateDir)
+	first, mark, err := leadMark(cfg.stateDir)
 	if err != nil {
 		return fail(exitRefuse, "lead-has-run-mark-failed", "refused: cannot read the mark %s in the state folder: %v", leadHasRunMark, err)
 	}
-	in.NoLeadHasRun = first
-	launch.mark = func() error {
-		// The mark is made exclusively, so it exists when the plan starts. For
-		// a first start, one that is there now appeared after the decision
-		// above, which nothing should do: the launch is refused. A later start
-		// made the decision with the mark there, and makes it again when it
-		// has gone since.
-		made, err := markLeadHasRun(cfg.stateDir)
-		if err == nil && first && !made {
-			err = errors.New("it appeared during the start")
-		}
-		return err
-	}
+	in.NoLeadHasRun, launch.mark = first, mark
 
-	// A stop signal during the sequence ends it: the sequence stops the child
-	// it launched.
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	type result struct {
-		st  sandboxstart.Started
-		err error
-	}
-	done := make(chan result, 1)
-	go func() {
-		st, err := sandboxstart.RunWith(ctx, in, m.sys, launch, opts)
-		done <- result{st, err}
-	}()
-	var stop *syscall.Signal
-	var res result
-wait:
-	for {
-		select {
-		case s := <-sc.sigc:
-			if sg, ok := s.(syscall.Signal); ok && isStopSignal(sg) && stop == nil {
-				stop = &sg
-				cancel()
-			}
-		case res = <-done:
-			break wait
-		}
-	}
-	if res.err == nil {
-		if err := m.takeHookPort(res.st.HookPort); err != nil {
+	st, stop, err := awaitStart(sc.sigc, func(ctx context.Context) (sandboxstart.Started, error) {
+		return sandboxstart.RunWith(ctx, in, m.sys, launch, opts)
+	})
+	if err == nil {
+		if err := m.takeHookPort(st.HookPort); err != nil {
 			return fail(exitSandbox, "sandbox-start-failed", "%s; the agent was stopped", err.Error())
 		}
 	}
 	if stop != nil {
 		return fail(exitRefuse, "signal-during-start", "stopped by %s during the start of the sandbox", signalName(*stop))
 	}
-	if res.err != nil {
+	if err != nil {
 		step := "before any step"
 		var se *sandboxstart.StepError
-		if errors.As(res.err, &se) {
+		if errors.As(err, &se) {
 			step = "at the step " + se.Step
 		}
-		return fail(exitSandbox, "sandbox-start-failed", "the start of the sandbox was refused %s; no agent is left: %s", step, diagnostic(res.err.Error()))
+		return fail(exitSandbox, "sandbox-start-failed", "the start of the sandbox was refused %s; no agent is left: %s", step, diagnostic(err.Error()))
 	}
-	st := res.st
 	if launch.sess == nil || st.Child == nil {
 		return fail(exitSandbox, "sandbox-start-failed", "the start of the sandbox returned no child; no agent is left")
 	}
