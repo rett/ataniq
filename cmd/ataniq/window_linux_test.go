@@ -114,6 +114,18 @@ func (w *window) close(t *testing.T) {
 	w.screen.Close()
 }
 
+// closesItself waits until the program in the window has ended well and has said
+// words, and then closes the window.
+func (w *window) closesItself(t *testing.T, words string) {
+	t.Helper()
+	if !until(t, answerLimit, w.hasEnded) {
+		t.Errorf("the window stays open. %s", w.seen())
+	} else if code := w.cmd.ProcessState.ExitCode(); code != 0 || !strings.Contains(w.said(), words) {
+		t.Errorf("the window ends with status %d, and wants 0 and the words %q. %s", code, words, w.seen())
+	}
+	w.close(t)
+}
+
 func (w *window) hasEnded() bool {
 	select {
 	case <-w.ended:
@@ -179,19 +191,15 @@ func (w *window) press(t *testing.T, keys string) {
 
 // The keys of the console as a terminal sends them.
 const (
-	keyEnter = "\r"
-	keyF12   = "\x1b[24~"
+	keyEnter    = "\r"
+	keysToClose = "\x1cq" // Ctrl+\ and q
 )
 
-// toAgent gives the whole window and the keys to the agent. The console must
-// show the agent and hold the writer's place first: it drops earlier keys.
+// toAgent waits until the window passes keys to the agent: it drops earlier
+// ones.
 func (w *window) toAgent(t *testing.T) {
 	t.Helper()
-	w.waitText(t, answerLimit, "· writer ·")
-	w.press(t, keyF12)
-	w.waitText(t, answerLimit, "F12 leaves zoom")
-	w.press(t, keyEnter)
-	w.waitText(t, answerLimit, "SESSION FOCUS")
+	w.waitText(t, answerLimit, " is running · ")
 }
 
 // ask types a question to the stand-in and returns its answer.

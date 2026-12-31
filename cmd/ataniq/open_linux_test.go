@@ -53,7 +53,7 @@ func TestOpen(t *testing.T) {
 		t.Errorf("the holder gets\n%q, want\n%q", argv, want)
 	}
 	for _, p := range []string{
-		"Restart=no", "MemoryMax=50%", "TasksMax=1024", "StandardError=truncate:" + ag.State + "/holder.log",
+		"Restart=no", "MemoryMax=50%", "TasksMax=1024", "StandardError=append:" + ag.State + "/holder.log",
 		"ExecStopPost=/usr/bin/systemctl --user --no-block stop ataniq-egress-notes.service",
 	} {
 		if !slices.Contains(m.started[1].Properties, p) {
@@ -201,6 +201,9 @@ func TestFailedStart(t *testing.T) {
 			m.ok("open", "notes")
 			if got := m.units[both[0]].epoch; got != tc.epoch {
 				t.Errorf("the next start has the epoch %d, want %d", got, tc.epoch)
+			}
+			if b, err := os.ReadFile(path.Join(m.agent("notes").State, logFile)); err != nil || len(b) != 0 {
+				t.Errorf("the next start has the last words of this one: %q, %v", b, err)
 			}
 		})
 	}

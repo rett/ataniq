@@ -129,10 +129,19 @@ func linkedString(program, name string) (string, error) {
 }
 
 // shortDir is a private folder with a name that leaves room for a socket's path.
+// It is not in /tmp or /dev/shm: the sandbox has its own /tmp and /dev, and
+// refuses to start for a home that lies below one of them.
 // The caller removes it.
 func shortDir(t *testing.T) string {
 	t.Helper()
-	dir, err := os.MkdirTemp("", "e2e-")
+	cache, err := os.UserCacheDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cache, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := os.MkdirTemp(cache, "e2e-")
 	if err == nil {
 		dir, err = filepath.EvalSymlinks(dir)
 	}
@@ -322,7 +331,7 @@ func consoleInAWindow(t *testing.T, bin, dir string) {
 		if err := writeTicket(file, ticket); err != nil {
 			t.Fatal(err)
 		}
-		return openWindow(t, t, windowEnv, filepath.Join(bin, consoleProgram), "--attach", run, "--ticket-file", file)
+		return openWindow(t, t, windowEnv, filepath.Join(bin, consoleProgram), "--attach", run, "--ticket-file", file, "--agent", "e2e")
 	}
 	w := open()
 	id := standinID(t, w, answerLimit)

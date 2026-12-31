@@ -15,8 +15,6 @@ them.
 - The agent's client: Claude Code, in version 2.1.351. You install it yourself
   from its provider, and you need an account there. Ataniq is not made by the
   provider.
-- A terminal window of at least 100 by 30 characters. In a smaller one you
-  cannot type to it.
 
 The first command names every program that is missing.
 
@@ -34,23 +32,26 @@ you already have, name it:
 ataniq new thesis ~/Documents/thesis
 ```
 
-Each start checks the sandbox first, which can take a minute. Then the window
-opens. At first your keys work the window, not the agent:
+Each start checks the sandbox first, which can take a minute. Then the agent has
+the whole window and your keys, and the last line says what you can do. Press
+`Ctrl+\`, and then one of these:
 
 | Key | What it does |
 | --- | --- |
-| `Enter` | Your keys go to the agent |
-| `F12` | The agent gets the whole window, or gives it back |
-| `Ctrl+\` | Your keys go to the window again |
-| `q` | Closes the window, when your keys go to it |
+| `q` | Closes the window. The agent goes on |
+| `?` | Shows help |
+| `PgUp` | Shows earlier output |
+| `Esc` | Goes back to the agent |
 
-The agent goes on. `ataniq open notes` shows it again.
+`ataniq open notes` shows the agent again.
 
 ## Sign in
 
 The first time, you sign in on the client's own screen. The sandbox has no
-browser: open the address that the client shows in your own. If you copy it out
-of the window, take out the line breaks. Every agent has a sign-in of its own and
+browser: mark the address that the client shows with the mouse, with `Shift` held
+if nothing is marked without it, and open it in your own browser. Copying by a
+key of the client is blocked. If the address takes more than one line, take out
+the line breaks. Every agent has a sign-in of its own and
 never uses yours.
 
 ## See and stop your agents

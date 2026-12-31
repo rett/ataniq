@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path"
@@ -300,6 +301,11 @@ func (a *app) launch(ctx context.Context, ag localagent.Agent, ch *buildid.Check
 	var random [16]byte
 	rand.Read(random[:]) // which never fails
 	intent := hex.EncodeToString(random[:])
+	// The unit appends to the file: it opens it anew for ExecStopPost, and
+	// emptying it then would lose the reason of a refused start.
+	if err := os.Remove(path.Join(ag.State, logFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return 0, errors.Join(fmt.Errorf("the last words of its earlier start cannot be removed: %w", err), hold.Undo())
+	}
 	if err := a.units.Start(a.agentService(ag, progs[holderProgram], hold.N, intent, cols, rows)); err != nil {
 		return 0, errors.Join(fmt.Errorf("systemd cannot run it: %w", err), hold.Undo())
 	}
@@ -365,7 +371,7 @@ func (a *app) agentService(ag localagent.Agent, program string, epoch uint64, in
 		Properties: []string{
 			"Restart=no", "TimeoutStopSec=10",
 			"MemoryMax=50%", "MemorySwapMax=0", "TasksMax=1024", "OOMPolicy=continue",
-			"StandardError=truncate:" + path.Join(ag.State, logFile),
+			"StandardError=append:" + path.Join(ag.State, logFile),
 			"ExecStopPost=/usr/bin/systemctl --user --no-block stop " + egressUnit(ag.Name),
 		},
 		Env:  env,

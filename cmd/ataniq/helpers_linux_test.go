@@ -302,8 +302,13 @@ func (m *machine) Start(u unit) error {
 		return p.listen(runtime+"/ataniq/egress/"+u.Argv[1]+"/egress.sock", func(c net.Conn) {})
 	}
 	for _, prop := range u.Properties {
-		if file, ok := strings.CutPrefix(prop, "StandardError=truncate:"); ok {
-			if err := os.WriteFile(file, []byte(m.holderLog), 0o600); err != nil {
+		if file, ok := strings.CutPrefix(prop, "StandardError=append:"); ok {
+			f, err := os.OpenFile(file, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
+			if err != nil {
+				return err
+			}
+			_, err = f.WriteString(m.holderLog)
+			if err = errors.Join(err, f.Close()); err != nil {
 				return err
 			}
 		}

@@ -258,7 +258,7 @@ func TestGuideWords(t *testing.T) {
 	names := []string{
 		"ataniq", "notes", "bubblewrap", "su", "sudo", "PATH", "XDG_STATE_HOME", "ataniq/local",
 		"~/ataniq/notes", ".git/config", ".git/hooks",
-		"Enter", "F12", `Ctrl+\`, "q", // TestEndToEndParts and the console's tests press them
+		`Ctrl+\`, "q", "?", "PgUp", "Esc", "Shift", // TestEndToEndParts and the console's tests press them
 	}
 	for _, span := range readGuide(t).spans {
 		command := strings.HasPrefix(span, "ataniq ") && strings.Contains(usageText, strings.Replace(span, "notes", "NAME", 1))
