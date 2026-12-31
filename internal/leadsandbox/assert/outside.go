@@ -251,13 +251,7 @@ func CheckTIOCSTIOutside(sys System, seccompExpected bool) Result {
 // not-checked.
 func CheckRoleLockAndLingering(lock RoleLock, ling Lingering, role, user string) Result {
 	var t tally
-	if lock == nil {
-		t.skip("no role lock to ask")
-	} else if held, err := lock.Held(role); err != nil {
-		t.skip("the role lock for %q: %v", role, err)
-	} else if !held {
-		t.fail("this process does not hold the lock for role %q", role)
-	}
+	roleLockHeld(&t, lock, role)
 	if ling == nil {
 		t.skip("no lingering source to ask")
 	} else if on, err := ling.Enabled(user); err != nil {
@@ -266,6 +260,60 @@ func CheckRoleLockAndLingering(lock RoleLock, ling Lingering, role, user string)
 		t.fail("lingering is off for user %q", user)
 	}
 	return t.result(9, fmt.Sprintf("the lock for role %q is held and lingering is on for %q", role, user))
+}
+
+// roleLockHeld records whether this process holds the lock for the role.
+func roleLockHeld(t *tally, lock RoleLock, role string) {
+	if lock == nil {
+		t.skip("no role lock to ask")
+	} else if held, err := lock.Held(role); err != nil {
+		t.skip("the role lock for %q: %v", role, err)
+	} else if !held {
+		t.fail("this process does not hold the lock for role %q", role)
+	}
+}
+
+// AgentUnit is the fact beside the role lock in the form of assertion 9 for an
+// agent on the user's own machine, whose holder is a service of the user's
+// systemd.
+type AgentUnit struct {
+	// OwnCgroup is the holder's own control group path, from
+	// /proc/self/cgroup, read by the caller.
+	OwnCgroup string
+	// Unit is the name of the agent's unit. The caller makes it from the
+	// agent's name, never from OwnCgroup.
+	Unit string
+}
+
+// CheckAgentUnit is assertion 9 under a policy without a network device, in
+// place of CheckRoleLockAndLingering: this process holds the lock for the role,
+// and its own control group is the agent's unit, so that the unit's limits hold
+// for the sandbox and stopping the unit ends it. Whether the user lingers is
+// reported and not required: it decides only whether the agent outlives the
+// login.
+func CheckAgentUnit(u AgentUnit, lock RoleLock, ling Lingering, role, user string) Result {
+	var t tally
+	roleLockHeld(&t, lock, role)
+	switch {
+	case u.Unit == "" || strings.Contains(u.Unit, "/"):
+		t.skip("no unit name to compare the holder's control group with")
+	case !path.IsAbs(u.OwnCgroup) || path.Clean(u.OwnCgroup) != u.OwnCgroup:
+		t.skip("the holder's own control group is not an absolute clean path")
+	case path.Base(u.OwnCgroup) != u.Unit:
+		t.fail("the holder's own control group %q is not the agent's unit %q", clipPath(u.OwnCgroup), clipPath(u.Unit))
+	}
+	note := "lingering was not asked"
+	if ling != nil {
+		switch on, err := ling.Enabled(user); {
+		case err != nil:
+			note = fmt.Sprintf("lingering is not known: %v", err)
+		case on:
+			note = "lingering is on"
+		default:
+			note = "lingering is off, so the agent ends when the user logs out"
+		}
+	}
+	return t.result(9, fmt.Sprintf("the lock for role %q is held and the holder runs in the agent's unit %q; %s", role, clipPath(u.Unit), note))
 }
 
 // ManagedUnit is what stands for assertion 9 in a managed start, where the
@@ -367,6 +415,12 @@ type OutsideInput struct {
 	// Linger mixes the two forms, and assertion 9 is failed. Only the managed
 	// half of the start sequence sets it.
 	Managed *ManagedUnit
+
+	// Agent is the form of assertion 9 for an agent's own unit
+	// (CheckAgentUnit), which also asks Lock and Linger. It goes with a policy
+	// without a network device: assertion 9 is failed when only one of the two
+	// is there.
+	Agent *AgentUnit
 }
 
 // RunOutside runs the outside checks and returns their results: the outside
@@ -390,12 +444,20 @@ func RunOutside(in OutsideInput) []Result {
 
 // assertionNine is assertion 9 of in: the managed form when in has the
 // managed member, failed when in mixes it with a role lock or a lingering
-// source (neither is asked), and the scratch form otherwise. RunOutside calls
+// source (neither is asked), the form of an agent's own unit under a policy
+// without a network device, failed when either comes without the other, and the
+// scratch form otherwise. RunOutside calls
 // it in its own slot, so the checks are asked in the order of the results.
 func assertionNine(in OutsideInput) Result {
 	switch {
 	case in.Managed != nil && (in.Lock != nil || in.Linger != nil):
 		return outside(9, false, StatusFailed, "the input mixes the managed form of assertion 9 with a role lock or a lingering source")
+	case (in.Agent != nil) != in.Spec.noDevice():
+		return outside(9, false, StatusFailed, "a network policy without a device and the agent's own unit go together, and the input has only one of them")
+	case in.Agent != nil && in.Managed != nil:
+		return outside(9, false, StatusFailed, "the input mixes the managed form of assertion 9 with the agent's own unit")
+	case in.Agent != nil:
+		return CheckAgentUnit(*in.Agent, in.Lock, in.Linger, in.Role, in.User)
 	case in.Managed != nil:
 		return CheckManagedUnit(*in.Managed)
 	}

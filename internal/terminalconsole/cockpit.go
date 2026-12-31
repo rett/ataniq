@@ -69,6 +69,8 @@ type cockpitState struct {
 	sel selection
 	// live is the live session, when Options.Live is set.
 	live liveState
+	// agent is the agent window, when Options.Agent is set.
+	agent agentState
 	// refresh asks the source again on a tick: see refresh.go.
 	refresh refreshState
 	// ap is the approvals pieces: see approvals.go.

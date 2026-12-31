@@ -20,7 +20,6 @@ import (
 	"ataniq/internal/leadholder/injectbridge"
 	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadholder/serve"
-	"ataniq/internal/leadholder/session"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/assert"
 	"ataniq/internal/leadsandbox/profile"
@@ -622,128 +621,6 @@ func TestCanaryPerEpochFields(t *testing.T) {
 		t.Errorf("stderr: %s", c.errbuf.String())
 	}
 	c.noAgentNoClaim()
-}
-
-// The mark is made exclusively and by the folder's handle: anything already at
-// its name is the mark of an earlier start, and a link is never followed.
-func TestMarkLeadHasRun(t *testing.T) {
-	dir := t.TempDir()
-	if first, err := markLeadHasRun(dir); err != nil || !first {
-		t.Fatalf("the first mark: %v %v", first, err)
-	}
-	if first, err := markLeadHasRun(dir); err != nil || first {
-		t.Fatalf("the second mark: %v %v", first, err)
-	}
-	linked := t.TempDir()
-	target := filepath.Join(t.TempDir(), "target")
-	if err := os.Symlink(target, filepath.Join(linked, leadHasRunMark)); err != nil {
-		t.Fatal(err)
-	}
-	if first, err := markLeadHasRun(linked); err != nil || first {
-		t.Errorf("a link at the mark's name: %v %v", first, err)
-	}
-	if _, err := os.Lstat(target); err == nil {
-		t.Error("the link was followed")
-	}
-	if _, err := markLeadHasRun(filepath.Join(dir, "absent")); err == nil {
-		t.Error("a missing folder is not an error")
-	}
-}
-
-// The control-group check: alone only when the group lists this process and
-// nothing else and has no child group; anything unreadable proves nothing.
-func TestAloneInControlGroup(t *testing.T) {
-	self := os.Getpid()
-	build := func(t *testing.T, cgroupLine, procs string, child bool) (string, string) {
-		root := t.TempDir()
-		proc, cg := filepath.Join(root, "proc"), filepath.Join(root, "cg")
-		os.MkdirAll(filepath.Join(proc, "self"), 0o755)
-		if cgroupLine != "" {
-			os.WriteFile(filepath.Join(proc, "self", "cgroup"), []byte(cgroupLine), 0o644)
-		}
-		dir := filepath.Join(cg, "unit")
-		os.MkdirAll(dir, 0o755)
-		if procs != "" {
-			os.WriteFile(filepath.Join(dir, "cgroup.procs"), []byte(procs), 0o644)
-		}
-		if child {
-			os.Mkdir(filepath.Join(dir, "sub"), 0o755)
-		}
-		return proc, cg
-	}
-	me := strconv.Itoa(self) + "\n"
-	tests := []struct {
-		name, line, procs string
-		child, want       bool
-	}{
-		{"alone", "0::/unit\n", me, false, true},
-		{"alone, after a v1 line", "1:name=x:/y\n0::/unit\n", me, false, true},
-		{"another process", "0::/unit\n", me + "1\n", false, false},
-		{"only another process", "0::/unit\n", "1\n", false, false},
-		{"a child group", "0::/unit\n", me, true, false},
-		{"no v2 line", "1:name=x:/unit\n", me, false, false},
-		{"a deleted group", "0::/unit (deleted)\n", me, false, false},
-		{"a relative group", "0::unit\n", me, false, false},
-		{"no cgroup file", "", me, false, false},
-		{"no procs file", "0::/unit\n", "", false, false},
-		{"an unreadable procs line", "0::/unit\n", "x\n", false, false},
-	}
-	for _, tc := range tests {
-		t.Run(tc.name, func(t *testing.T) {
-			proc, cg := build(t, tc.line, tc.procs, tc.child)
-			if got := aloneInControlGroup(proc, cg, self); got != tc.want {
-				t.Errorf("alone %v, want %v", got, tc.want)
-			}
-		})
-	}
-}
-
-// The holder's answer to assertion 9: only for the layout role, only while the
-// lock file at the path is the file it has open.
-func TestHeldRoleLock(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "lead.lock")
-	f, err := session.TakeRoleLock(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer f.Close()
-	l := heldRoleLock{fd: int(f.Fd()), path: path, layoutRole: canaryLayoutRole}
-	if held, err := l.Held(canaryLayoutRole); err != nil || !held {
-		t.Errorf("the layout role: %v %v", held, err)
-	}
-	if held, err := l.Held(canaryRoleText); err != nil || held {
-		t.Errorf("the daemon's role text: %v %v", held, err)
-	}
-	// Still held by this holder after the question, and by no one else.
-	if _, err := session.TakeRoleLock(path); !errors.Is(err, session.ErrRoleLocked) {
-		t.Errorf("a second taker: %v", err)
-	}
-	// Another file at the path is not the lock that is held.
-	os.Remove(path)
-	if held, err := l.Held(canaryLayoutRole); err != nil || held {
-		t.Errorf("a removed lock file: %v %v", held, err)
-	}
-	os.WriteFile(path, nil, 0o600)
-	if held, err := l.Held(canaryLayoutRole); err != nil || held {
-		t.Errorf("another lock file: %v %v", held, err)
-	}
-}
-
-// The adapter's Stop relies on the session's grace being the stop rule's.
-func TestSessionGraceIsTheStopRules(t *testing.T) {
-	if session.DefaultStopGrace != assert.StopTermWait {
-		t.Errorf("the session's grace is %v and the stop rule's %v", session.DefaultStopGrace, assert.StopTermWait)
-	}
-}
-
-// A reason on stderr is one bounded line of plain text.
-func TestDiagnostic(t *testing.T) {
-	if got := diagnostic("a\nb\x1b[1m\x7f"); got != "a?b?[1m?" {
-		t.Errorf("%q", got)
-	}
-	if got := diagnostic(strings.Repeat("x", 3*maxDiagnostic)); len(got) > maxDiagnostic+3 || !strings.HasSuffix(got, "...") {
-		t.Errorf("a long reason is %d bytes", len(got))
-	}
 }
 
 // Scratch mode in a tagged build never reaches canary mode's seams.

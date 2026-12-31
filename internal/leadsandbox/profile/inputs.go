@@ -49,6 +49,12 @@ type Inputs struct {
 	Role      string
 	Project   string
 
+	// Workspace is the kind of the work tree; empty means WorkspaceClone.
+	// Folder is the user's folder: required for WorkspacePlain and refused for
+	// a clone, whose folder is Layout.Tree.
+	Workspace WorkspaceKind
+	Folder    PlainFolder
+
 	// Runtime is the epoch's runtime and RuntimeVersion its pinned version.
 	Runtime        Runtime
 	RuntimeVersion string
@@ -108,6 +114,9 @@ type Inputs struct {
 	// as a whole, so the lead cannot reach it, and below the state root, so
 	// the holder's lookup from the state root without links covers its whole
 	// path.
+	//
+	// For WorkspacePlain it is given exactly when the folder has a .git folder:
+	// empty, the table has no .git row (HasGitRows).
 	GitMeta string
 
 	// GitInfoDir is optional, for IdentityUser only: a folder of the system's
@@ -165,11 +174,11 @@ type Inputs struct {
 	// Network names the network policy of the sandbox: one that
 	// sandboxnet.LookupPolicy knows, which are sandboxnet.PolicyOpen,
 	// PolicyDropLocal (drop-local/1), PolicyProviderOnly1
-	// (provider-only/1) and PolicyProviderOnly (provider-only/2). Any other
-	// name is refused. Empty means PolicyOpen, the policy of scratch, canary
-	// and qualification starts; a managed start names
-	// sandboxnet.ManagedPolicy. NetworkPolicy resolves it: read the policy
-	// there and not from this field.
+	// (provider-only/1), PolicyProviderOnly (provider-only/2) and
+	// PolicyProviderSocket (provider-socket/1). Any other name is refused.
+	// Empty means PolicyOpen, the policy of scratch, canary and qualification
+	// starts; a managed start names sandboxnet.ManagedPolicy. NetworkPolicy
+	// resolves it: read the policy there and not from this field.
 	Network sandboxnet.PolicyName
 
 	// RenderGateDir is the host folder of the render broker's gate socket
@@ -183,6 +192,16 @@ type Inputs struct {
 	// it (see ValidateTable). The package does not know the host's layout:
 	// the caller pins the path to the layout's folder.
 	RenderGateDir string
+
+	// EgressSocketDir is the host folder of the socket the egress proxy listens
+	// on for this agent alone, bound read-only at the policy's ProxySocketDir. It
+	// is required under a policy whose proxy is behind a socket and refused under
+	// every other. It lies outside the state root, no other source may be, lie in
+	// or contain it, and for WorkspacePlain it is not the home folder, Ataniq's
+	// runtime or settings folder, or a folder above one of them. The package does
+	// not look at the folder: that it holds the socket alone is the caller's to
+	// see to.
+	EgressSocketDir string
 
 	// SeccompFile and SeccompSHA256 name a reviewed BPF file and its SHA-256
 	// (64 lower-case hex digits). Both or none. The package does not read the
@@ -249,8 +268,9 @@ func (in Inputs) NetworkPolicy() (sandboxnet.Policy, error) {
 	}
 	p, err := sandboxnet.LookupPolicy(name)
 	if err != nil {
-		return sandboxnet.Policy{}, refuse("network policy", "must be %q, %q, %q or %q (empty means %q)",
-			sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal, sandboxnet.PolicyProviderOnly1, sandboxnet.PolicyProviderOnly, sandboxnet.PolicyOpen)
+		return sandboxnet.Policy{}, refuse("network policy", "must be %q, %q, %q, %q or %q (empty means %q)",
+			sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal, sandboxnet.PolicyProviderOnly1, sandboxnet.PolicyProviderOnly,
+			sandboxnet.PolicyProviderSocket, sandboxnet.PolicyOpen)
 	}
 	return p, nil
 }
@@ -275,6 +295,9 @@ func (in Inputs) check() error {
 	if err := in.Layout().Validate(); err != nil {
 		return err
 	}
+	if err := in.checkWorkspace(); err != nil {
+		return err
+	}
 	if !in.Runtime.Valid() {
 		return refuse("runtime", "must be %q or %q", Claude, Codex)
 	}
@@ -292,13 +315,16 @@ func (in Inputs) check() error {
 		{"lead skills folder", in.LeadSkills},
 		{"instruction file", in.InstructionFile},
 		{"git identity folder", in.GitIdentityDir},
-		{"git metadata folder", in.GitMeta},
+		{gitMetaField, in.GitMeta},
 		{"Qargi install", in.QargiInstall},
 		{"assignment folder", in.AssignmentDir},
 		{"projection folder", in.ProjectionDir},
 		{"resolv.conf file", in.ResolvConf},
 	}
 	for _, r := range required {
+		if r.field == gitMetaField && !in.HasGitRows() {
+			continue
+		}
 		if err := CheckPath(r.field, r.p); err != nil {
 			return err
 		}
@@ -339,7 +365,43 @@ func (in Inputs) check() error {
 	if network.HasProxy() && in.RenderGateDir != "" {
 		return refuse("render gate folder", "a network policy with an egress proxy binds no render gate")
 	}
+	if err := in.checkEgressSocket(network); err != nil {
+		return err
+	}
 	return in.checkEnv(network)
+}
+
+// checkEgressSocket holds the folder of the egress proxy's socket to the network
+// policy and to the places it may have.
+func (in Inputs) checkEgressSocket(network sandboxnet.Policy) error {
+	const field = "egress socket folder"
+	dir := in.EgressSocketDir
+	if network.ProxySocketDir() == "" {
+		if dir != "" {
+			return refuse(field, "is given for the network policy %q, which has no egress proxy behind a socket", network.Name())
+		}
+		return nil
+	}
+	if err := CheckPath(field, dir); err != nil {
+		return err
+	}
+	switch {
+	case dir == "/":
+		return refuse(field, "must not be the file system root")
+	case related(dir, in.StateRoot):
+		return refuse(field, "must lie outside the state root, and not above it")
+	}
+	if !in.PlainWorkspace() {
+		return nil
+	}
+	for _, o := range []struct{ name, p string }{
+		{"home folder", in.Folder.Home}, {"Ataniq runtime folder", in.Folder.RuntimeDir}, {"Ataniq settings folder", in.Folder.SettingsDir},
+	} {
+		if dir == o.p || below(o.p, dir) {
+			return refuse(field, "is or lies above the %s %s: it holds the socket of this agent alone", o.name, o.p)
+		}
+	}
+	return nil
 }
 
 // checkRenderGate checks the render gate folder, when one is named: an
@@ -538,6 +600,8 @@ func (in Inputs) checkRecords() error {
 	return nil
 }
 
+const gitMetaField = "git metadata folder"
+
 // checkGitMeta refuses a git metadata folder that is not the layout's own,
 // <state>/leads/<role>/gitmeta. The folder is Ataniq's copy of the tree's
 // protected git files and is bound read-only by path, so it lies beside the
@@ -548,8 +612,11 @@ func (in Inputs) checkRecords() error {
 // last component could be looked at. A never-mounted path that covers it is
 // refused with the rows that bind it, like any source.
 func (in Inputs) checkGitMeta() error {
+	if !in.HasGitRows() {
+		return nil
+	}
 	if want := in.Layout().GitMeta(); in.GitMeta != want {
-		return refuse("git metadata folder", "must be %s (Layout.GitMeta): a folder elsewhere could lie in, above or beside a folder the lead can write, or have a link above it that nothing looks for", want)
+		return refuse(gitMetaField, "must be %s (Layout.GitMeta): a folder elsewhere could lie in, above or beside a folder the lead can write, or have a link above it that nothing looks for", want)
 	}
 	return nil
 }

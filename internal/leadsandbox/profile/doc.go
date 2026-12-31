@@ -70,6 +70,19 @@
 // is kept for the targets: the mount points of these three rows still lie in
 // the tree, and Ataniq still makes them there before the first run.
 //
+// # The two kinds of workspace
+//
+// [Inputs.Workspace] names the kind. [WorkspaceClone], the default, is the
+// lead's own clone, [Layout.Tree]. [WorkspacePlain] is an ordinary folder of the
+// user ([Inputs.Folder]), outside the state root. Only the input chooses: a
+// clone without a .git stays a clone, and is refused by the mountpoints package.
+// [PlainFolder.CheckPlace] holds the places that are refused. The folder is
+// bound read-write as a whole at the same inside path, with the same role, so
+// every rule about a folder the lead can write applies to it: no source of the
+// table may lie in it. When it has a .git folder the caller names
+// [Inputs.GitMeta], and the three .git rows are those of a clone; when it has
+// none the table has no .git row. No program selects this kind yet.
+//
 // # The records, requests, mailbox, mail and coordinator rows
 //
 // Every table has the row of the lead's working Qargi records: read-write,
@@ -121,6 +134,19 @@
 // root. The package does not know the host's layout: the caller pins the
 // folder to the layout's (the holder of a managed start does), and a scratch
 // start names none.
+//
+// # The egress socket row
+//
+// Under sandboxnet.PolicyProviderSocket the sandbox has no network device. The
+// flag set has no --share-net, so --unshare-all gives a network namespace with
+// loopback only, and the table has one more row at the place of the render gate
+// row: a read-only bind of [Inputs.EgressSocketDir], source role
+// [RoleEgressSocket], at the policy's ProxySocketDir, /ataniq/egress. The folder
+// is bound and not the socket, so a proxy that starts again is found there.
+// HTTPS_PROXY names a port of the sandbox's own loopback, where a forwarder
+// inside listens. [ValidateTable] holds the row to the rules of the render gate
+// row. Under every other policy the folder is refused, and the flags, the table
+// and the digest are what they were.
 //
 // # The identity modes and the passwd file
 //
@@ -209,9 +235,12 @@
 //   - the network policy (Inputs.NetworkPolicy): its pasta arguments, its name,
 //     its deny and allow lists, its fixed resolver line, and its sentinels with
 //     their port. All of them are constants of the policy, so no address of a
-//     host is in the digest;
+//     host is in the digest. For a policy without a network device also that
+//     fact and the folder and name of the egress socket inside;
 //   - in the user mode, the content of the passwd and the group file, and the
-//     name of the rule that makes the lead's machine id ([MachineIDRule]).
+//     name of the rule that makes the lead's machine id ([MachineIDRule]);
+//   - for a plain workspace, the name of the kind. The digest of a clone is what
+//     it was before the kinds existed.
 //
 // # What the digest does not cover
 //

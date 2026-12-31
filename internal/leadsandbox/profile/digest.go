@@ -61,8 +61,8 @@ type definition struct {
 	// their port. What a policy does not have is an empty list, the empty
 	// string or 0. The card text of the policy and its revision are not here:
 	// the digest of the managed inputs file covers them. The proxy variables
-	// of a policy with an egress proxy are profile names (EnvNames), and
-	// their values follow from the pasta words, which the digest holds.
+	// of a policy with an egress proxy are profile names (EnvNames) with
+	// profile values (EnvValues), so the port inside is covered.
 	Policy          string
 	DenyIPv4        []string
 	DenyIPv6        []string
@@ -82,6 +82,17 @@ type definition struct {
 	// for IdentityUser only, like the two files. The id itself is not here: it
 	// differs by host and by workspace, and the digest is the same for both.
 	MachineIDRule string
+	// Workspace is the kind of the work tree, empty for a clone. It is encoded
+	// for WorkspacePlain only, so the encoding for a clone is what it was before
+	// the kind existed.
+	Workspace WorkspaceKind
+	// NoDevice says that the sandbox has no network device, and SocketDir and
+	// SocketName are the place of the egress proxy's socket inside. They are
+	// encoded last, and only for a policy that has one of them, so the encoding
+	// under every other policy is what it was before.
+	NoDevice   bool
+	SocketDir  string
+	SocketName string
 }
 
 // addrText is the address as text, and "" for the zero Addr, which prints as
@@ -104,10 +115,6 @@ func textsOf[T fmt.Stringer](list []T) []string {
 // definition builds the host-independent definition of the profile. The
 // inputs must have passed Validate.
 func (in Inputs) definition() definition {
-	flags := in.Identity.fixedFlags()
-	if in.Identity == IdentityOwner {
-		flags = flagSet(ownerUIDToken, ownerGIDToken)
-	}
 	// The placeholders are sorted by target, so the digest does not depend on
 	// the order the caller lists them in (they cannot overlap).
 	in.ExtraPlaceholders = append([]Placeholder(nil), in.ExtraPlaceholders...)
@@ -128,12 +135,16 @@ func (in Inputs) definition() definition {
 	if in.Identity.UserPlaces() {
 		idRule = MachineIDRule
 	}
+	workspace := WorkspaceKind("")
+	if in.PlainWorkspace() {
+		workspace = in.Workspace
+	}
 	return definition{
 		Version:         Version,
 		Runtime:         in.Runtime,
 		RuntimeVersion:  in.RuntimeVersion,
 		Identity:        in.Identity,
-		Flags:           flags,
+		Flags:           in.flags(ownerUIDToken, ownerGIDToken),
 		Binds:           t,
 		EnvNames:        in.EnvNames(),
 		EnvValues:       in.profileEnvValues(),
@@ -152,6 +163,10 @@ func (in Inputs) definition() definition {
 		Passwd:          passwd,
 		Group:           group,
 		MachineIDRule:   idRule,
+		Workspace:       workspace,
+		NoDevice:        network.NoDevice(),
+		SocketDir:       network.ProxySocketDir(),
+		SocketName:      network.ProxySocketName(),
 	}
 }
 
@@ -224,6 +239,14 @@ func (d definition) encode() []byte {
 		str(d.Group)
 		str(d.MachineIDRule)
 	}
+	if d.Workspace != "" {
+		str(string(d.Workspace))
+	}
+	if d.NoDevice || d.SocketDir != "" {
+		flag(d.NoDevice)
+		str(d.SocketDir)
+		str(d.SocketName)
+	}
 	return b
 }
 
@@ -242,8 +265,9 @@ func (d definition) digest() string {
 // every extra variable), the seccomp file digest (or "none"), the digest of
 // the managed-settings file, and the network policy: its pasta arguments, its
 // name, its address lists, its fixed resolver line and its sentinels with
-// their port. In the user mode the content of the sandbox's own passwd and
-// group file is in it too, and the name of the rule that makes the lead's
+// their port, and for a policy without a network device that fact and the place
+// of the egress proxy's socket inside. In the user mode the content of the
+// sandbox's own passwd and group file is in it too, and the name of the rule that makes the lead's
 // machine id (MachineIDRule). The id itself is not in it, because it differs by
 // host and by workspace: the digest says that the file is shown and how its
 // content is made, and the assertions inside hold the content to the value the
@@ -255,7 +279,8 @@ func (d definition) digest() string {
 // only) or the owner's ids, so the same profile on two hosts, for two roles
 // or for two projects gives the same digest, and a changed flag, bind, name,
 // profile-defined value or seccomp digest changes it. QARGI_LEAD is encoded
-// by its naming rule and a declared QARGI_ACTOR by its input label.
+// by its naming rule and a declared QARGI_ACTOR by its input label. A plain
+// folder as the workspace is in it by its kind, not by its place.
 func (in Inputs) Digest() (string, error) {
 	if err := in.Validate(); err != nil {
 		return "", err

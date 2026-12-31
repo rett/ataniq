@@ -22,7 +22,8 @@ package tests
 //     channel tag; the injection code the dev build shares with canary mode is
 //     the exact files of devLaunchSharedFiles with their tests, each with the
 //     one constraint devLaunchSharedExpr, and the control server's release
-//     handler has its exact negation;
+//     handler has its exact negation; the files of the mode for one machine are
+//     the exact files of devLaunchLocalFiles, each with its one constraint;
 //  2. never paired: the conflict file makes the folder of internal/hostlayout
 //     hold two packages when the dev tag is set with the canary tag, the owner
 //     channel tag or both, which go list reports as a load error, and the dev
@@ -177,6 +178,28 @@ const (
 	devLaunchSharedOffExpr = "linux && !(ataniq_canary || ataniq_devlaunch)"
 )
 
+// devLaunchLocalFiles are the exact files of the mode for one machine, each with
+// the one constraint it has to the letter. The mode is in the build with neither
+// the dev nor the canary tag, and the two local_off files are what a build with
+// one of these tags has in its place: the refusal of the mode, and its test. A
+// new one needs a reviewed edit of this list.
+var devLaunchLocalFiles = map[string]string{
+	"cmd/ataniq-holder/local_linux.go":                           devLaunchLocalExpr,
+	"cmd/ataniq-holder/local_linux_test.go":                      devLaunchLocalTestExpr,
+	"cmd/ataniq-holder/local_off_linux.go":                       devLaunchSharedExpr,
+	"cmd/ataniq-holder/local_off_linux_test.go":                  devLaunchSharedExpr,
+	"internal/leadholder/sandboxstart/local_gate_linux.go":       devLaunchLocalExpr,
+	"internal/leadholder/sandboxstart/local_linux.go":            devLaunchLocalExpr,
+	"internal/leadholder/sandboxstart/local_linux_amd64_test.go": devLaunchLocalTestExpr,
+	"internal/leadholder/sandboxstart/local_release_linux.go":    devLaunchLocalExpr,
+}
+
+// The constraints of the files of the mode for one machine.
+const (
+	devLaunchLocalExpr     = "linux && !ataniq_canary && !ataniq_devlaunch"
+	devLaunchLocalTestExpr = "linux && amd64 && !ataniq_canary && !ataniq_devlaunch"
+)
+
 // devLaunchTags are the tags the rules of check 1 evaluate a constraint over,
 // every assignment of them. Any other tag is false.
 var devLaunchTags = []string{"linux", devLaunchTag, canaryTag, ownerTag}
@@ -228,12 +251,16 @@ const (
 	devLaunchOff              // the counterpart that is built without the tag
 	devLaunchShared           // injection code that needs the tag or the canary tag
 	devLaunchSharedOff        // its counterpart that is built with neither
+	devLaunchLocal            // a file of the mode for one machine
 )
 
 // devLaunchKind returns the kind of the file at path p, by its place and name.
 func devLaunchKind(p string) int {
 	if p == devLaunchConflictFile {
 		return devLaunchConflict
+	}
+	if _, ok := devLaunchLocalFiles[p]; ok {
+		return devLaunchLocal
 	}
 	if slices.Contains(devLaunchSharedFiles, p) || devLaunchSharedTest(p) {
 		return devLaunchShared
@@ -386,7 +413,8 @@ func devLaunchFileNames(data []byte) bool {
 // a counterpart in an allowed folder, named devlaunch_off_* or holding
 // _release, that is never built with the tag; and a file of
 // devLaunchSharedFiles, a test of them, or a file of devLaunchSharedOffFiles,
-// whose constraint is held to the letter even when it does not name the tag.
+// whose constraint is held to the letter even when it does not name the tag, as
+// is that of a file of devLaunchLocalFiles.
 func devLaunchCheckPlacement(fsys fs.FS) []string {
 	var problems []string
 	err := devLaunchWalkGo(fsys, func(p string, data []byte) {
@@ -398,7 +426,7 @@ func devLaunchCheckPlacement(fsys fs.FS) []string {
 		}
 		kind := devLaunchKind(p)
 		shared := kind == devLaunchShared || kind == devLaunchSharedOff
-		if !shared && !slices.ContainsFunc(all, devLaunchNames) {
+		if !shared && kind != devLaunchLocal && !slices.ContainsFunc(all, devLaunchNames) {
 			return
 		}
 		inApplied := slices.ContainsFunc(applied, devLaunchNames)
@@ -414,11 +442,17 @@ func devLaunchCheckPlacement(fsys fs.FS) []string {
 			rule = devLaunchExactRule(applied, hasGoBuild, devLaunchSharedExpr)
 		case devLaunchSharedOff:
 			rule = devLaunchExactRule(applied, hasGoBuild, devLaunchSharedOffExpr)
+		case devLaunchLocal:
+			rule = devLaunchExactRule(applied, hasGoBuild, devLaunchLocalFiles[p])
 		}
 		switch {
 		case shared:
 			if rule != "" {
 				problems = append(problems, fmt.Sprintf("%s: a file of the injection code %s", p, rule))
+			}
+		case kind == devLaunchLocal:
+			if rule != "" {
+				problems = append(problems, fmt.Sprintf("%s: a file of the mode for one machine %s", p, rule))
 			}
 		case inGoSkippedDir(p):
 			problems = append(problems, fmt.Sprintf("%s: the build constraint names %s in a folder that ./... and make test-devlaunch skip", p, devLaunchTag))
@@ -1558,6 +1592,9 @@ func TestDevLaunchTagPlacementCheck(t *testing.T) {
 	for _, p := range devLaunchSharedOffFiles {
 		listed[p] = devLaunchSource(devLaunchSharedOffExpr)
 	}
+	for p, expr := range devLaunchLocalFiles {
+		listed[p] = devLaunchSource(expr)
+	}
 	const (
 		bridge  = "internal/leadholder/injectbridge/bridge.go"
 		handler = "internal/leadholder/serve/inject_canary_linux.go"
@@ -1598,6 +1635,14 @@ func TestDevLaunchTagPlacementCheck(t *testing.T) {
 			"outside the listed files"},
 		{"shared_constraint_elsewhere", fstest.MapFS{"cmd/ataniqd/devlaunch_linux.go": devLaunchSource(devLaunchSharedExpr)},
 			"is built without linux and the tag together"},
+		{"local_file_built_with_the_tag", fstest.MapFS{"cmd/ataniq-holder/local_linux.go": devLaunchSource("linux && !ataniq_canary")},
+			"a file of the mode for one machine does not have the one constraint " + devLaunchLocalExpr},
+		{"local_file_without_a_constraint", fstest.MapFS{"internal/leadholder/sandboxstart/local_gate_linux.go": devLaunchSource("")},
+			"a file of the mode for one machine does not have the one constraint " + devLaunchLocalExpr},
+		{"local_refusal_left_out_of_canary", fstest.MapFS{"cmd/ataniq-holder/local_off_linux.go": devLaunchSource(devLaunchOn)},
+			"a file of the mode for one machine does not have the one constraint " + devLaunchSharedExpr},
+		{"unlisted_local_file", fstest.MapFS{"cmd/ataniq-holder/local_more_linux.go": devLaunchSource(devLaunchLocalExpr)},
+			"outside the listed files"},
 		{"conflict_file_wrong_constraint", fstest.MapFS{devLaunchConflictFile: devLaunchSource(devLaunchOn)},
 			"is built when the dev tag is not paired with the canary or the owner channel tag"},
 	} {

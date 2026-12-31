@@ -39,6 +39,13 @@ const (
 	// and the signature that begins with the name. It is ready and its values
 	// are frozen: a changed value is another policy with another name.
 	PolicyProviderOnly PolicyName = "provider-only/2"
+	// PolicyProviderSocket is for a sandbox with no network device
+	// ([Policy.NoDevice]) and no pasta. The one way out is HTTPS to the hosts
+	// of the egress proxy's list, through a forwarder that listens on the
+	// sandbox's own loopback and connects to the proxy's Unix socket
+	// ([Policy.ProxySocketDir]). No start selects it yet. It is ready and its
+	// values are frozen: a changed value is another policy with another name.
+	PolicyProviderSocket PolicyName = "provider-socket/1"
 )
 
 // ManagedPolicy is the network policy of every managed start. Nothing else
@@ -48,23 +55,26 @@ const ManagedPolicy = PolicyProviderOnly
 
 // knownPolicies are the names [LookupPolicy] knows, in no meaningful order.
 // The tests read it; LookupPolicy itself stays a switch.
-var knownPolicies = []PolicyName{PolicyOpen, PolicyDropLocal, PolicyProviderOnly1, PolicyProviderOnly}
+var knownPolicies = []PolicyName{PolicyOpen, PolicyDropLocal, PolicyProviderOnly1, PolicyProviderOnly, PolicyProviderSocket}
 
 // ErrUnknownPolicy is the error of [LookupPolicy] for a name outside the set.
-var ErrUnknownPolicy = errors.New("sandboxnet: the network policy is not one of open, drop-local/1, provider-only/1 and provider-only/2")
+var ErrUnknownPolicy = errors.New("sandboxnet: the network policy is not one of open, drop-local/1, provider-only/1, provider-only/2 and provider-socket/1")
 
-// The ports of the egress proxy of [PolicyProviderOnly].
+// The ports of the egress proxy.
 const (
-	// EgressHostPort is the host's port of the egress proxy, on the host's
-	// loopback. It is below 1024 so that no unprivileged account can bind it
-	// while the proxy's socket unit is down: the launcher checks that the
-	// host's ip_unprivileged_port_start is above it ([CheckPortFloor]).
+	// EgressHostPort is the host's port of the egress proxy of
+	// [PolicyProviderOnly], on the host's loopback. It is below 1024 so that
+	// no unprivileged account can bind it while the proxy's socket unit is
+	// down: the launcher checks that the host's
+	// ip_unprivileged_port_start is above it ([CheckPortFloor]).
 	EgressHostPort uint16 = 841
-	// EgressNSPort is the namespace's port that pasta binds and forwards to
-	// [EgressHostPort]; the sandbox reaches it at 127.0.0.1. It is at or above
-	// 1024 so that pasta can bind it without privilege, and below the
-	// ephemeral range of a new network namespace (the kernel's default starts
-	// at 32768) so that a canary port never equals it.
+	// EgressNSPort is the port at 127.0.0.1 inside the sandbox where the
+	// workload reaches the proxy: under [PolicyProviderOnly] pasta binds it
+	// and forwards it to [EgressHostPort], under [PolicyProviderSocket] the
+	// forwarder listens on it. It is at or above 1024 so that either can bind
+	// it without privilege, and below the ephemeral range of a new network
+	// namespace (the kernel's default starts at 32768) so that a canary port
+	// never equals it.
 	EgressNSPort uint16 = 21443
 )
 
@@ -82,6 +92,14 @@ const (
 	// [Policy.RefusedTunnels]) stay well inside the 60 seconds that the
 	// holder waits for the whole probe.
 	ProxyCheckTimeout = 8 * time.Second
+)
+
+// The place of the egress proxy's socket inside a sandbox of
+// [PolicyProviderSocket]. The folder is bound and not the file, so that a
+// socket the proxy makes again is still the one found there.
+const (
+	EgressSocketDirInside = "/ataniq/egress"
+	EgressSocketName      = "egress.sock"
 )
 
 // tunnelPort is the one port the egress proxy opens a tunnel to.
@@ -111,7 +129,11 @@ type Policy struct {
 	sentinelPort    uint16
 	cardText        string
 	cardRevision    string
-	// The egress proxy; zero for a policy without one.
+	noDevice        bool
+	// The egress proxy; zero for a policy without one. It has a host port or
+	// a socket, never both.
+	socketDir       string
+	socketName      string
 	proxyHostPort   uint16
 	proxyNSPort     uint16
 	tunnelHosts     []string
@@ -131,6 +153,8 @@ func LookupPolicy(name PolicyName) (Policy, error) {
 		return providerOnly(providerOnly1), nil
 	case PolicyProviderOnly:
 		return providerOnly(providerOnly2), nil
+	case PolicyProviderSocket:
+		return providerSocket(), nil
 	}
 	return Policy{}, ErrUnknownPolicy
 }
@@ -168,8 +192,8 @@ func dropLocal() Policy {
 	}
 }
 
-// providerOnlyForm is what the two provider-only policies do not share. Every
-// other value of both comes from [providerOnlyWith].
+// providerOnlyForm is what the policies with a provider list do not share
+// among what [providerOnlyWith] builds.
 type providerOnlyForm struct {
 	name PolicyName
 	// listen is what the -T word has before its first port.
@@ -182,6 +206,9 @@ var (
 	providerOnly1 = providerOnlyForm{name: PolicyProviderOnly1, listen: "127.0.0.1/", cardRevision: "3"}
 	// providerOnly2 names none.
 	providerOnly2 = providerOnlyForm{name: PolicyProviderOnly, listen: "", cardRevision: "4"}
+	// providerSocket1 gives a name and a revision only: [providerSocketWith]
+	// drops every pasta word.
+	providerSocket1 = providerOnlyForm{name: PolicyProviderSocket, cardRevision: "5"}
 )
 
 // providerOnly is the policy of a form with the hosts of providerHosts and
@@ -192,6 +219,38 @@ func providerOnly(form providerOnlyForm) Policy {
 		panic(err)
 	}
 	return p
+}
+
+// providerSocket is [PolicyProviderSocket] with the hosts of providerHosts.
+func providerSocket() Policy {
+	p, err := providerSocketWith(providerHosts)
+	if err != nil {
+		panic(err)
+	}
+	return p
+}
+
+// providerSocketWith builds [PolicyProviderSocket] from a list of tunnel
+// hosts, which it checks as [providerOnlyWith] does. It keeps the lists, the
+// sentinels and the resolver line of provider-only: a sandbox with no device
+// reaches loopback only, and has no route to the resolver's address, so the
+// send of a lookup fails at once.
+func providerSocketWith(hosts []string) (Policy, error) {
+	p, err := providerOnlyWith(providerSocket1, hosts, EgressHostPort, EgressNSPort)
+	if err != nil {
+		return Policy{}, err
+	}
+	p.noDevice = true
+	// Empty and not nil: a known policy always has a list.
+	p.pastaArgs = []string{}
+	p.proxyHostPort = 0
+	p.socketDir, p.socketName = EgressSocketDirInside, EgressSocketName
+	p.cardText = fmt.Sprintf("HTTPS only to %d provider hosts (list %s) by proxy; no network device; checked at start",
+		len(hosts), p.TunnelDigest()[:8])
+	if err := checkCardText(p.cardText); err != nil {
+		return Policy{}, err
+	}
+	return p, nil
 }
 
 // providerOnlyWith builds the policy of a form from a list of tunnel hosts
@@ -343,7 +402,9 @@ func addresses(list ...string) []netip.Addr {
 func (p Policy) Name() PolicyName { return p.name }
 
 // PastaArgs are the arguments that follow the pasta executable, ending in
-// "--". For [PolicyOpen] they are those of the function [PastaArgs].
+// "--". For [PolicyOpen] they are those of the function [PastaArgs]. For a
+// policy without a network device the list is empty: pasta is not run at all,
+// so a caller must not put the executable before it.
 func (p Policy) PastaArgs() []string { return slices.Clone(p.pastaArgs) }
 
 // ResolvConf is the fixed content of the sandbox's resolv.conf. Empty means
@@ -356,6 +417,11 @@ func (p Policy) DenyIPv4() []netip.Prefix { return slices.Clone(p.denyIPv4) }
 
 // DenyIPv6 are the IPv6 prefixes the workload unit has to deny, sorted.
 func (p Policy) DenyIPv6() []netip.Prefix { return slices.Clone(p.denyIPv6) }
+
+// NoDevice reports that the sandbox of the policy gets no network device: its
+// namespace has loopback only, no pasta runs, and the host's network is not
+// shared.
+func (p Policy) NoDevice() bool { return p.noDevice }
 
 // Allow are the prefixes that stay allowed although a denied one holds them.
 func (p Policy) Allow() []netip.Prefix { return slices.Clone(p.allow) }
@@ -384,12 +450,19 @@ func (p Policy) CardText() string { return p.cardText }
 func (p Policy) CardEgressRevision() string { return p.cardRevision }
 
 // ProxyHostPort is the egress proxy's port on the host's loopback, or 0 for a
-// policy without a proxy.
+// policy without a proxy or with its proxy behind a socket.
 func (p Policy) ProxyHostPort() uint16 { return p.proxyHostPort }
 
-// ProxyNSPort is the namespace port that pasta binds and forwards to the
-// proxy, or 0.
+// ProxyNSPort is the port at 127.0.0.1 inside the sandbox that leads to the
+// proxy, or 0 for a policy without one.
 func (p Policy) ProxyNSPort() uint16 { return p.proxyNSPort }
+
+// ProxySocketDir is the folder inside the sandbox where the proxy's socket
+// is, bound read-only, or "" for a policy whose proxy is not behind a socket.
+func (p Policy) ProxySocketDir() string { return p.socketDir }
+
+// ProxySocketName is the socket's file name in [Policy.ProxySocketDir], or "".
+func (p Policy) ProxySocketName() string { return p.socketName }
 
 // TunnelHosts are the hosts the proxy opens a tunnel to, at port 443 only, in
 // the order of the policy's list; nil without a proxy.
@@ -405,18 +478,18 @@ func (p Policy) RefusalProbe() string { return p.refusalProbe }
 func (p Policy) OutsideLoopback() netip.AddrPort { return p.outsideLoopback }
 
 // HasProxy reports whether the policy's way out is the egress proxy.
-func (p Policy) HasProxy() bool { return p.ProxyHostPort() != 0 }
+func (p Policy) HasProxy() bool { return p.ProxyNSPort() != 0 }
 
 // ProxyHostAddr is where the proxy listens on the host: 127.0.0.1 and
-// [Policy.ProxyHostPort]. Zero without a proxy.
+// [Policy.ProxyHostPort]. Zero without a port there.
 func (p Policy) ProxyHostAddr() netip.AddrPort {
-	if !p.HasProxy() {
+	if p.ProxyHostPort() == 0 {
 		return netip.AddrPort{}
 	}
 	return netip.AddrPortFrom(netip.AddrFrom4([4]byte{127, 0, 0, 1}), p.proxyHostPort)
 }
 
-// ProxyNSAddr is where the sandbox reaches the forwarded port inside the
+// ProxyNSAddr is where the sandbox reaches the proxy inside the
 // namespace: 127.0.0.1 and [Policy.ProxyNSPort]. Zero without a proxy.
 func (p Policy) ProxyNSAddr() netip.AddrPort {
 	if !p.HasProxy() {
@@ -454,14 +527,19 @@ func (p Policy) RefusedTunnels() []string {
 }
 
 // TunnelDigest names the proxy's list: the first 16 lower-case hex digits of
-// the SHA-256 of "port=HOSTPORT\n" followed by "tunnel=HOST:443\n" for each
-// host in the list's order. "" without a proxy.
+// the SHA-256 of "port=HOSTPORT\n", or of "socket=NAME\n" with the name of
+// [Policy.ProxySocketName] for a proxy behind a socket, followed by
+// "tunnel=HOST:443\n" for each host in the list's order. "" without a proxy.
 func (p Policy) TunnelDigest() string {
 	if !p.HasProxy() {
 		return ""
 	}
 	h := sha256.New()
-	fmt.Fprintf(h, "port=%d\n", p.proxyHostPort)
+	if p.socketName != "" {
+		fmt.Fprintf(h, "socket=%s\n", p.socketName)
+	} else {
+		fmt.Fprintf(h, "port=%d\n", p.proxyHostPort)
+	}
 	for _, host := range p.tunnelHosts {
 		fmt.Fprintf(h, "tunnel=%s:%s\n", host, tunnelPort)
 	}
@@ -472,8 +550,9 @@ func (p Policy) TunnelDigest() string {
 // the proxy: the policy's name, " tunnels=" and [Policy.TunnelDigest]. A
 // check that finds it knows that it reached a listener that serves this
 // list. The value is public, so it finds a misconfiguration, not an
-// impostor; the host port below 1024 keeps unprivileged accounts off the
-// proxy's port. "" without a proxy.
+// impostor. A host port below 1024 keeps unprivileged accounts off the
+// proxy's port; a socket has only the permissions of its folder on the host.
+// "" without a proxy.
 func (p Policy) EgressSignature() string {
 	if !p.HasProxy() {
 		return ""

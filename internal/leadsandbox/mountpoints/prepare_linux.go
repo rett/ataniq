@@ -73,6 +73,12 @@ type PrepareOptions struct {
 // not. Remove the leftover (nothing in it is the lead's) and call Prepare again
 // before the first run.
 //
+// In a plain workspace folder it makes at most .git/hooks, when a .git folder has
+// none, and only after the look of [Check] at the folder. Without a .git it
+// makes nothing there and no git metadata folder. A temporary sibling is not
+// refused there, because nobody is at hand to remove it: it is set aside, as
+// [SetGitMetaAside] does, and the copy is made anew.
+//
 // Everything is looked at before anything is written, so a refusal found while
 // looking leaves the folders as they were. An error while writing (permission,
 // space) can leave the earlier mount points made; a repeated Prepare, still
@@ -89,7 +95,12 @@ func Prepare(in profile.Inputs, opts PrepareOptions) error {
 	}
 	rs := newRootSet(in)
 	defer rs.close()
-	treeDir := in.Layout().Tree()
+	treeDir := in.TreeDir()
+	if in.PlainWorkspace() {
+		if _, prob := lookPlain(rs, in); prob != nil {
+			return prob
+		}
+	}
 
 	// Look first: the walk of every start, over the same paths.
 	list := walkList(pts)
@@ -110,9 +121,13 @@ func Prepare(in profile.Inputs, opts PrepareOptions) error {
 		}
 		present[i] = ok
 	}
-	parent, copyOf, prob := lookGitMeta(rs, in, treeDir, placeholdersOf(pts))
-	if prob != nil {
-		return prob
+	var parent *safefile.Root
+	var copyOf *metaCopy
+	if in.HasGitRows() {
+		var prob *Problem
+		if parent, copyOf, prob = lookGitMeta(rs, in, treeDir, placeholdersOf(pts)); prob != nil {
+			return prob
+		}
 	}
 
 	// Then write. A folder that only holds mount points is never made on its
@@ -127,6 +142,11 @@ func Prepare(in profile.Inputs, opts PrepareOptions) error {
 	}
 	if copyOf == nil {
 		return nil
+	}
+	if in.PlainWorkspace() {
+		if prob := setGitMetaAside(parent, in.GitMeta); prob != nil {
+			return prob
+		}
 	}
 	if prob := writeGitMeta(parent, in, copyOf); prob != nil {
 		return prob
@@ -151,6 +171,8 @@ func lookGitMeta(rs *rootSet, in profile.Inputs, treeDir string, placeholders []
 	// is in it is not known to be complete, and nothing in it is the lead's.
 	tmp := path.Join(path.Dir(in.GitMeta), gitMetaTmp(in.GitMeta))
 	switch _, err := parent.Lstat(gitMetaTmp(in.GitMeta)); {
+	case err == nil && in.PlainWorkspace():
+		// Prepare sets it aside when it writes.
 	case err == nil:
 		return nil, nil, problem(ErrIncomplete, tmp, "an earlier Prepare left this folder, built and not moved into place (it failed or was interrupted): nothing in it is the lead's and it is not reused; remove it and call Prepare again before the first run")
 	case !isNotExist(err):

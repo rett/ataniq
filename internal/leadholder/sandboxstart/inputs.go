@@ -189,6 +189,11 @@ type Inputs struct {
 	// the name of another policy would be false there.
 	Network sandboxnet.PolicyName `json:"-"`
 
+	// EgressSocketDir is the host folder of the socket of the egress proxy, for
+	// a policy whose proxy is behind one. It is not a key of the file either:
+	// the code that chooses the policy gives it.
+	EgressSocketDir string `json:"-"`
+
 	// AuthorityTag comes from the daemon through the holder unit environment.
 	AuthorityTag string `json:"-"`
 	// AgentArgv is the agent's command line as seen inside: the first element

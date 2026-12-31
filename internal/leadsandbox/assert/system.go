@@ -79,8 +79,9 @@ func (id FileIdentity) String() string { return fmt.Sprintf("%d:%d", id.Device, 
 // for one vsock connection. The last two are for assertion 12, which sends one
 // empty datagram to each sentinel and asks for two vsock connections that must
 // be refused. It has no way to create a file, to start a process or to send a
-// byte on a connection: the one way the checks send bytes is the Ask of
-// [EgressSystem], and only to the policy's egress proxy on loopback.
+// byte on a connection: the only ways the checks send bytes are the Ask of
+// [EgressSystem], on loopback, and the AskSocket of [SocketSystem], and only to
+// the policy's egress proxy.
 // [HostSystem] is the real one (Linux); tests pass a fake.
 type System interface {
 	// Lstat reports on the path itself: a symbolic link is reported, not
@@ -162,8 +163,27 @@ type EgressSystem interface {
 	// connection. It refuses, before it dials, an address whose IP is not
 	// loopback. One deadline, the time of the call plus timeout, bounds the
 	// dial and the whole exchange together. It is the one way a check sends
-	// bytes on a connection.
+	// bytes on a TCP connection.
 	Ask(addr netip.AddrPort, request []byte, limit int, timeout time.Duration) ([]byte, error)
+}
+
+// SocketSystem is what the checks ask beyond [EgressSystem] under a network
+// policy without a network device, whose egress proxy is behind a Unix socket.
+// The checks find it by a type assertion too, and what needs it is never ok
+// without it.
+type SocketSystem interface {
+	EgressSystem
+	// AskSocket is Ask over the Unix socket at a path. It refuses, before it
+	// dials, a path that is not absolute: such a name could be an abstract
+	// socket.
+	AskSocket(path string, request []byte, limit int, timeout time.Duration) ([]byte, error)
+	// TIOCSTINowhere issues ioctl(-1, TIOCSTI) and wraps its errno. There is no
+	// such descriptor, so the call cannot reach a terminal.
+	TIOCSTINowhere() error
+	// Descriptors lists the open descriptors of the process, but for the one it
+	// lists them with, at most limit of them. More than that is an error that
+	// wraps ErrTooLarge, and no descriptor is returned.
+	Descriptors(limit int) ([]Descriptor, error)
 }
 
 // Bounds on the mount table.

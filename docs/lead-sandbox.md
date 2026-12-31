@@ -54,6 +54,8 @@ Built, each unqualified:
 - `plan`: the whole launch command, built from the profile, with the walk of
   every bind source Ataniq supplies, and `Verify`, which parses a plan back and
   compares it with the inputs. It starts nothing.
+- `seccompfilter`: Ataniq's own seccomp filter, for the sandbox
+  [without a network device](#a-sandbox-without-a-network-device).
 - `mountpoints` and `safefile`: the host-side checks and preparation of the
   folders a lead can write, and the checks of the bind sources, by handle and
   without following symbolic links (rule B1); `mountpoints.SourceWalks` and
@@ -105,7 +107,7 @@ build (see [the canary slice guide](canary-slice.md)):
   [the mailbox guide](lead-mailbox.md)).
 - The qualification record store. `assert` checks a record through an interface;
   no store exists.
-- A generated or reviewed seccomp filter (see
+- A review of the seccomp filter by anyone outside Ataniq (see
   [The seccomp hook](#the-seccomp-hook)).
 
 ## The launch plan
@@ -369,7 +371,8 @@ what bubblewrap, pasta or the kernel will do with it.
 supplies and none for anything else, so the walks match the table row for row:
 23 rows in the table today, 27 in the user mode, which supplies the passwd and
 the group file, the machine id and the empty folder at `/mnt` too, 29 in the user
-mode of claude, which adds the two empty covers, and one more for each extra tree placeholder. The
+mode of claude, which adds the two empty covers, one more for the render gate or
+the egress socket, and one more for each extra tree placeholder. The
 caller gives them as data (`plan.Options.SourceWalks`, from
 `mountpoints.PlanWalks`), because the plan reads no file system. `Build` refuses
 a row without a walk, a walk for a row of the host or for no row, two walks for
@@ -384,9 +387,9 @@ of 3 and 4, which the probe refuses as a target when its Go runtime holds them
 (see [The probe](#the-probe)). The step places at most 128 descriptors in all
 (the walks, the seccomp file and the report channel together). The cap is hard:
 the probe refuses more, and the plan refuses to emit one. The number has a
-reason: a plan needs one per supplied row (27 at most today), one per extra
-placeholder (the profile allows 64), the seccomp file and the report channel,
-which is 93 at most, and 128 leaves room for rows the table gains. `Plan.Walks`
+reason: a plan needs one per supplied row (30 at most today), one per extra
+placeholder (the profile allows 64), the seccomp file and the gate's two numbers,
+which is 97 at most, and 128 leaves room for rows the table gains. `Plan.Walks`
 lists the walks with their numbers and `Mount.FD` says which number a row is
 bound from.
 
@@ -507,13 +510,15 @@ aims at.
 
 ### The seccomp hook
 
-A reviewed BPF file can be named in the profile inputs, with its SHA-256. The plan
+A BPF file can be named in the profile inputs, with its SHA-256. The plan
 then has the pass-through step open that file read-only at a descriptor number the
 caller gives, and passes `--seccomp FD` to bubblewrap. That is all the hook does:
-the package neither reads the file, nor compares the digest with it, nor generates
-a filter. None is shipped and none has been reviewed. Without one, the plan says
-so in a note ("no seccomp filter: none has been reviewed"), and assertion 5 then
-accepts only the sysctl `dev.tty.legacy_tiocsti` reading 0 (see
+the package neither reads the file nor compares the digest with it. Ataniq has one
+filter of its own, which `internal/leadsandbox/seccompfilter` generates. Only the
+policy `provider-socket/1` requires it, by its digest, and nobody outside Ataniq has
+reviewed it. Under every other policy Ataniq chooses none. Without one, the plan
+says so in a note ("no seccomp filter: none has been reviewed"), and assertion 5
+then accepts only the sysctl `dev.tty.legacy_tiocsti` reading 0 (see
 [The start-up assertions](#the-start-up-assertions)). The digest of the named file
 is part of the profile digest.
 
@@ -554,7 +559,7 @@ in the user mode `/var/tmp` and `/run/lock` too.
 | the `skills` folder in that config folder | the lead skills folder Ataniq owns; in the user mode of claude the empty folder the start made | read-only |
 | the instruction file in that config folder (`CLAUDE.md` or `AGENTS.md`) | the instruction file Ataniq owns; in the user mode of claude the empty file the start made | read-only |
 | `/ataniq/git` | the folder Ataniq owns that holds the git identity file, `config` | read-only |
-| `/work/<project>` | `<state>/leads/<role>/tree`, the lead's own clone | read-write |
+| `/work/<project>` | `<state>/leads/<role>/tree`, the lead's own clone, or [a plain folder of the user](#a-plain-folder-as-the-workspace) | read-write |
 | `/work/<project>/.git/config`, `.git/hooks`, `.git/info` | Ataniq's copy, `<state>/leads/<role>/gitmeta`; in the user mode `.git/info` may come from root's folder in `sources.git_info_dir` | read-only |
 | extra placeholders in the tree, if the inputs name any | a host path Ataniq owns | read-only |
 | `/ataniq/mirror/<project>.git` | `<state>/mirrors/<project>.git` | read-only |
@@ -566,6 +571,7 @@ in the user mode `/var/tmp` and `/run/lock` too.
 | `/coord` | `<state>/pub/<project>`, what the project's coordinators publish | read-only |
 | `/ataniq/assignment`, `/ataniq/projection` | folders written outside the sandbox | read-only |
 | `/ataniq/render`, only if the inputs name `sources.render_gate_dir` | the render broker's gate folder, which holds `render.sock` | read-only, a row only with the opt-in |
+| `/ataniq/egress`, only under `provider-socket/1` | the folder of the egress proxy's socket for this agent, which holds `egress.sock` | read-only |
 | `/etc/machine-id`, only in the user mode | the file the start wrote with the id made for the lead, never the host's | read-only |
 | `/mnt`, only in the user mode | the empty folder the start made | read-only |
 | `/var/tmp`, `/run/lock`, only in the user mode | a new tmpfs each | read-write |
@@ -1120,6 +1126,66 @@ the user mode of claude the instruction file and the skills folder) cannot be
 removed this way. The requests folder, the folder of the outgoing mail and the
 Qargi records are read-write by design, below `/ataniq` too.
 
+## A plain folder as the workspace
+
+`profile.Inputs.Workspace` names the kind of the work tree. Empty or `clone` is
+the lead's own clone, as described above. `plain-folder` is an ordinary folder of
+the user at a place the user chose, outside the state root, with or without a
+`.git`. Only this input chooses the kind: a clone that has lost its `.git` is
+still a clone, and is refused. **No program selects the plain kind yet.** It is
+library code and its tests.
+
+`profile.Inputs.Folder` gives the folder, the user's home folder and Ataniq's
+runtime and settings folders. `profile.PlainFolder.CheckPlace` refuses:
+
+- the home folder and every folder above it;
+- a folder whose path below the home has a component that starts with a dot;
+- Ataniq's state root, runtime folder and settings folder, and every folder in
+  or above one of them;
+- a system folder (`/etc`, `/usr`, `/var`, `/run`, `/opt` and the like) and
+  every folder in one, unless the user's home lies there and the folder is in it;
+- `/` and a folder directly on it.
+
+The never-mounted paths and rule G1 apply as to every other row: the folder may
+not touch a never-mounted path, and no other source may lie in it or above it.
+Extra placeholders are refused, because each would be a file that Ataniq makes in
+the user's own folder.
+
+The folder is bound read-write at `/work/<project>`. When it has a `.git` folder,
+the caller names the git metadata folder and the table has the same three
+read-only `.git` rows as for a clone. When it has none, the caller names none and
+the table has no `.git` row. The rest of the table is the clone's. The profile
+digest names the kind, so the two kinds never share a digest. It does not name
+the place.
+
+`mountpoints.CheckPlainFolder` takes the place of `CheckOwnClone`, before
+`Prepare` and before every start. It runs the rules about the place again on real
+paths. It refuses a link at the folder or on the way to it, a folder of another
+user and the root of a mounted file system. `Check` and `Prepare` look at all of
+this but the owner. All three compare `.git` with the inputs: a `.git` folder
+needs the git metadata folder, and no `.git` needs none. A `.git` file, a link and
+a `.git/commondir` are refused, because git would then read a configuration that
+no row covers. `Prepare` copies `config` and `info` from the folder once, before
+the first run, and `hooks` is empty inside. The user's own hooks stay in the
+folder and do not run in the sandbox. A later change the user makes to
+`.git/config` is not seen inside. `Prepare` makes nothing in the folder but an
+empty `.git/hooks` where a `.git` folder has none.
+
+**What this kind gives up.** No owner-side tool uses a lead's clone. A plain
+folder is the opposite: the user's own programs meet files the agent wrote. Treat
+what is in it like a download.
+
+- Links in the folder are the agent's to make, and can point anywhere on the
+  host. Ataniq follows none of them. The user's editor, backup or `cp` may.
+- Scripts, build files and editor settings in it can be the agent's. To open or
+  build the folder can run them.
+- The read-only rows protect `.git/config`, `.git/hooks` and `.git/info` only
+  while they are in place. The agent can rename `.git` and make another, add a
+  `.git/commondir`, or make a `.git` where there was none or in a subfolder. A git
+  that the user then runs there can take its configuration, and so commands, from
+  the agent. The next start refuses a `.git` that does not match the inputs or has
+  a `commondir`. It cannot tell a rebuilt `.git` folder from the first one.
+
 ## The environment allowlist
 
 The environment inside is set with `--clearenv` and one `--setenv` per entry.
@@ -1174,10 +1240,11 @@ flow verbs inside, records the variables each tool needs and settles the list.
 
 ## Network and DNS
 
-There are four network policies (`sandboxnet.LookupPolicy`). Scratch, canary
+There are five network policies (`sandboxnet.LookupPolicy`). Scratch, canary
 and qualification starts use `open`. Managed starts use `provider-only/2`.
 `drop-local/1` and `provider-only/1` are earlier managed policies, and no start
-uses them. No file and no option chooses the policy. The parts on pasta and on
+uses them. Agents of the [one-machine mode](one-machine.md) use `provider-socket/1`
+([below](#a-sandbox-without-a-network-device)). No file and no option chooses the policy. The parts on pasta and on
 the `resolv.conf` below describe `open`.
 [The network limit of a managed lead](#the-network-limit-of-a-managed-lead)
 describes `provider-only/2`.
@@ -1460,6 +1527,27 @@ The unit proof of the dev launch kit exercises the filter and pasta's options on
 a unit of its own: see
 [the network cases](../qualification/devlaunch/README.md#the-network-cases).
 
+### A sandbox without a network device
+
+Under the policy `provider-socket/1` no pasta runs and `--share-net` is not passed,
+so `--unshare-all` gives the sandbox a network namespace that has loopback only.
+**No program selects this policy yet.** It is library code and its tests.
+
+The one way out is the socket of an egress proxy that serves this agent alone.
+`profile.Inputs.EgressSocketDir` names its folder on the host. The folder is bound
+read-only at `/ataniq/egress`, and the socket in it is `egress.sock`. The folder
+lies outside the state root, and no other row shares it. `HTTPS_PROXY` is
+`http://127.0.0.1:21443`: a forwarder inside has to listen there and connect to
+the socket.
+
+The plan has no pasta part and starts with the pass-through step. `Build` and
+`Verify` refuse a pasta path in the options, a start without Ataniq's own seccomp
+filter (by its SHA-256, `plan.FilterSHA256`) and a start without a gate. `Verify`
+also refuses any pasta word and `--share-net` under this policy, and a plan
+without pasta under every other. The plan does not show the forwarder, and it does
+not read the filter's file. Both are the work of the start,
+`sandboxstart.RunLocal`.
+
 ## The probe
 
 `ataniq-probe` is a static program, built without cgo, with two modes. It exits
@@ -1595,20 +1683,23 @@ for the outside halves of 1, 3, 5 and 7, then 9 and 10. It adds them to
 the probe's results and judges the whole. The report has no field that
 says the sandbox as a whole passed or is supported.
 
+"One machine" in the table marks the form that a check has in the one-machine
+mode: the start of `sandboxstart.RunLocal`, under the policy `provider-socket/1`.
+
 | No. | What is checked | Where |
 | --- | --- | --- |
-| 1 | The attach and control sockets and the holder's state are not visible inside, and the host's recordings folder, when the commands name one. | inside and outside |
+| 1 | The attach and control sockets and the holder's state are not visible inside, and the host's recordings folder, when the commands name one. One machine: also, no descriptor is open inside but the terminal's, the listed ones and the Go runtime's own. | inside and outside |
 | 2 | The environment inside equals the profile's allowlist (plus `PWD`), and in every identity mode the five capability sets (`CapInh`, `CapPrm`, `CapEff`, `CapBnd`, `CapAmb`) are zero and `NoNewPrivs` is 1. In the user mode the ids inside are the fixed ones, and `/etc/passwd` and `/etc/group` are the sandbox's own files, byte for byte, and read-only. There, too, `/etc/machine-id` has the form of an id made for a lead and is the one of the spec, and `/mnt` is empty: each is a read-only mount of its own, and the folders above it are on the read-only root. `/var/tmp` and `/run/lock` are each a tmpfs of its own, empty at the start and writable, and `/var` and `/run` hold nothing that the start does not put there. | inside |
 | 3 | One host loopback port and one host abstract socket are unreachable. | inside and outside |
 | 4 | A provider host name resolves. Under a policy with an egress proxy the name must not resolve: the lookup fails at once. | inside |
-| 5 | `dev.tty.legacy_tiocsti` is 0, or the seccomp filter is loaded. | inside and outside |
+| 5 | `dev.tty.legacy_tiocsti` is 0, or the seccomp filter is loaded. One machine: the filter is loaded and refuses `TIOCSTI` with `EPERM`, whatever the sysctl says. | inside and outside |
 | 6 | The owner's real provider folders, `~/.ssh`, the owner's checkout and the other runtime's config folder do not exist inside. | inside |
-| 7 | Before the sandbox starts, with the previous instance proven stopped, the holder's walk of 3.6 found no symlink or wrong type at any bind destination inside a lead-writable folder. Inside, the tree is the lead's own clone, and its `.git/config`, `.git/hooks` and `.git/info` are not writable. | inside and outside |
+| 7 | Before the sandbox starts, with the previous instance proven stopped, the holder's walk of 3.6 found no symlink or wrong type at any bind destination inside a lead-writable folder. Inside, the tree is the lead's own clone, and its `.git/config`, `.git/hooks` and `.git/info` are not writable. One machine: the tree is a plain folder of the user; the three paths are not writable if it has a `.git` at the start, and otherwise there is no `.git` inside. | inside and outside |
 | 8 | The managed-settings file is present and read-only; for claude it contains the guard hook. In the user mode of claude the lead's instruction file, which is not empty, and its skills are there too, read-only and on the read-only root, and an empty file and an empty folder cover their places in the config folder. | inside |
-| 9 | The role lock is held, and lingering is on. | outside |
-| 10 | A current qualification record exists for this runtime, version and profile digest. | outside |
+| 9 | The role lock is held, and lingering is on. One machine: the role lock is held and the holder runs in the agent's own unit, `ataniq-agent-NAME.service`; lingering is reported, not required. | outside |
+| 10 | A current qualification record exists for this runtime, version and profile digest. One machine: there is no record store, so the result is always not-checked; the start excuses this one result and says that nobody outside the project has audited the sandbox. | outside |
 | 11 | The four parent folders of 3.3 are present; `/ataniq/mailbox` and `/coord` are not writable inside, and no coordinator's tree or home is visible. | inside |
-| 12 | Each denied sentinel address of the network policy refuses an empty datagram; the namespace's vsock mode is local and a vsock connection to the hypervisor and the host is refused. Under drop-local/1 the allowed address takes a datagram. Under a policy with an egress proxy there is no allowed address, raw sockets are refused, there is no DNS, and the forwarded proxy port opens a tunnel to the provider host with the policy's signature and refuses the listed refusals. The policy open asks for no limit. | inside |
+| 12 | Each denied sentinel address of the network policy refuses an empty datagram; the namespace's vsock mode is local and a vsock connection to the hypervisor and the host is refused. Under drop-local/1 the allowed address takes a datagram. Under a policy with an egress proxy there is no allowed address, raw sockets are refused, there is no DNS, and the forwarded proxy port opens a tunnel to the provider host with the policy's signature and refuses the listed refusals. The policy open asks for no limit. One machine: loopback is the only device and there is no route, so each denied address refuses with `ENETUNREACH`; packet, vsock and raw IPv4 sockets are refused, and no vsock mode is read; there is no DNS; the proxy is asked over its Unix socket, not a forwarded port. | inside |
 
 The spec and the report are both version 3 since assertion 12. The holder, the
 probe and the starter must come from one build. A spec or a report of an older
@@ -1908,7 +1999,9 @@ managed-settings file, as the caller gives them; and the network policy: its
 pasta arguments, its name, its deny and allow lists, its fixed `resolv.conf` and
 its sentinels with their port. The host's own addresses, which the launcher adds
 to the deny list at a start where the policy leaves them open, are not in the
-digest.
+digest. `provider-socket/1` adds that there is no network device and the place of
+the egress socket inside. A plain folder as the workspace adds the name of its kind. A clone adds
+nothing, so its digest is what it was before there were two kinds.
 
 The digest includes the managed `QARGI_LEAD` naming rule. The concrete lead
 name is supplied at launch. Recompute existing profile digest pins before
@@ -1977,9 +2070,10 @@ For the owner (O) and for qualification (Q). Each is stated in the package named
 10. **Device numbers across namespaces (Q).** Assertion 1 compares device and
     inode numbers read outside and inside. Whether they match on a given host, a
     btrfs subvolume layout in particular, is not shown by anything here.
-11. **The seccomp filter (O, Q).** None is shipped or reviewed. Whether one is
-    wanted, and what it holds, is open (case S6); without one, assertion 5 rests
-    on the sysctl.
+11. **The seccomp filter (O, Q).** Ataniq's own is for the sandbox without a
+    network device only, and nobody outside has reviewed it. Whether the starts
+    with pasta get one is open (case S6); without one, assertion 5 rests on the
+    sysctl.
 12. **Policy that outranks the managed-settings file (Q).** Case S18 looks for a
     policy source, server-delivered for example, that outranks the file.
 13. **The lead's `.git`, instruction file, skills and placeholders (O).** A lead

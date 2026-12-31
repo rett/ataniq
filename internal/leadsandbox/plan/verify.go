@@ -2,6 +2,7 @@ package plan
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -17,7 +18,7 @@ const (
 	ProbOptions      ProblemKind = "options"          // the options are refused
 	ProbShape        ProblemKind = "shape"            // a plan with missing or inconsistent parts
 	ProbExecutable   ProblemKind = "executable"       // pasta or bubblewrap path is not the one of the options
-	ProbPasta        ProblemKind = "pasta"            // not the pasta arguments of the inputs' network policy
+	ProbPasta        ProblemKind = "pasta"            // not the pasta arguments of the inputs' network policy, or a pasta part under one that runs none
 	ProbPassFDs      ProblemKind = "pass-fds"         // the pass-through step or the list of descriptors
 	ProbReport       ProblemKind = "report"           // the report channel
 	ProbForbidden    ProblemKind = "forbidden-flag"   // an option of profile.ForbiddenFlags
@@ -194,7 +195,9 @@ const minFD = 3
 // options: every part of the plan (the pasta, pass-through, bubblewrap and
 // probe command lines, Argv, Env, Mounts, Files, Walks, Digest, Notes, WorkDir
 // and SetControllingTerminal) is compared with what the inputs and the options
-// give. It returns no problem for a plan that agrees with them. An optional
+// give. It returns no problem for a plan that agrees with them. The pasta part
+// is empty exactly when the network policy has no network device, and the
+// bubblewrap arguments then have --unshare-all and no --share-net. An optional
 // row is present exactly when the options say the host has it; a row that is
 // not optional is always present.
 //
@@ -233,8 +236,8 @@ func Verify(p *Plan, in profile.Inputs, opt Options) []Problem {
 		v.add(ProbOptions, "%s", err)
 		return v.out
 	}
-	v.shape(p)
-	v.pasta(p, in, opt)
+	v.shape(p, f)
+	v.pasta(p, opt, f)
 	v.passFDs(p, in, opt, f)
 	v.gate(p, opt)
 	v.inner(p, opt, f.digest)
@@ -258,9 +261,10 @@ func (v *verifier) add(k ProblemKind, format string, args ...any) {
 	v.out = append(v.out, Problem{Kind: k, Detail: fmt.Sprintf(format, args...)})
 }
 
-// shape checks that Argv is the three parts joined.
-func (v *verifier) shape(p *Plan) {
-	if len(p.Pasta) == 0 || len(p.PassFDs) == 0 || len(p.Bwrap) == 0 || len(p.Inner) == 0 {
+// shape checks that no part is missing and that Argv is the parts joined. The
+// pasta part is missing under a network policy without a network device.
+func (v *verifier) shape(p *Plan, f *facts) {
+	if len(p.Pasta) == 0 && !f.network.NoDevice() || len(p.PassFDs) == 0 || len(p.Bwrap) == 0 || len(p.Inner) == 0 {
 		v.add(ProbShape, "a part of the plan is empty")
 	}
 	joined := join(p.Pasta, p.PassFDs, p.Bwrap, p.Inner)
@@ -276,17 +280,19 @@ func (v *verifier) shape(p *Plan) {
 	}
 }
 
-func (v *verifier) pasta(p *Plan, in profile.Inputs, opt Options) {
+func (v *verifier) pasta(p *Plan, opt Options, f *facts) {
+	network := f.network
+	if network.NoDevice() {
+		if len(p.Pasta) != 0 {
+			v.add(ProbPasta, "the plan has a pasta part of %d elements and the network policy %s runs no pasta", len(p.Pasta), network.Name())
+		}
+		return
+	}
 	if len(p.Pasta) == 0 {
 		return
 	}
 	if p.Pasta[0] != opt.PastaPath {
 		v.add(ProbExecutable, "the pasta executable is not the one of the options")
-	}
-	network, err := in.NetworkPolicy()
-	if err != nil {
-		v.add(ProbInputs, "%s", err)
-		return
 	}
 	want := network.PastaArgs()
 	got := p.Pasta[1:]
@@ -556,6 +562,11 @@ func (v *verifier) bwrap(p *Plan, in profile.Inputs, opt Options, f *facts, work
 	want := f.flags
 	if !equal(flags, want) {
 		v.add(ProbFlags, "the flag set (%d arguments) is not the profile's %q", len(flags), strings.Join(want, " "))
+	}
+	// Said apart from the profile's flag set, so that a fault there does not
+	// give a sandbox without a network device the host's network.
+	if f.network.NoDevice() && (!slices.Contains(flags, "--unshare-all") || slices.Contains(flags, "--share-net")) {
+		v.add(ProbFlags, "the network policy %s needs --unshare-all and no --share-net: without pasta, --share-net shares the host's network", f.network.Name())
 	}
 	v.env(p, f, setenv)
 	v.seccomp(in, opt, seccomp)

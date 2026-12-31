@@ -1,0 +1,30 @@
+Allow: [127.0.0.1/32 ::1/128]
+AllowedSentinel: none
+CardEgressRevision: "5"
+CardText: "HTTPS only to 2 provider hosts (list bf19d2b1) by proxy; no network device; checked at start"
+DeniedIPv6Sentinel: 2001:db8::9
+DeniedSentinels: [10.0.0.9 100.64.0.9 169.254.0.9 172.16.0.9 192.0.0.19 192.168.0.9 198.18.0.9 168.63.129.16 192.0.2.1 198.51.100.9 203.0.113.9 192.0.2.53]
+DenyIPv4: [0.0.0.0/0]
+DenyIPv6: [::/0]
+EgressSignature: "provider-socket/1 tunnels=bf19d2b161296f4e"
+HasProxy: true
+Name: "provider-socket/1"
+NoDevice: true
+NoProxy: "127.0.0.1,localhost,::1"
+OutsideLoopback: 127.0.0.53:53
+PastaArgs: []
+Provable: true
+ProxyHostAddr: none
+ProxyHostPort: 0
+ProxyNSAddr: 127.0.0.1:21443
+ProxyNSPort: 21443
+ProxySocketDir: "/ataniq/egress"
+ProxySocketName: "egress.sock"
+ProxyURL: "http://127.0.0.1:21443"
+Ready: true
+RefusalProbe: "egress-refusal-check.invalid"
+RefusedTunnels: ["192.0.2.1:443" "egress-refusal-check.invalid:443" "api.anthropic.com:80"]
+ResolvConf: "nameserver 192.0.2.53\noptions timeout:1 attempts:1\n"
+SentinelPort: 9
+TunnelDigest: "bf19d2b161296f4e"
+TunnelHosts: ["api.anthropic.com" "platform.claude.com"]

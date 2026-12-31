@@ -18,6 +18,7 @@ docs/lead-intake.md
 docs/lead-mailbox.md
 docs/lead-sandbox.md
 docs/managed-provisioning.md
+docs/one-machine.md
 docs/push-request.md
 docs/qualification-codex.md
 docs/qualification-host.md
@@ -33,6 +34,7 @@ docs/terminal-qualification.md
 
 not ordinary directly in internal (a folder is one entry):
 internal/activation
+internal/agentegress
 internal/agentsession
 internal/appcontract
 internal/appmodel
@@ -53,6 +55,7 @@ internal/egressproxy
 internal/enrollment
 internal/exchange
 internal/genesis
+internal/holderctl
 internal/homeclient
 internal/homegate
 internal/homeproject
@@ -80,6 +83,7 @@ internal/leadrole
 internal/leadsandbox
 internal/leadunit
 internal/leadwire
+internal/localagent
 internal/managedinventory
 internal/managedprovision
 internal/marshaljson
@@ -94,6 +98,7 @@ internal/pushrequest
 internal/qr
 internal/renderbroker
 internal/sandboxfilter
+internal/sandboxforward
 internal/seatapp
 internal/seatgate
 internal/seatlink

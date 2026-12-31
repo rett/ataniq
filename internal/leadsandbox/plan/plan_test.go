@@ -72,6 +72,14 @@ func TestGolden(t *testing.T) {
 			o.WorkDir = "/home/lead"
 			return mustBuild(t, in, o)
 		}},
+		{"claude-user-no-device-clone", func(t *testing.T) *Plan {
+			in := noDevice(userMode(fixture(profile.Claude)))
+			return mustBuild(t, in, noDeviceOptions(t, in))
+		}},
+		{"claude-user-no-device-plain-folder", func(t *testing.T) *Plan {
+			in := noDevice(plainFolder(userMode(fixture(profile.Claude))))
+			return mustBuild(t, in, noDeviceOptions(t, in))
+		}},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

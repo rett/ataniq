@@ -1,0 +1,142 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"strings"
+
+	"ataniq/internal/localagent"
+)
+
+// Ataniq's own programs, besides this one.
+const (
+	probeProgram   = "ataniq-probe"
+	holderProgram  = "ataniq-holder"
+	egressProgram  = "ataniq-egress"
+	consoleProgram = "ataniq-console"
+)
+
+func (a *app) newAgent(name, folder string) error {
+	if err := localagent.CheckName(name); err != nil {
+		return err
+	}
+	tools, missing := a.prerequisites()
+	if len(missing) > 0 {
+		// When nothing else is missing, New finds the client itself.
+		if err := a.store.CheckClient(); err != nil {
+			missing = append(missing, "the client that the agent runs, which you install yourself.\n   "+err.Error())
+		}
+		var b strings.Builder
+		b.WriteString("this computer is not ready for an agent yet, and nothing was made. What is missing:\n")
+		for i, m := range missing {
+			fmt.Fprintf(&b, "\n%d. %s\n", i+1, m)
+		}
+		b.WriteString("\nThen run the same command again.")
+		return errors.New(b.String())
+	}
+	ag, err := a.store.New(name, folder, tools)
+	if errors.Is(err, localagent.ErrExists) {
+		return fmt.Errorf("%w: open it with: ataniq open %s, or choose another name", err, name)
+	}
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(a.out, `The agent %q is made. It is not running yet.
+
+Its folder:  %s
+Its client:  a copy of your %s, version %s, in
+             %s
+             taken from %s
+             SHA-256 %s
+
+Before you start it:
+- Treat the files it leaves in the folder like a download: look at them before
+  you open or run them.
+- Run no git command in the folder, not even in a repository of your own: it can
+  run the agent's commands outside the sandbox. To use the agent's commits, make
+  a copy with: git clone --no-local FOLDER COPY
+- The sandbox keeps the agent away from your other files. An agent that broke
+  out of it would reach all that your own account can reach.
+- Nobody outside the project has audited the sandbox.
+
+Start it with:  ataniq open %s
+`, ag.Name, printable(ag.Folder), ag.Inputs.Runtime, ag.ClientVersion,
+		printable(ag.Inputs.Sources.AgentInstall), printable(a.store.ClientFrom()), ag.ClientSHA256, ag.Name)
+	return nil
+}
+
+// prerequisites finds the programs of a start and names all that the machine
+// lacks but the client, each with what helps.
+func (a *app) prerequisites() (tools localagent.Tools, missing []string) {
+	lack := func(format string, args ...any) { missing = append(missing, fmt.Sprintf(format, args...)) }
+
+	var err error
+	if tools.Bwrap, err = a.host.Bwrap(); err != nil {
+		lack(`bubblewrap, the program that makes the sandbox.
+   Install the package "bubblewrap" of your system, for example:
+   sudo apt install bubblewrap`)
+	}
+	a.userNamespaces(tools.Bwrap, lack)
+	a.userSystemd(lack)
+	for _, name := range []string{probeProgram, holderProgram, egressProgram, consoleProgram} {
+		p, err := a.host.Program(name)
+		if err != nil {
+			lack(`%s, a part of Ataniq itself.
+   Install the package of Ataniq again.`, name)
+		}
+		if name == probeProgram {
+			tools.Probe = p
+		}
+	}
+	return tools, missing
+}
+
+// userNamespaces tries a sandbox when it can. The settings only explain a
+// failure: a system can allow bubblewrap alone.
+func (a *app) userNamespaces(bwrap string, lack func(string, ...any)) {
+	why := ""
+	if bwrap != "" {
+		err := a.host.TrySandbox(bwrap)
+		if err == nil {
+			return
+		}
+		why = "\n   bubblewrap says: " + printable(firstLine(err.Error()))
+	}
+	const what = "user namespaces, which the sandbox is built from. "
+	const keep = `
+   To keep it after a restart, write the setting into a file in /etc/sysctl.d.`
+	switch {
+	case a.host.Setting("user.max_user_namespaces") == "0":
+		lack(what+`Your system has turned them off.
+   Allow them with: sudo sysctl user.max_user_namespaces=15000%s%s`, keep, why)
+	case a.host.Setting("kernel.unprivileged_userns_clone") == "0":
+		lack(what+`Your system allows them to root only.
+   Allow them with: sudo sysctl kernel.unprivileged_userns_clone=1%s%s`, keep, why)
+	case bwrap == "":
+		// Without bubblewrap there is no trial, and no setting forbids it.
+	case a.host.Setting("kernel.apparmor_restrict_unprivileged_userns") == "1":
+		lack(what+`The AppArmor of your system keeps
+   bubblewrap from using them. Give bubblewrap its AppArmor profile:
+   sudo apt install apparmor-profiles
+   sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
+   sudo systemctl reload apparmor%s`, why)
+	default:
+		lack(what+`A trial sandbox failed.
+   A container or a hardened kernel can forbid them: use an ordinary Linux
+   system, or ask who runs this one to allow user namespaces.%s`, why)
+	}
+}
+
+func (a *app) userSystemd(lack func(string, ...any)) {
+	switch v, err := a.units.Version(); {
+	case err != nil:
+		lack(`a systemd of your own login, which runs the agent in the background.
+   Log in to this computer in the ordinary way, not through su or sudo. On
+   Debian and Ubuntu it needs the packages "libpam-systemd" and
+   "dbus-user-session": install them, log out and log in again.
+   (%s)`, printable(err.Error()))
+	case v < minSystemd:
+		lack(`a newer systemd: yours is version %d, and Ataniq needs %d or later.
+   Update your system to a release that has it.`, v, minSystemd)
+	}
+}

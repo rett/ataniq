@@ -47,6 +47,9 @@ type layout struct {
 
 // layout computes the layout for the current window and zoom state.
 func (m *Model) layout() layout {
+	if m.agentOn() {
+		return m.agentLayout()
+	}
 	var l layout
 	if m.width < MinCols || m.height < MinRows {
 		return l

@@ -2,6 +2,7 @@ package assert
 
 import (
 	"fmt"
+	"slices"
 
 	"ataniq/internal/leadsandbox/profile"
 	"ataniq/internal/leadsandbox/sandboxnet"
@@ -51,6 +52,10 @@ type HostFacts struct {
 	// required for the identity mode that shows one (IdentityMode.UserPlaces)
 	// and refused for every other. It is never the host's own.
 	MachineID string
+	// OpenDescriptors are the descriptors above 2 that the plan leaves open for
+	// the probe, its report channel and its release channel: required for a
+	// network policy without a device and refused for every other.
+	OpenDescriptors []int
 	// Optional, ConnectTimeoutMS and ResolveTimeoutMS go to the spec as they
 	// are.
 	Optional         []int
@@ -60,8 +65,9 @@ type HostFacts struct {
 
 // NewSpec builds the spec for a profile's inputs, the environment the process
 // inside is expected to have and the host's facts: the digest, the runtime,
-// the other runtime's config folder inside, the tree and its three read-only
-// git paths, the managed-settings path, the places of the managed instruction
+// the other runtime's config folder inside, the tree, its kind when it is a
+// plain folder, its three read-only git paths where the profile covers them,
+// the managed-settings path, the places of the managed instruction
 // file and skills where the profile has them, and whether a seccomp filter is
 // expected come from the inputs. The result is validated. The owner and holder
 // paths whose identities the caller collected are the spec's OwnerPaths and
@@ -125,6 +131,7 @@ func NewSpec(in profile.Inputs, env []profile.EnvVar, h HostFacts) (Spec, error)
 		MachineID:           h.MachineID,
 		QargiRecords:        SpecRecords(in),
 
+		OpenDescriptors:  slices.Sorted(slices.Values(h.OpenDescriptors)),
 		Optional:         append([]int(nil), h.Optional...),
 		ConnectTimeoutMS: h.ConnectTimeoutMS,
 		ResolveTimeoutMS: h.ResolveTimeoutMS,
@@ -132,8 +139,15 @@ func NewSpec(in profile.Inputs, env []profile.EnvVar, h HostFacts) (Spec, error)
 	for _, e := range env {
 		s.Env = append(s.Env, EnvEntry{Name: e.Name, Value: e.Value})
 	}
-	for _, rel := range profile.GitReadOnlyRel() {
-		s.GitReadOnly = append(s.GitReadOnly, s.Tree+"/"+rel)
+	if in.PlainWorkspace() {
+		s.Workspace = in.Workspace
+	}
+	// Empty and not nil, so that the spec says "none" and not null.
+	s.GitReadOnly = []string{}
+	if in.HasGitRows() {
+		for _, rel := range profile.GitReadOnlyRel() {
+			s.GitReadOnly = append(s.GitReadOnly, s.Tree+"/"+rel)
+		}
 	}
 	if err := s.Validate(); err != nil {
 		return Spec{}, err

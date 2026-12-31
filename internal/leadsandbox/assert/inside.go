@@ -36,10 +36,13 @@ const (
 // MountID, Identity, DirEmpty, DirNames, Environ, Dial, LookupHost, Writable
 // and, for assertion 12 of a policy that limits, SendDatagram and
 // VsockConnect, and of a policy with an egress proxy also RawSocket and Ask of
-// EgressSystem. Ask is the one way it sends bytes on a connection: one request
-// each to the policy's egress proxy, on loopback. A check that cannot be made
-// is not-checked, with the reason. The probe never issues TIOCSTI: assertion 5
-// reads the sysctl and the seccomp mode of the process.
+// EgressSystem, and of a policy without a network device RawSocket and the
+// AskSocket of SocketSystem. Ask and AskSocket are the only ways it sends bytes
+// on a connection: one request each to the policy's egress proxy. A check that
+// cannot be made is not-checked, with the reason. Assertion 5 reads the sysctl
+// and the seccomp mode of the process. The probe issues TIOCSTI only under a
+// policy without a network device, and only on descriptor -1, which no terminal
+// can be.
 //
 // The spec should have passed Validate (DecodeSpec does it). If it has not,
 // every result is not-checked, with the refusal as the reason.
@@ -209,8 +212,14 @@ func (c *checker) readOnly(t *tally, what, path string) {
 }
 
 // 1. The attach and control sockets and the holder's state are not visible.
+// Under a policy without a network device no descriptor but the listed ones is
+// open either. That is asked first, so that a long detail never hides it.
 func (c *checker) holderHidden() Result {
 	var t tally
+	descriptors := ""
+	if c.spec.noDevice() {
+		descriptors = c.openDescriptors(&t)
+	}
 	for _, p := range c.spec.HolderPaths {
 		c.mustBeAbsent(&t, "holder path", p)
 	}
@@ -228,8 +237,8 @@ func (c *checker) holderHidden() Result {
 		}
 	}
 	checked := c.identities(&t, mounts)
-	return t.result(1, fmt.Sprintf("none of %d holder paths exists; none of %d mounts mentions any of %d substrings; %d identities of mount points and of the lead's folders are none of the %d forbidden",
-		len(c.spec.HolderPaths), len(mounts), len(c.spec.MountSubstrings), checked, len(c.spec.ForbiddenIdentities)))
+	return t.result(1, fmt.Sprintf("none of %d holder paths exists; none of %d mounts mentions any of %d substrings; %d identities of mount points and of the lead's folders are none of the %d forbidden%s",
+		len(c.spec.HolderPaths), len(mounts), len(c.spec.MountSubstrings), checked, len(c.spec.ForbiddenIdentities), descriptors))
 }
 
 // identities is the check of assertion 1 by identity: the identity of each
@@ -809,7 +818,13 @@ func readSeccomp(sys System) (seccompState, error) {
 // blocked. With a filter in the profile, the process must carry one
 // (Seccomp: 2). That is all the probe can see from inside: it does not verify
 // which filter it is, and the detail says so.
+//
+// Under a policy without a network device the filter must also show that it
+// refuses TIOCSTI (filterRefusesTIOCSTI).
 func (c *checker) tiocsti() Result {
+	if c.spec.noDevice() {
+		return c.filterRefusesTIOCSTI()
+	}
 	if c.spec.SeccompExpected {
 		st, err := readSeccomp(c.sys)
 		switch {
@@ -828,6 +843,31 @@ func (c *checker) tiocsti() Result {
 		return result(5, StatusNotChecked, "%s", detail)
 	}
 	return result(5, StatusFailed, "%s, and the profile names no seccomp filter: a filter that something else loaded is not evidence that TIOCSTI is blocked", detail)
+}
+
+// filterRefusesTIOCSTI is assertion 5 under a policy without a network device:
+// a filter is loaded, and it answers TIOCSTI on descriptor -1 with EPERM. The
+// kernel itself looks the descriptor up first and answers EBADF, whatever the
+// sysctl says, so EPERM can only be the filter's.
+func (c *checker) filterRefusesTIOCSTI() Result {
+	st, err := readSeccomp(c.sys)
+	switch {
+	case err != nil:
+		return result(5, StatusNotChecked, "the policy needs a seccomp filter and %s cannot be read: %v", procStatus, err)
+	case st.Mode != 2:
+		return result(5, StatusFailed, "the policy needs a seccomp filter and Seccomp: is %d, not 2", st.Mode)
+	}
+	ss, ok := c.sys.(SocketSystem)
+	if !ok {
+		return result(5, StatusNotChecked, "a seccomp filter is loaded (%s), and the system cannot ask it for TIOCSTI", st.describe())
+	}
+	switch err := ss.TIOCSTINowhere(); {
+	case err == nil:
+		return result(5, StatusFailed, "TIOCSTI on descriptor -1 was not refused")
+	case !errors.Is(err, syscall.EPERM):
+		return result(5, StatusFailed, "TIOCSTI on descriptor -1 was not refused with EPERM, so the filter lets it through: %v", err)
+	}
+	return result(5, StatusOK, "a seccomp filter is loaded (%s) and refuses TIOCSTI on descriptor -1 with EPERM", st.describe())
 }
 
 // 6. The owner's folders and the other runtime's config folder do not exist.
@@ -886,18 +926,27 @@ func (c *checker) otherConfig(t *tally, note *string) {
 		"a folder the lead made itself is not a failure of the boundary", dir)
 }
 
-// 7. The tree is the lead's own clone and its three git paths are read-only.
+// 7. The tree is the lead's own clone and its three git paths are read-only. For
+// a plain folder the three are asked in the same way when the spec claims them,
+// and otherwise there is no .git (noGit).
 func (c *checker) treeGit() Result {
 	var t tally
 	git := c.spec.Tree + "/.git"
+	missing, notFolder := ": the tree is not a clone", ": the tree is not the lead's own clone"
+	if c.spec.Workspace == profile.WorkspacePlain {
+		if len(c.spec.GitReadOnly) == 0 {
+			return c.noGit(git)
+		}
+		missing, notFolder = ", though the start covers its config, hooks and info", ""
+	}
 	info, err := c.sys.Lstat(git)
 	switch {
 	case absent(err):
-		t.fail("%q does not exist: the tree is not a clone", git)
+		t.fail("%q does not exist%s", git, missing)
 	case err != nil:
 		t.skip("%q: %v", git, err)
 	case !info.IsDir():
-		t.fail("%q is %s, not a folder: the tree is not the lead's own clone", git, info.Describe())
+		t.fail("%q is %s, not a folder%s", git, info.Describe(), notFolder)
 	}
 	wantDir := []bool{false, true, true} // .git/config, .git/hooks, .git/info
 	for i, p := range c.spec.GitReadOnly {
@@ -916,6 +965,29 @@ func (c *checker) treeGit() Result {
 		c.readOnly(&t, "git path", p)
 	}
 	return t.result(7, fmt.Sprintf("%q is a folder and its config, hooks and info are read-only", git))
+}
+
+// noGit is assertion 7 for a plain folder of which the spec claims no .git: the
+// folder is there and holds none. One of any type that is there now came after
+// the start was planned, and nothing read-only covers it.
+func (c *checker) noGit(git string) Result {
+	var t tally
+	switch info, err := c.sys.Lstat(c.spec.Tree); {
+	case absent(err):
+		t.fail("%q does not exist", c.spec.Tree)
+	case err != nil:
+		t.skip("%q: %v", c.spec.Tree, err)
+	case !info.IsDir():
+		t.fail("%q is %s, not a folder", c.spec.Tree, info.Describe())
+	}
+	switch info, err := c.sys.Lstat(git); {
+	case absent(err):
+	case err != nil:
+		t.skip("%q: cannot tell whether it exists: %v", git, err)
+	default:
+		t.fail("%q is %s, but the start was made for a folder without one: nothing read-only covers it", git, info.Describe())
+	}
+	return t.result(7, fmt.Sprintf("%q is a plain folder without a .git, and the start claims no read-only path in it", c.spec.Tree))
 }
 
 // 8. The managed-settings file is present and read-only, and contains the
