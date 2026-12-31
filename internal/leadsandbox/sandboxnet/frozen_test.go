@@ -23,7 +23,7 @@ import (
 	"testing"
 )
 
-var frozenPolicies = []PolicyName{PolicyOpen, PolicyDropLocal, PolicyProviderOnly1, PolicyProviderOnly}
+var frozenPolicies = []PolicyName{PolicyOpen, PolicyDropLocal, PolicyProviderOnly1, PolicyProviderOnly, PolicyProviderSocket}
 
 // frozenFile is the golden of a policy: its name with "/" replaced by "_".
 func frozenFile(name PolicyName) string {
@@ -164,7 +164,7 @@ func TestFrozenPoliciesKeepTheirValues(t *testing.T) {
 // a golden of testdata/frozen, so that golden may lack their lines. A new
 // accessor is listed here, or its line is added to each golden; no other
 // change of a golden passes.
-var accessorsAfterTheGoldens = []string{}
+var accessorsAfterTheGoldens = []string{"NoDevice", "ProxySocketDir", "ProxySocketName"}
 
 func mustRender(t *testing.T, name PolicyName) string {
 	t.Helper()
