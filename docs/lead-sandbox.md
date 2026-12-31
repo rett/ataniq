@@ -1132,14 +1132,15 @@ Qargi records are read-write by design, below `/ataniq` too.
 the lead's own clone, as described above. `plain-folder` is an ordinary folder of
 the user at a place the user chose, outside the state root, with or without a
 `.git`. Only this input chooses the kind: a clone that has lost its `.git` is
-still a clone, and is refused. **No program selects the plain kind yet.** It is
-library code and its tests.
+still a clone, and is refused. Only the [one-machine mode](one-machine.md) selects
+the plain kind.
 
 `profile.Inputs.Folder` gives the folder, the user's home folder and Ataniq's
 runtime and settings folders. `profile.PlainFolder.CheckPlace` refuses:
 
 - the home folder and every folder above it;
-- a folder whose path below the home has a component that starts with a dot;
+- a folder whose path has a component that starts with a dot (for a folder in the
+  home, only the part below the home counts);
 - Ataniq's state root, runtime folder and settings folder, and every folder in
   or above one of them;
 - a system folder (`/etc`, `/usr`, `/var`, `/run`, `/opt` and the like) and
@@ -1531,7 +1532,7 @@ a unit of its own: see
 
 Under the policy `provider-socket/1` no pasta runs and `--share-net` is not passed,
 so `--unshare-all` gives the sandbox a network namespace that has loopback only.
-**No program selects this policy yet.** It is library code and its tests.
+Only the [one-machine mode](one-machine.md) selects this policy.
 
 The one way out is the socket of an egress proxy that serves this agent alone.
 `profile.Inputs.EgressSocketDir` names its folder on the host. The folder is bound

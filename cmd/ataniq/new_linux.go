@@ -22,7 +22,8 @@ func (a *app) newAgent(name, folder string) error {
 	}
 	tools, missing := a.prerequisites()
 	if len(missing) > 0 {
-		// When nothing else is missing, New finds the client itself.
+		// When nothing else is missing, New finds the client itself. It can ask the
+		// program for its version, and this cannot.
 		if err := a.store.CheckClient(); err != nil {
 			missing = append(missing, "the client that the agent runs, which you install yourself.\n   "+err.Error())
 		}
@@ -58,10 +59,10 @@ Before you start it:
 - The sandbox keeps the agent away from your other files. An agent that broke
   out of it would reach all that your own account can reach.
 - Nobody outside the project has audited the sandbox.
-
-Start it with:  ataniq open %s
 `, ag.Name, printable(ag.Folder), ag.Inputs.Runtime, ag.ClientVersion,
-		printable(ag.Inputs.Sources.AgentInstall), printable(a.store.ClientFrom()), ag.ClientSHA256, ag.Name)
+		printable(ag.Inputs.Sources.AgentInstall), printable(a.store.ClientFrom()), ag.ClientSHA256)
+	a.untested(ag)
+	fmt.Fprintf(a.out, "\nStart it with:  ataniq open %s\n", ag.Name)
 	return nil
 }
 
@@ -116,15 +117,31 @@ func (a *app) userNamespaces(bwrap string, lack func(string, ...any)) {
 		// Without bubblewrap there is no trial, and no setting forbids it.
 	case a.host.Setting("kernel.apparmor_restrict_unprivileged_userns") == "1":
 		lack(what+`The AppArmor of your system keeps
-   bubblewrap from using them. Give bubblewrap its AppArmor profile:
-   sudo apt install apparmor-profiles
-   sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
-   sudo systemctl reload apparmor%s`, why)
+   bubblewrap from using them. Give bubblewrap its AppArmor profile:%s
+   sudo systemctl reload apparmor%s`, a.appArmorProfile(), why)
 	default:
 		lack(what+`A trial sandbox failed.
    A container or a hardened kernel can forbid them: use an ordinary Linux
    system, or ask who runs this one to allow user namespaces.%s`, why)
 	}
+}
+
+// appArmorProfile is what brings the profile that lets bubblewrap make user
+// namespaces to its place. Systems have it in place, as an extra, or have lost
+// the file that came with AppArmor.
+func (a *app) appArmorProfile() string {
+	const (
+		name  = "bwrap-userns-restrict"
+		place = "/etc/apparmor.d/"
+		extra = "/usr/share/apparmor/extra-profiles/"
+	)
+	switch {
+	case a.host.Exists(place + name):
+		return ""
+	case a.host.Exists(extra + name):
+		return "\n   sudo cp " + extra + name + " " + place
+	}
+	return "\n   sudo apt install --reinstall -o Dpkg::Options::=--force-confmiss apparmor"
 }
 
 func (a *app) userSystemd(lack func(string, ...any)) {

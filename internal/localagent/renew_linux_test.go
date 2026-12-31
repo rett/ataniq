@@ -16,22 +16,32 @@ import (
 
 var errStop = errors.New("ended here")
 
-// version is one version of Ataniq: it has its own client, settings and
-// revision.
+// version is one version of Ataniq: it was tested with a client of its own, and
+// has its own settings and revision.
 func (f *fixture) version(n int) *Store {
 	f.t.Helper()
 	s := f.open()
 	s.revision = n
 	data := f.clientOf(n)
-	s.pin = pin{fmt.Sprintf("9.9.%d", n), sum([]byte(data))}
+	s.tested = []pin{{fmt.Sprintf("9.9.%d", n), sum([]byte(data))}}
 	s.client.Settings = bytes.Replace(s.client.Settings, []byte("{"), fmt.Appendf(nil, `{"ofRevision": %d,`, n), 1)
 	return s
 }
 
 func (f *fixture) clientOf(n int) string { return fmt.Sprintf("\x7fELF the client %d\n", n) }
 
-// install puts the client of a version into the user's PATH.
-func (f *fixture) install(n int) { f.write(f.exe, f.clientOf(n), 0o755) }
+// install puts the client of a version into the user's PATH, as the provider's
+// installer does: a file with the version for its name, and a link to it.
+func (f *fixture) install(n int) { f.installAs(fmt.Sprintf("9.9.%d", n), f.clientOf(n)) }
+
+func (f *fixture) installAs(name, data string) {
+	f.t.Helper()
+	f.exe = f.base + "/opt/versions/" + name
+	f.write(f.exe, data, 0o755)
+	link := f.home + "/bin/" + theClient().Program
+	f.remove(link)
+	f.link(f.exe, link)
+}
 
 // older is the agent "notes" as the version 1 wrote it, with every file other
 // than the later versions write it, that has run and been signed in to. The
@@ -150,10 +160,16 @@ func (f *fixture) kept() map[string]string {
 	return out
 }
 
-// isOf checks that the agent is whole and what the store's version writes.
+// isOf checks that the agent is whole and what the store's version writes, with
+// the client that this version was tested with.
 func (f *fixture) isOf(s *Store, got Agent) {
 	f.t.Helper()
-	want, r, files, err := s.compose("notes", f.home+"/notes", false, f.tools)
+	f.isWith(s, got, s.tested[0])
+}
+
+func (f *fixture) isWith(s *Store, got Agent, client pin) {
+	f.t.Helper()
+	want, r, files, err := s.compose("notes", f.home+"/notes", false, client, f.tools)
 	if err != nil {
 		f.t.Fatal(err)
 	}
@@ -180,7 +196,7 @@ func TestRenew(t *testing.T) {
 	kept := f.kept()
 	s := f.version(2)
 	places, err := s.Load("notes")
-	refused(t, err, "9.9.1", "9.9.2", "brought up to date")
+	refused(t, err, "another version of Ataniq", "brought up to date")
 	if !errors.Is(err, ErrOutdated) {
 		t.Fatalf("Load says %v", err)
 	}
@@ -260,10 +276,11 @@ func TestRenewOfMovedProgramsHealsNothing(t *testing.T) {
 	same(t, "after the refusal", f.everything(f.home), before)
 }
 
-// Each of these alone makes an agent outdated.
+// Each of these alone makes an agent outdated, but for the client: with that a
+// Renew brings it up to date without being told to.
 func TestRenewOfOneDifference(t *testing.T) {
 	for name, change := range map[string]func(old *Store){
-		"the client":   func(old *Store) { old.pin = pin{"9.9.1", sum([]byte("\x7fELF the client 1\n"))} },
+		"the client":   func(old *Store) { old.tested = []pin{{"9.9.1", sum([]byte("\x7fELF the client 1\n"))}} },
 		"the settings": func(old *Store) { old.client.Settings = theClient().Settings },
 		"the revision": func(old *Store) { old.revision = 1 },
 	} {
@@ -280,7 +297,7 @@ func TestRenewOfOneDifference(t *testing.T) {
 			}
 			f.install(2)
 			s := f.version(2)
-			if _, err := s.Load("notes"); !errors.Is(err, ErrOutdated) {
+			if _, err := s.Load("notes"); errors.Is(err, ErrOutdated) != (name != "the client") {
 				t.Fatalf("Load says %v", err)
 			}
 			got, err := s.Renew("notes", f.tools)
@@ -457,27 +474,31 @@ func TestInterruptedRenewHealsNothing(t *testing.T) {
 	refused(t, err, "settings.json is not what Ataniq wrote")
 }
 
+// A new version of Ataniq comes, and the user's client has not become newer or is
+// gone: the agent is brought up to date with the client that it has.
 func TestRenewWithoutTheClient(t *testing.T) {
-	f := newFixture(t)
-	f.older()
-	f.install(1)
-	before := f.everything(f.home)
-	s := f.version(2)
-	_, err := s.Renew("notes", f.tools)
-	refused(t, err, "version 9.9.2 only", "Install version 9.9.2")
-	same(t, "after the refusal", f.everything(f.home), before)
-
-	// The copy that another agent brought is enough.
-	f.install(2)
-	if _, err := s.New("other", "", f.tools); err != nil {
-		t.Fatal(err)
+	first := pin{"9.9.1", sum([]byte("\x7fELF the client 1\n"))}
+	for name, change := range map[string]func(f *fixture){
+		"the same":      func(f *fixture) { f.install(1) },
+		"gone":          func(f *fixture) { f.remove(f.exe) },
+		"no program":    func(f *fixture) { f.write(f.exe, "text", 0o755) },
+		"not a version": func(f *fixture) { f.write(f.exe, "\x7fELF other", 0o755) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.older()
+			change(f)
+			kept := f.kept()
+			s := f.version(2)
+			got, err := s.Renew("notes", f.tools)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f.isWith(s, got, first)
+			same(t, "after the renewal", f.kept(), kept)
+			f.wantCopies(name, "9.9.1")
+		})
 	}
-	f.remove(f.exe)
-	got, err := s.Renew("notes", f.tools)
-	if err != nil {
-		t.Fatal(err)
-	}
-	f.isOf(s, got)
 }
 
 // A version can write a file that the older one did not have.

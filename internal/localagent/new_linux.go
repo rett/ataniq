@@ -39,7 +39,9 @@ func (s *Store) New(name, folder string, tools Tools) (Agent, error) {
 	if err := s.place(folder).CheckPlace(path.Dir(s.state)); err != nil {
 		return Agent{}, placeErr(folder, err)
 	}
-	a, r, files, err := s.compose(name, folder, hasGit(folder), tools)
+	// The client is looked for last, because that takes time. What is needed of the
+	// agent before is the same with every client.
+	a, _, _, err := s.compose(name, folder, hasGit(folder), s.tested[0], tools)
 	if err != nil {
 		return Agent{}, err
 	}
@@ -66,11 +68,24 @@ func (s *Store) New(name, folder string, tools Tools) (Agent, error) {
 	if err := s.free(t, name, folder); err != nil {
 		return Agent{}, err
 	}
-	src, err := s.findClient()
+	m := &memory{}
+	no, err := s.barred(t)
 	if err != nil {
 		return Agent{}, err
 	}
-	defer src.Close()
+	own, err := s.findClient(no, tools, m)
+	if err != nil {
+		return Agent{}, err
+	}
+	defer own.file.Close()
+	if err := s.clash(t, own); err != nil {
+		return Agent{}, err
+	}
+	s.clientFrom = own.name
+	a, r, files, err := s.compose(name, folder, hasGit(folder), own.pin, tools)
+	if err != nil {
+		return Agent{}, err
+	}
 	if makeFolder {
 		if err := makeEmpty(folder); err != nil {
 			return Agent{}, err
@@ -86,7 +101,7 @@ func (s *Store) New(name, folder string, tools Tools) (Agent, error) {
 	if err := a.CheckFolder(); err != nil {
 		return Agent{}, err
 	}
-	if err := s.client.install(t, src, s.pin); err != nil {
+	if err := s.client.install(t, own); err != nil {
 		return Agent{}, err
 	}
 	if err := s.step("client"); err != nil {
@@ -103,7 +118,11 @@ func (s *Store) New(name, folder string, tools Tools) (Agent, error) {
 	if err := a.checkInputs(); err != nil {
 		return Agent{}, err
 	}
-	return a, s.commit(t, r)
+	if err := s.commit(t, r); err != nil {
+		return Agent{}, err
+	}
+	s.keep(t, m)
+	return a, nil
 }
 
 // throughHome names a folder in the home by the home's real path, for a machine

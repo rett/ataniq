@@ -36,7 +36,7 @@ const (
 	// checksLine says what a holder that answers has passed: it gives the agent
 	// free only when every check but the tenth is good, and the tenth asks for
 	// an audit that nobody has made.
-	checksLine = "11 checks passed; 1 not made: nobody outside the project has audited this sandbox"
+	checksLine = "All 11 checks of the sandbox passed, but nobody outside the project has audited it"
 )
 
 var (
@@ -196,9 +196,10 @@ func (a *app) await(ctx context.Context, ag localagent.Agent, epoch uint64, limi
 	}
 }
 
-// renew brings an agent up to date that another version of Ataniq made, or that
-// remembers bubblewrap or Ataniq's probe at another place than today's. The caller
-// has the agent's lock, and no holder runs.
+// renew brings an agent up to date that another version of Ataniq made, that
+// remembers bubblewrap or Ataniq's probe at another place than today's, or whose
+// client is older than the user's own. The caller has the agent's lock, and no
+// holder runs.
 func (a *app) renew(ag localagent.Agent, outdated bool) (localagent.Agent, error) {
 	bwrap, err := a.host.Bwrap()
 	if err != nil {
@@ -209,18 +210,33 @@ func (a *app) renew(ag localagent.Agent, outdated bool) (localagent.Agent, error
 		return ag, fmt.Errorf("%s, a part of Ataniq itself, is missing: install the package of Ataniq again", probeProgram)
 	}
 	tools := localagent.Tools{Bwrap: bwrap, Probe: probe}
-	if !outdated && !ag.Moved(tools) {
-		return ag, nil
+	moved, had := !outdated && ag.Moved(tools), ag.ClientVersion
+	if newer := a.store.HasNewerClient(ag, tools); outdated || moved || newer {
+		if ag, err = a.store.Renew(ag.Name, tools); err != nil {
+			return ag, err
+		}
 	}
-	ag, err = a.store.Renew(ag.Name, tools)
 	switch {
-	case err != nil:
 	case outdated:
 		fmt.Fprintf(a.out, "%q was made with another version of Ataniq and is up to date now. Its folder and its sign-in are as they were.\n", ag.Name)
-	default:
+	case moved:
 		fmt.Fprintf(a.out, "The programs of Ataniq or bubblewrap have moved, and %q uses them from their new place now. Its folder and its sign-in are as they were.\n", ag.Name)
 	}
-	return ag, err
+	if ag.ClientVersion != had {
+		fmt.Fprintf(a.out, "%q uses version %s of the client now, as you do. Before, it was %s.\n", ag.Name, ag.ClientVersion, had)
+		a.untested(ag)
+	} else if why := a.store.ClientProblem(); why != nil {
+		fmt.Fprintf(a.out, "%q keeps version %s of its client: %s.\n", ag.Name, had, visible(why.Error(), ""))
+	}
+	return ag, nil
+}
+
+// untested says when Ataniq was not tested with the client of the agent. It is for
+// the moment when the agent gets the client.
+func (a *app) untested(ag localagent.Agent) {
+	if !a.store.Tested(ag) {
+		fmt.Fprintf(a.out, "Ataniq was not tested with version %s of the client. Its sandbox is checked at every start, as always, so you can go on.\n", ag.ClientVersion)
+	}
 }
 
 // renewGit fits the agent to a .git that came, went or was made anew, as renew
@@ -271,11 +287,11 @@ func (a *app) start(ctx context.Context, ag localagent.Agent, outdated bool, pro
 		}
 		return 0, fmt.Errorf("the agent %q did not start, because %w; %s. Try again with: ataniq open %s", ag.Name, err, left, ag.Name)
 	}
-	until, linger := "", ""
+	until, linger := " or you", ""
 	if !a.host.Lingers() {
-		until, linger = "log out or ", " To let it go on after a logout: loginctl enable-linger"
+		until, linger = ", you log out, or you", " To let it go on after a logout: loginctl enable-linger"
 	}
-	fmt.Fprintf(a.out, "%s.\n%q runs until you %stype: ataniq stop %s.%s\n", checksLine, ag.Name, until, ag.Name, linger)
+	fmt.Fprintf(a.out, "%s.\n%q runs until the computer restarts%s type: ataniq stop %s.%s\n", checksLine, ag.Name, until, ag.Name, linger)
 	if epoch == 1 {
 		fmt.Fprintln(a.out, "The first time, sign in on the client's own screen.")
 	}

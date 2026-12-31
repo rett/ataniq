@@ -36,10 +36,13 @@ type Store struct {
 	rawHome  string // the home as the environment names it
 	pathList string
 	client   client
-	pin      pin
+	tested   []pin
 	revision int
-	// clientFrom is the file that findClient found, in words.
+	askLimit time.Duration
+	// clientFrom is the file that New took for the client, in words.
 	clientFrom string
+	// clientProblem: see ClientProblem.
+	clientProblem error
 	// step is called after each step of a change, and an error ends it there.
 	// Only a test sets it.
 	step func(string) error
@@ -49,7 +52,7 @@ type Store struct {
 func Open(getenv func(string) string) (*Store, error) {
 	s := &Store{
 		rawHome: path.Clean(getenv("HOME")), pathList: getenv("PATH"),
-		client: theClient(), pin: pin{pinVersion, pinSHA256}, revision: revision,
+		client: theClient(), tested: testedClients(), revision: revision, askLimit: askLimit,
 		step: func(string) error { return nil },
 	}
 	if !path.IsAbs(s.rawHome) {
@@ -130,7 +133,7 @@ func (s *Store) lock(t *tree) (*os.File, error) {
 		}
 		if time.Now().After(end) {
 			f.Close()
-			return nil, refuse(err, "another command is still making an agent: try again when it is done")
+			return nil, refuse(err, "another ataniq command is still at work on the agents: try again when it is done")
 		}
 	}
 }
@@ -155,6 +158,8 @@ type record struct {
 	// hold off a program that wants to change the record.
 	Seal string `json:"seal,omitempty"`
 }
+
+func (r record) client() pin { return pin{r.ClientVersion, r.ClientSHA256} }
 
 // notThere stands in Files for a file that may be missing.
 const notThere = ""

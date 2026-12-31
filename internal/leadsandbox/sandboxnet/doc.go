@@ -61,7 +61,7 @@
 // the host, so [CheckPortFloor] refuses it. Who can reach the socket on the
 // host is a matter of the folder's permissions, which this package does not
 // set or check. This package only says what the policy is: it starts no
-// forwarder and no proxy, and no start selects the policy yet.
+// forwarder and no proxy. Only a start of the one-machine mode selects it.
 //
 // The -T word follows passt(1) of pasta 2026_10_02.cba3570:
 //

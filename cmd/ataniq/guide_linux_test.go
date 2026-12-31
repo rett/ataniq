@@ -71,7 +71,7 @@ func TestGuideIsShort(t *testing.T) {
 	if n := len(strings.Fields(g.text)); n >= 1200 {
 		t.Errorf("the guide has %d words, want fewer than 1200", n)
 	}
-	if want := "in version " + builtInPin + "."; !strings.Contains(oneLine(g.text), want) {
+	if want := "in version " + builtInPin + " or newer."; !strings.Contains(oneLine(g.text), want) {
 		t.Errorf("the guide does not say %q", want)
 	}
 }
@@ -144,12 +144,35 @@ var guideMessages = map[string]func(t *testing.T) said{
 	},
 	"another client": func(t *testing.T) said {
 		m := newMachine(t)
-		m.installClient(clientData + "later")
+		m.installClient(clientData + "other")
 		p := m.base + "/bin/" + program(t)
-		if err := errors.Join(os.Rename(p, m.base+"/99.0.1"), os.Symlink(m.base+"/99.0.1", p)); err != nil {
+		if err := errors.Join(os.Rename(p, m.base+"/1.0.1"), os.Symlink(m.base+"/1.0.1", p)); err != nil {
 			t.Fatal(err)
 		}
 		return m.refused([]string{"new", "notes"})
+	},
+	"a client without a version": func(t *testing.T) said {
+		m := newMachine(t)
+		m.installClient(clientData + "other")
+		m.clientSays("hello")
+		return m.refused([]string{"new", "notes"})
+	},
+	"a changed client": func(t *testing.T) said {
+		m := newMachine(t)
+		m.installClient(clientData + "other")
+		return m.refused([]string{"new", "notes"})
+	},
+	"an updated client": func(t *testing.T) said {
+		m := made(t)
+		m.installClient(clientData + "other")
+		m.clientSays("99.0.1")
+		return m.ok("open", "notes")
+	},
+	"an untested client": func(t *testing.T) said {
+		m := newMachine(t)
+		m.installClient(clientData + "other")
+		m.clientSays("99.0.1")
+		return m.ok("new", "notes")
 	},
 	"the home": func(t *testing.T) said {
 		m := newMachine(t)
@@ -242,6 +265,7 @@ func TestGuideWords(t *testing.T) {
 	names := []string{
 		"ataniq", "notes", "bubblewrap", "su", "sudo", "PATH", "XDG_STATE_HOME", "ataniq/local",
 		"~/ataniq/notes", ".git/config", ".git/hooks", "git status", "git clone --no-local",
+		"loginctl disable-linger", "/logout", "sudo apt remove ataniq",
 		`Ctrl+\`, "q", "?", "PgUp", "Esc", "Shift", // TestEndToEndParts and the console's tests press them
 	}
 	for _, span := range readGuide(t).spans {

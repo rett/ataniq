@@ -90,7 +90,14 @@ type usageError string
 
 func (e usageError) Error() string { return string(e) }
 
+// ignoreQuit drops the signal of Ctrl+\, the key that a window of an agent begins
+// its commands with. Pressed before the window is there, it would end this
+// program with a trace of its goroutines. The console gets the usual signals
+// back, as every program that is started or takes this one's place.
+func ignoreQuit() { signal.Notify(make(chan os.Signal, 1), syscall.SIGQUIT) }
+
 func main() {
+	ignoreQuit()
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	a := &app{
 		in: os.Stdin, out: os.Stdout, errout: os.Stderr, getenv: os.Getenv, uid: os.Geteuid(),
@@ -111,7 +118,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 		fmt.Fprintf(a.errout, "ataniq: %s\n\n%s", usage, usageText)
 		return exitUsage
 	}
-	fmt.Fprintf(a.errout, "ataniq: %v\n", err)
+	fmt.Fprintf(a.errout, "ataniq: %s\n", visible(err.Error(), "\n"))
 	return exitFail
 }
 

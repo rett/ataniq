@@ -16,11 +16,11 @@ func TestRevision(t *testing.T) {
 	s := &Store{
 		home: "/home/user", rawHome: "/home/user", state: "/home/user/.local/state/ataniq/local",
 		runtime: "/run/user/1000/ataniq", config: "/home/user/.config/ataniq",
-		client: theClient(), pin: pin{pinVersion, pinSHA256},
+		client: theClient(),
 	}
 	var all strings.Builder
 	for _, git := range []bool{false, true} {
-		_, r, _, err := s.compose("notes", "/home/user/notes", git, Tools{Bwrap: "/usr/bin/bwrap", Probe: "/usr/lib/ataniq/ataniq-probe"})
+		_, r, _, err := s.compose("notes", "/home/user/notes", git, pin{pinVersion, pinSHA256}, Tools{Bwrap: "/usr/bin/bwrap", Probe: "/usr/lib/ataniq/ataniq-probe"})
 		if err != nil {
 			t.Fatal(err)
 		}
