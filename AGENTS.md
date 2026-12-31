@@ -6,18 +6,18 @@ Project: [README.md](README.md). Workflow: [CONTRIBUTING.md](CONTRIBUTING.md).
 
 - Install Git, Make, a POSIX shell, grep, flock, python3 and a Go driver with toolchain selection (Go 1.21+). The exact pin is only in `.go-version`.
 - Never bootstrap an unreviewed checkout: read `make -n bootstrap` and `scripts/go-tool.sh` first. `make bootstrap` selects Go's verified toolchain, records its executable in ignored build state and downloads modules, unprivileged. Repeat if the pin or executable changes.
-- Run `make doctor` after pulling and before tests. All test targets depend on it. It checks tools, the pin, all host packages and tests against `go.sum`, and cached modules offline. Lines starting with `missing`, `fail` or `error` fail the check. Accept `expected`.
+- Run `make doctor` after pulling and before tests. It checks tools, the pin, all host packages and tests against `go.sum`, and cached modules offline. Lines starting with `missing`, `fail` or `error` fail the check. Accept `expected`.
 - Bootstrap after review for a missing module. For a checksum mismatch restore `go.sum` or, as for a modified module, `chmod -R u+w` the named module directory, remove it and bootstrap again.
 - Doctor and the test targets run offline, which does not confine the trusted Go executable or change host telemetry policy.
 - Bootstrap downloads Bubble Tea v2. Notices: `third_party/terminal-console`. [Console](docs/terminal-console.md)
-- Git protects the `go.mod` replacements for `charmbracelet/x/vt` and `charmbracelet/x/ansi` in `third_party/patched`. Doctor's `go mod verify` excludes directory replacements. Change these copies only with review, never by `go mod tidy`. See each `NOTICE.md`. Drop a copy when upstream releases its fixes.
+- Git protects the `go.mod` replacements for `charmbracelet/x/vt` and `charmbracelet/x/ansi` in `third_party/patched`. Doctor's `go mod verify` excludes directory replacements. Change these copies only with review, never by `go mod tidy`. See each `NOTICE.md`.
 - Add a new required tool to bootstrap, doctor and this list in the same change, host qualification tools aside.
 
 ## Test selection
 
-- During a task run only the change's check. Run the whole suite once after related changes are merged: `make suite`, or `make test`, `make test-canary`, `make test-ownerchannel` and `make test-devlaunch`, in that order.
-- `make test` is untagged and includes the patched packages. `make test-patched` tests just those, by package name, without sixel (its dependency is uncached). Use `make test-dev` for development tooling.
-- CI runs the four as jobs 1 to 4 and names the owner and dev targets, never their tags. Only `make test-ownerchannel` tests the owner tag alone and paired with canary. No release uses either tag. `make test-devlaunch` uses its tag alone.
+- During a task run only the change's check. Run the whole suite once after related changes are merged: `make suite`. While dev-tagged code exists the whole suite is `make test`, `make test-canary`, `make test-ownerchannel` and `make test-devlaunch`, in that order.
+- `make test` is untagged and includes the patched packages. `make test-patched` tests just those, without sixel (its dependency is uncached). Use `make test-dev` for development tooling.
+- CI runs the first three as jobs 1 to 3, the third named by target only. Only `make test-ownerchannel` tests the owner tag alone and paired with canary. No release uses either tag. `make test-devlaunch` uses its tag alone. CI runs it as its fourth job, naming the target and never the tag.
 - Each tagged run greps Go build constraints for any tag it sets and tests all matching packages. It falls back to `./tests/` only when none match. A failed dev scan stops before testing. Otherwise run `./tests/` once, untagged. Its checks run tagged `go list` and one dev-tagged `go test` of `./internal/activation/`. Keep its closure free of constraints naming the canary or owner tag and identical under all four tag sets (Go/non-Go inputs, cgo flags, pkg-config names). No Go file may start with a byte-order mark, which hides constraints from grep.
 - Run `make test-dash` after changing a shell script or stub and before release. It runs `./tests/` with `ATANIQ_TEST_SH=/usr/bin/dash` (override: `DASH=PATH`), needs dash and is outside CI and `make test`, which uses `/bin/sh` unless `ATANIQ_TEST_SH` is exported.
 
