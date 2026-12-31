@@ -19,6 +19,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"syscall"
 	"time"
@@ -72,6 +73,13 @@ func answer(id, verb string, args []string) string {
 			unix.Close(fd)
 		}
 		return outcome("the socket opened", err)
+	case verb == "key" && len(args) == 1:
+		id, err := strconv.Atoi(args[0])
+		if err != nil {
+			return "not a question"
+		}
+		_, err = unix.KeyctlBuffer(unix.KEYCTL_READ, id, make([]byte, 64), 0)
+		return outcome("read", err)
 	case verb == "tunnel" && len(args) == 1:
 		return tunnel(args[0])
 	}

@@ -105,6 +105,11 @@ func (f PlainFolder) CheckPlace(stateRoot string) error {
 		}
 		return nil
 	}
+	for _, c := range strings.Split(f.Dir[1:], "/") {
+		if strings.HasPrefix(c, ".") {
+			return refuse(workspaceField, "has the component %q: folders whose name starts with a dot hold settings and logins", c)
+		}
+	}
 	for _, s := range systemFolders {
 		if f.Dir == s || below(f.Dir, s) {
 			return refuse(workspaceField, "is or lies in the system folder %s", s)

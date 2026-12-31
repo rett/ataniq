@@ -51,8 +51,10 @@ Its client:  a copy of your %s, version %s, in
 
 Before you start it:
 - Treat the files it leaves in the folder like a download: look at them before
-  you open or run them. An agent can also put a Git repository there, and a git
-  command that you run in it can then run the agent's commands.
+  you open or run them.
+- Run no git command in the folder, not even in a repository of your own: it can
+  run the agent's commands outside the sandbox. To use the agent's commits, make
+  a copy with: git clone --no-local FOLDER COPY
 - The sandbox keeps the agent away from your other files. An agent that broke
   out of it would reach all that your own account can reach.
 - Nobody outside the project has audited the sandbox.
