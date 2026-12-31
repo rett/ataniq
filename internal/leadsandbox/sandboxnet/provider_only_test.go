@@ -232,6 +232,13 @@ func TestProviderOnlyFormsDifferInFourValues(t *testing.T) {
 func TestTheForwardWordNamesNoListeningAddress(t *testing.T) {
 	for _, name := range knownPolicies {
 		words := mustPolicy(t, name).PastaArgs()
+		// provider-socket/1 runs no pasta, so it may have no word at all.
+		if name == PolicyProviderSocket {
+			if len(words) != 0 {
+				t.Errorf("%s: pasta words %q, want none", name, words)
+			}
+			continue
+		}
 		i := slices.Index(words, "-T") + 1
 		if i < 1 || i >= len(words) || slices.Contains(words[i:], "-T") {
 			t.Errorf("%s: not exactly one -T with a word: %q", name, words)
