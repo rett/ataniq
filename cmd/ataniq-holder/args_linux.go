@@ -31,6 +31,11 @@ type notScratch struct{}
 
 func (notScratch) Error() string { return "this build can host only a scratch agent" }
 
+// localRefusal is the refusal of a command line that carries --local.
+type localRefusal string
+
+func (e localRefusal) Error() string { return string(e) }
+
 // Bounds on what the command line may carry.
 const (
 	maxEnv      = 64
@@ -55,6 +60,10 @@ type config struct {
 	// managed is set, and nothing else is, by the managed command line
 	// (--managed --launch-dir DIR); every other member is then empty.
 	managed *managedConfig
+	// local is the agent's name in local mode (--local NAME). The command line
+	// then gives only the epoch, the launch intent and the size, and loadLocal
+	// fills in the rest.
+	local string
 }
 
 // value is one string flag: it knows whether it was given, and refuses a second
@@ -146,8 +155,20 @@ func splitDash(args []string) (before, after []string, found bool) {
 	return args, nil, false
 }
 
+// hasLocalToken reports whether an argument before "--" is the flag of local
+// mode, in any form the flag package would read it.
+func hasLocalToken(before []string) bool {
+	for _, a := range before {
+		if n, _, _ := strings.Cut(a, "="); n == "--local" || n == "-local" {
+			return true
+		}
+	}
+	return false
+}
+
 // parse reads the command line. The error is a usageError, a helpRequest, a
-// notScratch or, for a line that carries the managed flag, a managedRefusal.
+// notScratch, for a line that carries the managed flag a managedRefusal, or for
+// one that carries the local flag a localRefusal.
 func parse(args []string) (config, error) {
 	var cfg config
 	before, after, found := splitDash(args)
@@ -160,6 +181,9 @@ func parse(args []string) (config, error) {
 			return cfg, err
 		}
 		return config{managed: &m}, nil
+	}
+	if hasLocalToken(before) {
+		return parseLocal(before, found)
 	}
 	p := newParser()
 	addModeFlags(p)
@@ -191,17 +215,17 @@ func parse(args []string) (config, error) {
 	}
 	v := func(n string) string { return p.vals[n].s }
 
-	epoch, err := strconv.ParseUint(v("epoch"), 10, 64)
-	if err != nil || epoch == 0 || strconv.FormatUint(epoch, 10) != v("epoch") {
-		return cfg, usageError("--epoch must be a decimal number above 0")
+	epoch, ok := epochNumber(v("epoch"))
+	if !ok {
+		return cfg, usageError(epochText)
 	}
-	cols, ok := smallInt(v("cols"), 4)
-	if !ok || cols < session.MinCols || cols > session.MaxCols {
-		return cfg, usageError("--cols must be a number from 20 to 500")
+	cols, ok := colsNumber(v("cols"))
+	if !ok {
+		return cfg, usageError(colsText)
 	}
-	rows, ok := smallInt(v("rows"), 4)
-	if !ok || rows < session.MinRows || rows > session.MaxRows {
-		return cfg, usageError("--rows must be a number from 5 to 200")
+	rows, ok := rowsNumber(v("rows"))
+	if !ok {
+		return cfg, usageError(rowsText)
 	}
 	for _, f := range []struct{ name, val string }{{"role", v("role")}, {"runtime", v("runtime")}, {"runtime-version", v("runtime-version")}} {
 		if !wireAccepts(f.name, f.val) {
@@ -246,6 +270,27 @@ func parse(args []string) (config, error) {
 		roleLock: v("role-lock"), daemonLock: v("daemon-lock"), cols: cols, rows: rows,
 		env: []string(p.env), argv: after, mode: mode,
 	}, nil
+}
+
+const (
+	epochText = "--epoch must be a decimal number above 0"
+	colsText  = "--cols must be a number from 20 to 500"
+	rowsText  = "--rows must be a number from 5 to 200"
+)
+
+func epochNumber(s string) (uint64, bool) {
+	n, err := strconv.ParseUint(s, 10, 64)
+	return n, err == nil && n > 0 && strconv.FormatUint(n, 10) == s
+}
+
+func colsNumber(s string) (int, bool) {
+	n, ok := smallInt(s, 4)
+	return n, ok && n >= session.MinCols && n <= session.MaxCols
+}
+
+func rowsNumber(s string) (int, bool) {
+	n, ok := smallInt(s, 4)
+	return n, ok && n >= session.MinRows && n <= session.MaxRows
 }
 
 // smallInt reads 1 to maxDigits decimal digits.

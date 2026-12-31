@@ -6,8 +6,8 @@ package main
 // a folder's real path, the answer about the held role lock, the launcher and
 // the child over a session, the state of a start that succeeded, the mark
 // lead-has-run, the wait for a start sequence, the control-group check and the
-// bounded reads and reasons. Canary mode (canary_linux.go) uses them. Nothing
-// here starts a sandbox by itself.
+// bounded reads and reasons. Canary mode (canary_linux.go) and local mode
+// (local_linux.go) use them. Nothing here starts a sandbox by itself.
 
 import (
 	"context"
@@ -124,6 +124,9 @@ func (l *sessionLauncher) Launch(argv []string) (sandboxstart.Child, error) {
 // sessionChild is the start sequence's Child over the session that owns the
 // first process (see the comment at the top of canary_linux.go).
 type sessionChild struct{ s *session.Session }
+
+// PID is the first process's id.
+func (c sessionChild) PID() int { return c.s.Pid() }
 
 func (c sessionChild) Exited() <-chan struct{} { return c.s.Done() }
 
