@@ -30,6 +30,11 @@
 // command knows --scratch only (scratchonly_linux.go), and scratch mode is the
 // same in both builds: it waives nothing and gives the service no deliverer.
 //
+// A build with no tag has a further mode, --local NAME, for an agent of the user
+// on the user's own machine (local_linux.go): the start sequence starts the
+// agent in its sandbox, after checks that nothing on the command line or the
+// machine can turn off.
+//
 // The state folder. The holder writes holder.json (its pid and start ticks, the
 // epoch and launch intent it was given, and its own build identity, read from
 // /proc/<pid>/exe and never from argv[0]; see internal/leadholder/buildid)
@@ -86,6 +91,9 @@ const (
 	// exitSandbox is canary mode's alone (a build with the ataniq_canary tag):
 	// the start sequence of the sandbox refused or failed, and no agent is left.
 	exitSandbox = 4
+	// exitLocal is local mode's alone: a check refused the start of the agent or
+	// it failed, and no agent is left.
+	exitLocal = 5
 )
 
 // version is what --version reports. A build that wants the real number sets
@@ -124,8 +132,10 @@ Exit status: 0 the session ended and its final record and event log were synced,
 `
 
 // helpText is the help of this build: the usage, the paragraph of the managed
-// command line that the build gives (managedUsage), and the mode's own text.
-func helpText() string { return usageText + managedUsage() + usageTail + modeUsageText }
+// command line that the build gives (managedUsage), and the modes' own texts.
+func helpText() string {
+	return usageText + managedUsage() + usageTail + modeUsageText + localUsageText
+}
 
 // deps is what the command needs from outside, so that a test can run it in
 // process.
@@ -165,11 +175,14 @@ type deps struct {
 	// managed holds the seams of the managed command line (managed_linux.go).
 	// The zero value is the real host.
 	managed managedDeps
+	// local holds the seams of local mode. It is empty in a build with a tag.
+	local localDeps
 }
 
 // holderMode is what differs between the holder's modes: scratch mode, in every
-// build, and canary mode, in a build with the ataniq_canary tag. vetMode and
-// selectMode choose the mode of a command line.
+// build, canary mode, in a build with the ataniq_canary tag, and local mode, in
+// a build with no tag. loadLocal, vetMode and selectMode choose the mode of a
+// command line.
 type holderMode interface {
 	// state marks the state file with the mode, before it is written.
 	state(st *stateFile)
@@ -201,6 +214,9 @@ type startContext struct {
 	scfg session.Config
 	// st is the state file as it was written.
 	st stateFile
+	// keep is the holder's own descriptor of the role lock, which outlives the
+	// session's.
+	keep int
 }
 
 // scratchMode hosts a scratch agent: the agent of the command line is the
@@ -315,10 +331,13 @@ func run(args []string, d deps) int {
 		fmt.Fprint(d.stderr, helpText())
 		return exitOK
 	case notScratch:
-		out.line("refused: " + notScratchText)
+		out.line("refused: " + notScratchText + localHint)
 		return exitRefuse
 	case managedRefusal:
 		out.line("refused: %s: %s", e.code, e.reason)
+		return exitRefuse
+	case localRefusal:
+		out.line("refused: %s", string(e))
 		return exitRefuse
 	case usageError:
 		fmt.Fprintln(d.stderr, "error: "+string(e))
@@ -356,23 +375,14 @@ func run(args []string, d deps) int {
 			}
 		}
 	}
-	// The kernel must not let a process push bytes into its own terminal's
-	// input (design 1.1).
-	if enabled, known := ptyhost.LegacyTIOCSTI(d.procRoot); enabled {
-		if known {
-			return refuse("dev.tty.legacy_tiocsti is 1: a process on a terminal could push input into it; set it to 0")
+	var local holderMode
+	if cfg.local != "" {
+		var code int
+		if local, code = loadLocal(&cfg, d, out); local == nil {
+			return code
 		}
-		return refuse("dev.tty.legacy_tiocsti cannot be read as 0 or 1, so the TIOCSTI ioctl cannot be shown to be off")
-	}
-	// A refusal names the flag, never the path it was given: the path is the
-	// caller's own, and the journal that takes stderr has no need of it.
-	for _, f := range []struct{ flag, path string }{{"--state-dir", cfg.stateDir}, {"--runtime-dir", cfg.runtimeDir}} {
-		if err := checkPrivateDir(f.path); err != nil {
-			return refuse("%s %v (it must be a real directory of this user with mode 0700)", f.flag, err)
-		}
-	}
-	if fi, err := os.Stat(cfg.tree); err != nil || !fi.IsDir() {
-		return refuse("--tree is not a directory")
+	} else if err := checkGiven(cfg, d.procRoot); err != nil {
+		return refuse("%v", err)
 	}
 	ticks, err := selfStartTicks()
 	if err != nil {
@@ -414,7 +424,11 @@ func run(args []string, d deps) int {
 	}
 	lock, err := session.TakeRoleLock(cfg.roleLock)
 	if errors.Is(err, session.ErrRoleLocked) {
-		out.line("refused: the role is already held by another holder (--role-lock is locked)")
+		if cfg.local != "" {
+			out.line("refused: the agent %q runs already", cfg.local)
+		} else {
+			out.line("refused: the role is already held by another holder (--role-lock is locked)")
+		}
 		return exitLocked
 	} else if err != nil {
 		// The error names the path; its cause (an errno) does not.
@@ -449,9 +463,11 @@ func run(args []string, d deps) int {
 
 	// The mode of the command line. Canary mode makes its system here, with
 	// the role lock held and before anything else is opened or written.
-	mode, code := selectMode(vetted, cfg, d, out, keep)
+	mode := local
 	if mode == nil {
-		return code
+		if mode, code = selectMode(vetted, cfg, d, out, keep); mode == nil {
+			return code
+		}
 	}
 
 	log, err := eventlog.Open(cfg.stateDir, eventlog.Options{Clock: d.now})
@@ -499,7 +515,7 @@ func run(args []string, d deps) int {
 	}
 	// The mode's start owns the lock now, whether it succeeds or not.
 	lock = nil
-	sess, code := mode.start(startContext{cfg: cfg, d: d, out: out, log: log, sigc: sigc, scfg: scfg, st: st})
+	sess, code := mode.start(startContext{cfg: cfg, d: d, out: out, log: log, sigc: sigc, scfg: scfg, st: st, keep: keep})
 	if sess == nil {
 		return code
 	}
@@ -558,7 +574,33 @@ wait:
 	return servedOutcome(out, serveErr, finalErr, log.Sync())
 }
 
-// servedOutcome includes the scratch and canary holder's last log sync,
+// checkGiven refuses a terminal and folders of the command line that a scratch
+// or canary agent must not run with. Local mode makes neither check here: its
+// system call filter refuses TIOCSTI whatever the sysctl says, which each start
+// proves from inside, and package localagent judges its folders.
+func checkGiven(cfg config, procRoot string) error {
+	// The kernel must not let a process push bytes into its own terminal's
+	// input (design 1.1).
+	if enabled, known := ptyhost.LegacyTIOCSTI(procRoot); enabled {
+		if known {
+			return errors.New("dev.tty.legacy_tiocsti is 1: a process on a terminal could push input into it; set it to 0")
+		}
+		return errors.New("dev.tty.legacy_tiocsti cannot be read as 0 or 1, so the TIOCSTI ioctl cannot be shown to be off")
+	}
+	// A refusal names the flag, never the path it was given: the path is the
+	// caller's own, and the journal that takes stderr has no need of it.
+	for _, f := range []struct{ flag, path string }{{"--state-dir", cfg.stateDir}, {"--runtime-dir", cfg.runtimeDir}} {
+		if err := checkPrivateDir(f.path); err != nil {
+			return fmt.Errorf("%s %w (it must be a real directory of this user with mode 0700)", f.flag, err)
+		}
+	}
+	if fi, err := os.Stat(cfg.tree); err != nil || !fi.IsDir() {
+		return errors.New("--tree is not a directory")
+	}
+	return nil
+}
+
+// servedOutcome includes the scratch, canary and local holder's last log sync,
 // which can fail independently of the session's own sync.
 func servedOutcome(out holderOut, serveErr, finalErr, syncErr error) int {
 	code := exitOK
