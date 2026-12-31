@@ -159,3 +159,93 @@ func TestHostSystemRawSocketCloses(t *testing.T) {
 		t.Errorf("an unknown family: %v", err)
 	}
 }
+
+// AskSocket makes the same exchange over a Unix socket, and refuses a path that
+// is not absolute, such as the name of an abstract socket, before it dials.
+func TestHostSystemAskSocket(t *testing.T) {
+	const request, head = "CONNECT provider-host.test:443 HTTP/1.1\r\n\r\n", "HTTP/1.1 200 OK\r\n\r\n"
+	path := t.TempDir() + "/s"
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	got := make(chan string, 1)
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			got <- err.Error()
+			return
+		}
+		defer c.Close()
+		buf := make([]byte, len(request))
+		io.ReadFull(c, buf)
+		got <- string(buf)
+		io.WriteString(c, head+"tunnel bytes")
+	}()
+	answer, err := HostSystem{}.AskSocket(path, []byte(request), 1024, 10*time.Second)
+	if err != nil || string(answer) != head {
+		t.Errorf("%q, %v; want the head alone", answer, err)
+	}
+	if g := <-got; g != request {
+		t.Errorf("the peer read %q", g)
+	}
+	if _, err := (HostSystem{}).AskSocket(path+"-missing", []byte(request), 1024, time.Second); !errors.Is(err, unix.ENOENT) {
+		t.Errorf("no socket: %v", err)
+	}
+	for _, name := range []string{"@example", "relative/s", ""} {
+		if _, err := (HostSystem{}).AskSocket(name, []byte(request), 1024, time.Second); !errors.Is(err, errAskNotAbsolute) {
+			t.Errorf("%q: %v, want the refusal", name, err)
+		}
+	}
+}
+
+// Without a filter the kernel answers for the descriptor that does not exist.
+// The answer of a filter is for the sandbox itself to show.
+func TestHostSystemTIOCSTINowhere(t *testing.T) {
+	if err := (HostSystem{}).TIOCSTINowhere(); !errors.Is(err, unix.EBADF) && !errors.Is(err, unix.EPERM) {
+		t.Errorf("%v, want the kernel's EBADF, or EPERM where a filter runs", err)
+	}
+}
+
+// Descriptors shows a descriptor with its number, its flag and its target, and
+// not the one it lists with, which is closed again.
+func TestHostSystemDescriptors(t *testing.T) {
+	var p [2]int
+	if err := unix.Pipe2(p[:], unix.O_CLOEXEC); err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(p[0])
+	defer unix.Close(p[1])
+	if _, err := unix.FcntlInt(uintptr(p[1]), unix.F_SETFD, 0); err != nil {
+		t.Fatal(err)
+	}
+	before := openFDs(t)
+	list, err := HostSystem{}.Descriptors(1 << 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[int]Descriptor{}
+	for i, d := range list {
+		if i > 0 && d.Number <= list[i-1].Number {
+			t.Errorf("%d comes after %d", d.Number, list[i-1].Number)
+		}
+		if strings.HasSuffix(d.Target, "/fd") {
+			t.Errorf("the listing itself is in the list: %+v", d)
+		}
+		found[d.Number] = d
+	}
+	for i, n := range p {
+		if d, ok := found[n]; !ok || d.CloseOnExec != (i == 0) || !strings.HasPrefix(d.Target, "pipe:[") {
+			t.Errorf("descriptor %d: %+v, %v", n, d, ok)
+		}
+	}
+	for fd := range openFDs(t) {
+		if !before[fd] {
+			t.Errorf("descriptor %s is open after the call", fd)
+		}
+	}
+	if list, err := (HostSystem{}).Descriptors(2); !errors.Is(err, ErrTooLarge) || list != nil {
+		t.Errorf("over the limit: %v, %v", list, err)
+	}
+}
