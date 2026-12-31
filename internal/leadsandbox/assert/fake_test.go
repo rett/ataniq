@@ -77,15 +77,16 @@ type fakeAnswer struct {
 	err  error
 }
 
-// fakeAsk is one call of Ask.
+// fakeAsk is one call of Ask, or of AskSocket, which has a socket and no addr.
 type fakeAsk struct {
 	addr    netip.AddrPort
+	socket  string
 	request []byte
 	limit   int
 	timeout time.Duration
 }
 
-var _ EgressSystem = (*fakeSys)(nil)
+var _ SocketSystem = (*fakeSys)(nil)
 
 func (f *fakeSys) RawSocket(family, typ, proto int) error {
 	key := fmt.Sprintf("%d/%d/%d", family, typ, proto)
@@ -94,9 +95,18 @@ func (f *fakeSys) RawSocket(family, typ, proto int) error {
 }
 
 func (f *fakeSys) Ask(addr netip.AddrPort, request []byte, limit int, timeout time.Duration) ([]byte, error) {
-	f.asks = append(f.asks, fakeAsk{addr, append([]byte(nil), request...), limit, timeout})
+	f.asks = append(f.asks, fakeAsk{addr, "", append([]byte(nil), request...), limit, timeout})
+	return f.answer("ask ", request)
+}
+
+func (f *fakeSys) AskSocket(path string, request []byte, limit int, timeout time.Duration) ([]byte, error) {
+	f.asks = append(f.asks, fakeAsk{netip.AddrPort{}, path, append([]byte(nil), request...), limit, timeout})
+	return f.answer("ask socket ", request)
+}
+
+func (f *fakeSys) answer(kind string, request []byte) ([]byte, error) {
 	target := requestTarget(request)
-	f.asked = append(f.asked, "ask "+target)
+	f.asked = append(f.asked, kind+target)
 	if a, ok := f.answers[target]; ok {
 		return a.head, a.err
 	}
@@ -138,6 +148,35 @@ func (f *fakeSys) setProxy(s Spec, p sandboxnet.Policy) {
 		f.answers[target] = fakeAnswer{head: signedHead(403, "Forbidden", p.EgressSignature())}
 	}
 	f.lookupErr = &net.DNSError{Err: "no such host", Name: s.ProviderHost, IsNotFound: true}
+}
+
+// The kernel's tables of a namespace with loopback only, as one shows them.
+const (
+	loopbackOnlyDev = "Inter-|   Receive                                                |  Transmit\n" +
+		" face |bytes    packets errs drop fifo frame compressed multicast|bytes    packets errs drop fifo colls carrier compressed\n" +
+		"    lo:       0       0    0    0    0     0          0         0        0       0    0    0    0     0       0          0\n"
+	noRoutes  = "Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT   \n"
+	noRoutes6 = "00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n" +
+		"00000000000000000000000000000001 80 00000000000000000000000000000000 00 00000000000000000000000000000000 00000000 00000002 00000000 80200001       lo\n" +
+		"00000000000000000000000000000000 00 00000000000000000000000000000000 00 00000000000000000000000000000000 ffffffff 00000001 00000000 00200200       lo\n"
+)
+
+// setNoDevice changes what setProxy set to the answers of a sandbox without a
+// network device that runs under the filter.
+func (f *fakeSys) setNoDevice(s Spec, p sandboxnet.Policy) {
+	f.setFile(netDevFile, loopbackOnlyDev)
+	f.setFile(netRouteFile, noRoutes)
+	f.setFile(netRoute6File, noRoutes6)
+	for _, a := range s.NetworkDenied {
+		f.sendErr[a] = fmt.Errorf("send: %w", syscall.ENETUNREACH)
+	}
+	// Loopback is the sandbox's own: the kernel takes a datagram to it.
+	f.sendErr[p.OutsideLoopback().Addr().String()] = nil
+	f.dialErr["tcp "+p.OutsideLoopback().String()] = fmt.Errorf("dial: %w", syscall.ECONNREFUSED)
+	f.rawErr[fmt.Sprintf("%d/%d/%d", afPacket, sockRaw, 0)] = fmt.Errorf("socket: %w", syscall.EAFNOSUPPORT)
+	f.rawErr[fmt.Sprintf("%d/%d/%d", afVsock, sockStream, 0)] = fmt.Errorf("socket: %w", syscall.EAFNOSUPPORT)
+	delete(f.nodes, vsockModeFile)
+	f.vsockErr = map[uint32]error{}
 }
 
 func (f *fakeSys) Lstat(path string) (FileInfo, error) {
@@ -362,6 +401,9 @@ func goodSystem(s Spec) *fakeSys {
 	if p, err := sandboxnet.LookupPolicy(s.NetworkPolicy); err == nil && p.HasProxy() {
 		delete(f.sendErr, s.NetworkAllowed)
 		f.setProxy(s, p)
+		if p.NoDevice() {
+			f.setNoDevice(s, p)
+		}
 	}
 	f.setFile(tiocstiSysctl, "0\n")
 	f.setFile(procStatus, "Name:\tprobe\n"+zeroCapStatus+"Seccomp:\t0\nSeccomp_filters:\t0\n")

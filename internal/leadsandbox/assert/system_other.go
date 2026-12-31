@@ -20,7 +20,7 @@ type HostSystem struct {
 
 var _ System = HostSystem{}
 
-var _ EgressSystem = HostSystem{}
+var _ SocketSystem = HostSystem{}
 
 func (HostSystem) Lstat(string) (FileInfo, error)           { return FileInfo{}, errors.ErrUnsupported }
 func (HostSystem) ReadFile(string, int) ([]byte, error)     { return nil, errors.ErrUnsupported }
@@ -43,5 +43,8 @@ func (HostSystem) DirNames(string, int) ([]string, error) {
 func (HostSystem) Writable(string) (bool, error) { return false, errors.ErrUnsupported }
 func (HostSystem) RawSocket(int, int, int) error { return errors.ErrUnsupported }
 func (HostSystem) Ask(netip.AddrPort, []byte, int, time.Duration) ([]byte, error) {
+	return nil, errors.ErrUnsupported
+}
+func (HostSystem) AskSocket(string, []byte, int, time.Duration) ([]byte, error) {
 	return nil, errors.ErrUnsupported
 }

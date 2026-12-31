@@ -33,9 +33,10 @@
 //     Under a policy without an egress proxy, assertion 12 sends one empty
 //     datagram to each sentinel of the network policy and asks for two vsock
 //     connections that must be refused; under a policy with one it asks more
-//     (see below). The one way a check sends bytes on a connection is
-//     [EgressSystem]'s Ask, under a policy with an egress proxy only, and only
-//     to that proxy on loopback.
+//     (see below). The only ways a check sends bytes on a connection are
+//     [EgressSystem]'s Ask and [SocketSystem]'s AskSocket, under a policy with
+//     an egress proxy only, and only to that proxy, on loopback or at its Unix
+//     socket.
 //   - The outside checks (assertions 9 and 10, and the outside halves of 1, 3,
 //     5 and 7): [CheckRoleLockAndLingering], [CheckQualification],
 //     [CheckHolderBinds], [CheckCanary], [CheckTIOCSTIOutside] and
@@ -302,6 +303,20 @@
 //     The checks need [EgressSystem] for this: a [System] without it fails
 //     the assertion. Assertion 4 then requires that the provider host does
 //     not resolve: an address or a timeout fails it.
+//   - Under a policy without a network device ([sandboxnet.Policy.NoDevice])
+//     assertion 12 has five other parts, in this order in its detail. The
+//     kernel's tables of the namespace list the device lo and no route, but for
+//     the entries that every namespace has. Each denied address, IPv4 and IPv6,
+//     refuses the datagram with ENETUNREACH and nothing else. A packet and a
+//     vsock socket are refused with EAFNOSUPPORT, the answer of the seccomp
+//     filter, and a raw IPv4 socket with EPERM, the kernel's answer to a process
+//     without a capability: the filter lets that one through. The resolver file
+//     is the policy's, and 127.0.0.1:53 and the policy's outside loopback
+//     address refuse a connection. The proxy is asked as above, but over its
+//     Unix socket. Any other answer, and a table that cannot be read, fails the
+//     assertion. So does a host whose kernel puts a tunnel device (tunl0, sit0)
+//     into every new namespace, and one without IPv6. The mode of vsock is not
+//     read and no vsock connection is asked for.
 //   - What assertion 12 does not show. UDP gives no answer: sent means only
 //     that the kernel took the datagram. The check says nothing about the
 //     host's own address, which pasta copies inside, so that a send to it

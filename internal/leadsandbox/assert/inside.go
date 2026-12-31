@@ -36,10 +36,11 @@ const (
 // MountID, Identity, DirEmpty, DirNames, Environ, Dial, LookupHost, Writable
 // and, for assertion 12 of a policy that limits, SendDatagram and
 // VsockConnect, and of a policy with an egress proxy also RawSocket and Ask of
-// EgressSystem. Ask is the one way it sends bytes on a connection: one request
-// each to the policy's egress proxy, on loopback. A check that cannot be made
-// is not-checked, with the reason. The probe never issues TIOCSTI: assertion 5
-// reads the sysctl and the seccomp mode of the process.
+// EgressSystem, and of a policy without a network device RawSocket and the
+// AskSocket of SocketSystem. Ask and AskSocket are the only ways it sends bytes
+// on a connection: one request each to the policy's egress proxy. A check that
+// cannot be made is not-checked, with the reason. The probe never issues
+// TIOCSTI: assertion 5 reads the sysctl and the seccomp mode of the process.
 //
 // The spec should have passed Validate (DecodeSpec does it). If it has not,
 // every result is not-checked, with the refusal as the reason.

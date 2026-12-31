@@ -159,3 +159,43 @@ func TestHostSystemRawSocketCloses(t *testing.T) {
 		t.Errorf("an unknown family: %v", err)
 	}
 }
+
+// AskSocket makes the same exchange over a Unix socket, and refuses a path that
+// is not absolute, such as the name of an abstract socket, before it dials.
+func TestHostSystemAskSocket(t *testing.T) {
+	const request, head = "CONNECT provider-host.test:443 HTTP/1.1\r\n\r\n", "HTTP/1.1 200 OK\r\n\r\n"
+	path := t.TempDir() + "/s"
+	l, err := net.Listen("unix", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	got := make(chan string, 1)
+	go func() {
+		c, err := l.Accept()
+		if err != nil {
+			got <- err.Error()
+			return
+		}
+		defer c.Close()
+		buf := make([]byte, len(request))
+		io.ReadFull(c, buf)
+		got <- string(buf)
+		io.WriteString(c, head+"tunnel bytes")
+	}()
+	answer, err := HostSystem{}.AskSocket(path, []byte(request), 1024, 10*time.Second)
+	if err != nil || string(answer) != head {
+		t.Errorf("%q, %v; want the head alone", answer, err)
+	}
+	if g := <-got; g != request {
+		t.Errorf("the peer read %q", g)
+	}
+	if _, err := (HostSystem{}).AskSocket(path+"-missing", []byte(request), 1024, time.Second); !errors.Is(err, unix.ENOENT) {
+		t.Errorf("no socket: %v", err)
+	}
+	for _, name := range []string{"@example", "relative/s", ""} {
+		if _, err := (HostSystem{}).AskSocket(name, []byte(request), 1024, time.Second); !errors.Is(err, errAskNotAbsolute) {
+			t.Errorf("%q: %v, want the refusal", name, err)
+		}
+	}
+}
