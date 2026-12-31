@@ -64,6 +64,9 @@ var realCalls = []realCall{
 	{name: "io_uring_setup", nr: unix.SYS_IO_URING_SETUP, want: unix.ENOSYS, refused: true},
 	{name: "io_uring_enter", nr: unix.SYS_IO_URING_ENTER, args: [3]uintptr{badFD}, want: unix.ENOSYS, refused: true},
 	{name: "io_uring_register", nr: unix.SYS_IO_URING_REGISTER, args: [3]uintptr{badFD}, want: unix.ENOSYS, refused: true},
+	{name: "add_key", nr: unix.SYS_ADD_KEY, want: unix.ENOSYS, refused: true},
+	{name: "request_key", nr: unix.SYS_REQUEST_KEY, want: unix.ENOSYS, refused: true},
+	{name: "keyctl", nr: unix.SYS_KEYCTL, args: [3]uintptr{badFD}, want: unix.ENOSYS, refused: true},
 	{name: "x32 socket", nr: x32Bit | unix.SYS_SOCKET, args: [3]uintptr{unix.AF_UNIX, unix.SOCK_STREAM}, want: unix.ENOSYS, refused: true},
 	{name: "x32 ioctl without the bit", nr: 514, args: [3]uintptr{badFD, unix.TIOCSTI}, want: unix.ENOSYS, refused: true},
 }

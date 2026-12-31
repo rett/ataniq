@@ -94,7 +94,7 @@ const (
 // seccompfilter.Bytes: the only filter a plan without a network device accepts.
 // It is written out because that package exists for one platform only and this
 // one starts nothing; a test compares the two.
-const FilterSHA256 = "190a2a0197134b0076f840f115150d25848b705007a6501f0422291246c6b01a"
+const FilterSHA256 = "1bf3e1438dff5570b49c93d79e259b6fba635a422f76583967bc2b99268d5172"
 
 // The notes of a plan. Verify checks that a plan has the ones its inputs and
 // options give.

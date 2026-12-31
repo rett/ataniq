@@ -20,6 +20,9 @@
 //     terminal the sandbox shares with the user.
 //   - io_uring_setup, io_uring_enter and io_uring_register answer ENOSYS. A
 //     ring opens sockets without the socket call.
+//   - add_key, request_key and keyctl answer ENOSYS. No namespace holds the
+//     kernel's keyrings: whoever runs under a user's own id can link that user's
+//     keyring by its number and read its keys.
 //
 // The kernel reads the family, type, protocol and ioctl request as 32-bit
 // values, so the program compares the low 32 bits and ignores the rest.
