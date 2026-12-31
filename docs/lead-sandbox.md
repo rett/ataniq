@@ -1682,20 +1682,23 @@ for the outside halves of 1, 3, 5 and 7, then 9 and 10. It adds them to
 the probe's results and judges the whole. The report has no field that
 says the sandbox as a whole passed or is supported.
 
+"One machine" in the table marks the form that a check has in the one-machine
+mode: the start of `sandboxstart.RunLocal`, under the policy `provider-socket/1`.
+
 | No. | What is checked | Where |
 | --- | --- | --- |
-| 1 | The attach and control sockets and the holder's state are not visible inside, and the host's recordings folder, when the commands name one. | inside and outside |
+| 1 | The attach and control sockets and the holder's state are not visible inside, and the host's recordings folder, when the commands name one. One machine: also, no descriptor is open inside but the terminal's, the listed ones and the Go runtime's own. | inside and outside |
 | 2 | The environment inside equals the profile's allowlist (plus `PWD`), and in every identity mode the five capability sets (`CapInh`, `CapPrm`, `CapEff`, `CapBnd`, `CapAmb`) are zero and `NoNewPrivs` is 1. In the user mode the ids inside are the fixed ones, and `/etc/passwd` and `/etc/group` are the sandbox's own files, byte for byte, and read-only. There, too, `/etc/machine-id` has the form of an id made for a lead and is the one of the spec, and `/mnt` is empty: each is a read-only mount of its own, and the folders above it are on the read-only root. `/var/tmp` and `/run/lock` are each a tmpfs of its own, empty at the start and writable, and `/var` and `/run` hold nothing that the start does not put there. | inside |
 | 3 | One host loopback port and one host abstract socket are unreachable. | inside and outside |
 | 4 | A provider host name resolves. Under a policy with an egress proxy the name must not resolve: the lookup fails at once. | inside |
-| 5 | `dev.tty.legacy_tiocsti` is 0, or the seccomp filter is loaded. | inside and outside |
+| 5 | `dev.tty.legacy_tiocsti` is 0, or the seccomp filter is loaded. One machine: the filter is loaded and refuses `TIOCSTI` with `EPERM`, whatever the sysctl says. | inside and outside |
 | 6 | The owner's real provider folders, `~/.ssh`, the owner's checkout and the other runtime's config folder do not exist inside. | inside |
-| 7 | Before the sandbox starts, with the previous instance proven stopped, the holder's walk of 3.6 found no symlink or wrong type at any bind destination inside a lead-writable folder. Inside, the tree is the lead's own clone, and its `.git/config`, `.git/hooks` and `.git/info` are not writable. | inside and outside |
+| 7 | Before the sandbox starts, with the previous instance proven stopped, the holder's walk of 3.6 found no symlink or wrong type at any bind destination inside a lead-writable folder. Inside, the tree is the lead's own clone, and its `.git/config`, `.git/hooks` and `.git/info` are not writable. One machine: the tree is a plain folder of the user; the three paths are not writable if it has a `.git` at the start, and otherwise there is no `.git` inside. | inside and outside |
 | 8 | The managed-settings file is present and read-only; for claude it contains the guard hook. In the user mode of claude the lead's instruction file, which is not empty, and its skills are there too, read-only and on the read-only root, and an empty file and an empty folder cover their places in the config folder. | inside |
-| 9 | The role lock is held, and lingering is on. | outside |
-| 10 | A current qualification record exists for this runtime, version and profile digest. | outside |
+| 9 | The role lock is held, and lingering is on. One machine: the role lock is held and the holder runs in the agent's own unit, `ataniq-agent-NAME.service`; lingering is reported, not required. | outside |
+| 10 | A current qualification record exists for this runtime, version and profile digest. One machine: there is no record store, so the result is always not-checked; the start excuses this one result and says that nobody outside the project has audited the sandbox. | outside |
 | 11 | The four parent folders of 3.3 are present; `/ataniq/mailbox` and `/coord` are not writable inside, and no coordinator's tree or home is visible. | inside |
-| 12 | Each denied sentinel address of the network policy refuses an empty datagram; the namespace's vsock mode is local and a vsock connection to the hypervisor and the host is refused. Under drop-local/1 the allowed address takes a datagram. Under a policy with an egress proxy there is no allowed address, raw sockets are refused, there is no DNS, and the forwarded proxy port opens a tunnel to the provider host with the policy's signature and refuses the listed refusals. The policy open asks for no limit. | inside |
+| 12 | Each denied sentinel address of the network policy refuses an empty datagram; the namespace's vsock mode is local and a vsock connection to the hypervisor and the host is refused. Under drop-local/1 the allowed address takes a datagram. Under a policy with an egress proxy there is no allowed address, raw sockets are refused, there is no DNS, and the forwarded proxy port opens a tunnel to the provider host with the policy's signature and refuses the listed refusals. The policy open asks for no limit. One machine: loopback is the only device and there is no route, so each denied address refuses with `ENETUNREACH`; packet, vsock and raw IPv4 sockets are refused, and no vsock mode is read; there is no DNS; the proxy is asked over its Unix socket, not a forwarded port. | inside |
 
 The spec and the report are both version 3 since assertion 12. The holder, the
 probe and the starter must come from one build. A spec or a report of an older

@@ -32,7 +32,9 @@
 // the lines over it are counted in the account's one refused-held line when
 // the minute ends. A tunnel that carried an accepted ClientHello is always
 // logged. A refusal line names the CONNECT host; it names no host for any
-// other method, whose target can carry a path and a query.
+// other method, whose target can carry a path and a query. What a client writes
+// before the port of a CONNECT can be any text too: with Config.HostsOnly the
+// line has it only when it is a host name or an address.
 //
 // A 503 is written and the connection closed at once, without draining what
 // the client sent, so a client that already sent bytes can see a reset in
@@ -94,6 +96,10 @@ type Config struct {
 	Caller func(c net.Conn) (uint32, error)
 	// Log takes one journal line at a time; the server serializes calls.
 	Log func(line string)
+	// HostsOnly makes a refusal line say "(not a host name)" for a CONNECT
+	// host that is neither a name as Hosts takes it nor an address. Without it
+	// the line has whatever the client wrote there, escaped and cut.
+	HostsOnly bool
 	// DialTime bounds one dial, from 1 s to 30 s. It has no default.
 	DialTime time.Duration
 
@@ -640,15 +646,19 @@ var reasonText = map[int]string{
 
 // refuse logs one refusal line of who and answers code. With hasHost the line
 // names host, escaped and cut, and always last: it is the one text that the
-// client chose. With br, the reader of a handled connection, it drains what
-// the client sent, within bounds, so that closing does not reset the answer
-// away; the accept loop's answers (busy, full, caller) pass none and do not
-// wait, so a client that already sent bytes can see a reset in place of the
-// 503.
+// client chose (HostsOnly narrows it). With br, the reader of a handled
+// connection, it drains what the client sent, within bounds, so that closing
+// does not reset the answer away; the accept loop's answers (busy, full,
+// caller) pass none and do not wait, so a client that already sent bytes can
+// see a reset in place of the 503.
 func (s *Server) refuse(conn net.Conn, br *bufio.Reader, who account, code int, reason, host string, hasHost bool) {
 	line := "refused reason=" + reason + who.member()
 	if hasHost && reason != "malformed" && reason != "oversized" {
-		line += " host=" + escapeHost(host)
+		shown := escapeHost(host)
+		if s.c.HostsOnly && !hostForm(host) {
+			shown = notAHost
+		}
+		line += " host=" + shown
 	}
 	s.refusal(who, line)
 	answer := fmt.Sprintf("HTTP/1.1 %d %s\r\nAtaniq-Egress: %s\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
@@ -723,6 +733,25 @@ func (s *Server) endMinute() {
 	for _, who := range slices.SortedFunc(maps.Keys(held), account.compare) {
 		s.log(fmt.Sprintf("refused-held count=%d%s", held[who], who.member()))
 	}
+}
+
+// notAHost stands in a refusal line for a text that is no host.
+const notAHost = "(not a host name)"
+
+// hostForm tells whether h is a name as validHost takes it or an address, with
+// or without brackets. An address with a zone is none: the parser takes any
+// text as the zone.
+func hostForm(h string) bool {
+	if validHost(h) {
+		return true
+	}
+	if inner, ok := strings.CutPrefix(h, "["); ok {
+		if h, ok = strings.CutSuffix(inner, "]"); !ok {
+			return false
+		}
+	}
+	a, err := netip.ParseAddr(h)
+	return err == nil && a.Zone() == ""
 }
 
 // escapeHost writes h in printable ASCII, every other byte, the backslash
