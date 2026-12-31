@@ -61,7 +61,7 @@ func TestOpen(t *testing.T) {
 		}
 	}
 
-	window := []string{"/usr/lib/ataniq/ataniq-console", "--attach", ag.Runtime, "--ticket-file", ag.Runtime + "/ticket-writer"}
+	window := []string{"/usr/lib/ataniq/ataniq-console", "--attach", ag.Runtime, "--ticket-file", ag.Runtime + "/ticket-writer", "--agent", "notes"}
 	if len(m.windows) != 1 || !slices.Equal(m.windows[0], window) {
 		t.Errorf("the windows are %q, want %q", m.windows, window)
 	}

@@ -262,10 +262,11 @@ func (a *app) start(ctx context.Context, ag localagent.Agent, outdated bool, pro
 		}
 		return 0, fmt.Errorf("the agent %q did not start, because %w; %s. Try again with: ataniq open %s", ag.Name, err, left, ag.Name)
 	}
-	fmt.Fprintf(a.out, "%s.\nClosing this window leaves %q running. Stop it with: ataniq stop %s\n", checksLine, ag.Name, ag.Name)
+	until, linger := "", ""
 	if !a.host.Lingers() {
-		fmt.Fprintln(a.out, "It ends when you log out. To let it go on then: loginctl enable-linger")
+		until, linger = "log out or ", " To let it go on after a logout: loginctl enable-linger"
 	}
+	fmt.Fprintf(a.out, "%s.\n%q runs until you %stype: ataniq stop %s.%s\n", checksLine, ag.Name, until, ag.Name, linger)
 	if epoch == 1 {
 		fmt.Fprintln(a.out, "The first time, sign in on the client's own screen.")
 	}
@@ -416,7 +417,7 @@ func (a *app) show(ag localagent.Agent, epoch uint64, console string) error {
 	if err := writeTicket(file, ticket); err != nil {
 		return fmt.Errorf("the agent %q runs but cannot be shown, because a file for its window cannot be written: %w", ag.Name, err)
 	}
-	argv := []string{console, "--attach", ag.Runtime, "--ticket-file", file}
+	argv := []string{console, "--attach", ag.Runtime, "--ticket-file", file, "--agent", ag.Name}
 	if role == wire.RoleViewer {
 		argv = append(argv, "--viewer")
 		fmt.Fprintf(a.out, "%q is already open in another window. This one shows it, and you cannot type here.\n", ag.Name)
