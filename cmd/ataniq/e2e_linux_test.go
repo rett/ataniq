@@ -471,7 +471,8 @@ func (d *demo) reach(t *testing.T) {
 }
 
 func (d *demo) closeAndOpen(t *testing.T) {
-	d.w.close(t)
+	d.w.press(t, keysToClose)
+	d.w.closesItself(t, "ataniq open "+d.name)
 	d.awaitState(t, d.name, stateRunning)
 	d.w = d.open(t, d.whole, d.name)
 	d.w.toAgent(t)
@@ -540,7 +541,7 @@ func (d *demo) stop(t *testing.T) {
 	if got := d.state(t, d.name); got != stateStopped {
 		t.Errorf("the state is %q, want %q", got, stateStopped)
 	}
-	d.w.close(t)
+	d.w.closesItself(t, strconv.Quote(d.name)+" was stopped.")
 }
 
 // refusedStarts are starts with one wall broken. Each must end before the agent

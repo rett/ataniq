@@ -32,7 +32,7 @@ const maxLinger = time.Hour
 const defaultLinger = 30 * time.Second
 
 const usageLine = "Usage: ataniq-console --demo [--theme dark|light] [--return-key ctrl+KEY] [--recording NAME] [--linger DURATION] [--no-bell]\n" +
-	"       ataniq-console --attach DIR --ticket-file FILE [--viewer] [--shift-enter esc-cr|lf|csi-u|backslash-cr] [--theme dark|light] [--return-key ctrl+KEY]\n" +
+	"       ataniq-console --attach DIR --ticket-file FILE [--viewer] [--shift-enter esc-cr|lf|csi-u|backslash-cr] [--theme dark|light] [--return-key ctrl+KEY] [--agent NAME]\n" +
 	"       ataniq-console --daemon DIR [--scratch-writer] [--theme dark|light] [--no-bell]\n" +
 	"--demo, --attach and --daemon exclude each other."
 
@@ -106,6 +106,7 @@ func parse(args []string, errout io.Writer) (cfg config, code int, ok bool) {
 	linger := flags.Duration("linger", defaultLinger, "keep the fixture session open this long after the recording's end, such as 30s; 0 ends it as recorded")
 	attach := flags.String("attach", "", "show a live scratch session: the holder's runtime folder, which holds attach.sock (provisional, for a scratch agent only)")
 	ticketFile := flags.String("ticket-file", "", "with --attach: a 0600 file the single-use attach ticket is read from each time one is needed")
+	agent := flags.String("agent", "", "with --attach: show only the agent NAME, in the whole window but one line, as \"ataniq open\" does")
 	viewer := flags.Bool("viewer", false, "with --attach: ask for the read-only place; the ticket decides which place the holder grants")
 	shiftEnter := flags.String("shift-enter", shiftEnters[0].String(), "with --attach: what Shift+Enter sends: "+strings.Join(shiftEnterNames(), ", "))
 	noBell := flags.Bool("no-bell", false, "with --demo or --daemon: do not ring the terminal's bell when a card arrives while you are away (the bell is on by default)")
@@ -167,6 +168,15 @@ func parse(args []string, errout io.Writer) (cfg config, code int, ok bool) {
 		return usageError("--no-bell needs --demo or --daemon")
 	}
 	cfg = config{demo: *demo, options: terminalconsole.Options{Theme: *theme, ReturnKey: key, Recording: *recording, Linger: *linger, BellOff: *noBell}}
+	if given["agent"] {
+		switch {
+		case !given["attach"]:
+			return usageError("--agent needs --attach")
+		case !agentName(*agent):
+			return usageError("--agent: " + agentNameRule)
+		}
+		cfg.options.Agent = *agent
+	}
 	if given["daemon"] {
 		// The daemon's view replaces the fixture and attaches to nothing: no
 		// flag of either applies to it. The messages do not repeat the folder.
@@ -332,7 +342,11 @@ func run(args []string, out, errout io.Writer) int {
 	// holder sees a clean detach. Quitting from the console closes it first;
 	// a second Close does nothing.
 	defer model.Close()
-	if err := runProgram(out)(model, false); err != nil {
+	err := runProgram(out)(model, false)
+	if name := cfg.options.Agent; name != "" {
+		return sayAgentEnd(name, model.AgentResult(), err, out, errout)
+	}
+	if err != nil {
 		fmt.Fprintln(errout, "console:", err)
 		return 1
 	}

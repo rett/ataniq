@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net"
 	"os"
 	"path"
@@ -262,10 +263,11 @@ func (a *app) start(ctx context.Context, ag localagent.Agent, outdated bool, pro
 		}
 		return 0, fmt.Errorf("the agent %q did not start, because %w; %s. Try again with: ataniq open %s", ag.Name, err, left, ag.Name)
 	}
-	fmt.Fprintf(a.out, "%s.\nClosing this window leaves %q running. Stop it with: ataniq stop %s\n", checksLine, ag.Name, ag.Name)
+	until, linger := "", ""
 	if !a.host.Lingers() {
-		fmt.Fprintln(a.out, "It ends when you log out. To let it go on then: loginctl enable-linger")
+		until, linger = "log out or ", " To let it go on after a logout: loginctl enable-linger"
 	}
+	fmt.Fprintf(a.out, "%s.\n%q runs until you %stype: ataniq stop %s.%s\n", checksLine, ag.Name, until, ag.Name, linger)
 	if epoch == 1 {
 		fmt.Fprintln(a.out, "The first time, sign in on the client's own screen.")
 	}
@@ -299,6 +301,11 @@ func (a *app) launch(ctx context.Context, ag localagent.Agent, ch *buildid.Check
 	var random [16]byte
 	rand.Read(random[:]) // which never fails
 	intent := hex.EncodeToString(random[:])
+	// The unit appends to the file: it opens it anew for ExecStopPost, and
+	// emptying it then would lose the reason of a refused start.
+	if err := os.Remove(path.Join(ag.State, logFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return 0, errors.Join(fmt.Errorf("the last words of its earlier start cannot be removed: %w", err), hold.Undo())
+	}
 	if err := a.units.Start(a.agentService(ag, progs[holderProgram], hold.N, intent, cols, rows)); err != nil {
 		return 0, errors.Join(fmt.Errorf("systemd cannot run it: %w", err), hold.Undo())
 	}
@@ -364,7 +371,7 @@ func (a *app) agentService(ag localagent.Agent, program string, epoch uint64, in
 		Properties: []string{
 			"Restart=no", "TimeoutStopSec=10",
 			"MemoryMax=50%", "MemorySwapMax=0", "TasksMax=1024", "OOMPolicy=continue",
-			"StandardError=truncate:" + path.Join(ag.State, logFile),
+			"StandardError=append:" + path.Join(ag.State, logFile),
 			"ExecStopPost=/usr/bin/systemctl --user --no-block stop " + egressUnit(ag.Name),
 		},
 		Env:  env,
@@ -416,7 +423,7 @@ func (a *app) show(ag localagent.Agent, epoch uint64, console string) error {
 	if err := writeTicket(file, ticket); err != nil {
 		return fmt.Errorf("the agent %q runs but cannot be shown, because a file for its window cannot be written: %w", ag.Name, err)
 	}
-	argv := []string{console, "--attach", ag.Runtime, "--ticket-file", file}
+	argv := []string{console, "--attach", ag.Runtime, "--ticket-file", file, "--agent", ag.Name}
 	if role == wire.RoleViewer {
 		argv = append(argv, "--viewer")
 		fmt.Fprintf(a.out, "%q is already open in another window. This one shows it, and you cannot type here.\n", ag.Name)
