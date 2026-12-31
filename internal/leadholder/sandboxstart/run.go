@@ -472,13 +472,23 @@ func (in Inputs) trial(uid, gid uint32) (profile.Inputs, error) {
 	if pin.Identity.UserPlaces() {
 		machineID = trialMachineID
 	}
+	network, err := pin.NetworkPolicy()
+	if err != nil {
+		return profile.Inputs{}, err
+	}
+	// Without a network device the spec lists the descriptors of the gate.
+	var open []int
+	if network.NoDevice() {
+		open = []int{GateReportFD, GateReleaseFD}
+	}
 	if _, err := assert.NewSpec(pin, []profile.EnvVar{{Name: "PWD", Value: profile.TreeInside(pin.Project)}}, assert.HostFacts{
-		HolderPaths:    in.holderPaths(pin),
-		LoopbackTCP:    "127.0.0.1:1",
-		AbstractSocket: "ataniq-start-trial",
-		ProviderHost:   in.ProviderHost,
-		ManagedMarker:  in.Sources.ManagedMarker,
-		MachineID:      machineID,
+		HolderPaths:     in.holderPaths(pin),
+		LoopbackTCP:     "127.0.0.1:1",
+		AbstractSocket:  "ataniq-start-trial",
+		ProviderHost:    in.ProviderHost,
+		ManagedMarker:   in.Sources.ManagedMarker,
+		MachineID:       machineID,
+		OpenDescriptors: open,
 	}); err != nil {
 		return profile.Inputs{}, err
 	}
