@@ -34,14 +34,6 @@ import (
 	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
-// The project and the names of the canary under test. The project carries the
-// reserved prefix.
-const (
-	canaryProject    = "throwaway-one"
-	canaryLayoutRole = "throwaway-one-lead"
-	canaryRoleText   = "throwaway-one/lead"
-)
-
 // canaryRig is a holder in canary mode over a fake host: real state and
 // runtime roots under a temporary folder with the layout's folders and the
 // marker, an inputs file, a fake System and a launcher seam that starts the
