@@ -39,7 +39,8 @@
 //     an egress proxy only, and only to that proxy, on loopback or at its Unix
 //     socket.
 //   - The outside checks (assertions 9 and 10, and the outside halves of 1, 3,
-//     5 and 7): [CheckRoleLockAndLingering], [CheckQualification],
+//     5 and 7): [CheckRoleLockAndLingering] ([CheckAgentUnit] under a
+//     policy without a network device), [CheckQualification],
 //     [CheckHolderBinds], [CheckCanary], [CheckTIOCSTIOutside] and
 //     [CheckStartWalk], and [RunOutside] to run them, behind the interfaces
 //     [RoleLock], [Lingering] and [QualificationRecords], which the holder and
