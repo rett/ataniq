@@ -303,7 +303,8 @@ func EncodeSpec(s Spec) ([]byte, error) {
 // without an egress proxy, one allowed IPv4 address that is not denied; for a
 // policy with an egress proxy, an allowed address, a provider host that is
 // not one of its tunnel hosts and a loopback port of assertion 3 that is one
-// of the proxy's ports; and an address that is listed
+// of the proxy's ports; for one without a network device, a profile without a
+// seccomp filter; and an address that is listed
 // twice, is not canonical text, has a zone, is an IPv4 address mapped into
 // IPv6, or is loopback, unspecified, multicast or broadcast. Whether the
 // addresses are the policy's own is the holder's comparison, not Validate's.
@@ -571,12 +572,16 @@ func (s Spec) checkNetwork() error {
 // checkProxyPolicy checks what a policy with an egress proxy adds: there is no
 // allowed address, since the one way out is the proxy; the provider host is
 // one the proxy opens a tunnel to, so that assertion 12 asks for a tunnel the
-// policy allows; and neither loopback port of assertion 3 is one of the
+// policy allows; without a network device a seccomp filter is part of the
+// profile; and neither loopback port of assertion 3 is one of the
 // proxy's, which would be reachable. A proxy behind a socket has no port on the
 // host, only the one that the forwarder inside listens on.
 func (s Spec) checkProxyPolicy(p sandboxnet.Policy) error {
 	if s.NetworkAllowed != "" {
 		return refuse("network_allowed", "must be empty: the policy %s has no allowed address", p.Name())
+	}
+	if p.NoDevice() && !s.SeccompExpected {
+		return refuse("seccomp_expected", "must be true: only the filter refuses packet and vsock sockets under the policy %s", p.Name())
 	}
 	hosts := p.TunnelHosts()
 	if !slices.Contains(hosts, s.ProviderHost) {

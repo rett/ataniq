@@ -252,6 +252,14 @@ func (HostSystem) AskSocket(path string, request []byte, limit int, timeout time
 	return exchange("unix", path, request, limit, timeout)
 }
 
+// TIOCSTINowhere makes one ioctl(2) with TIOCSTI on descriptor -1.
+func (HostSystem) TIOCSTINowhere() error {
+	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, ^uintptr(0), unix.TIOCSTI, 0); errno != 0 {
+		return fmt.Errorf("assert: ioctl TIOCSTI on -1: %w", errno)
+	}
+	return nil
+}
+
 // exchange writes the request on a new connection and reads the head of the
 // answer, all before one deadline.
 func exchange(network, address string, request []byte, limit int, timeout time.Duration) ([]byte, error) {

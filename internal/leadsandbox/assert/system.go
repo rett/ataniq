@@ -177,6 +177,9 @@ type SocketSystem interface {
 	// dials, a path that is not absolute: such a name could be an abstract
 	// socket.
 	AskSocket(path string, request []byte, limit int, timeout time.Duration) ([]byte, error)
+	// TIOCSTINowhere issues ioctl(-1, TIOCSTI) and wraps its errno. There is no
+	// such descriptor, so the call cannot reach a terminal.
+	TIOCSTINowhere() error
 }
 
 // Bounds on the mount table.

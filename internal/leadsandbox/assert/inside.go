@@ -39,8 +39,10 @@ const (
 // EgressSystem, and of a policy without a network device RawSocket and the
 // AskSocket of SocketSystem. Ask and AskSocket are the only ways it sends bytes
 // on a connection: one request each to the policy's egress proxy. A check that
-// cannot be made is not-checked, with the reason. The probe never issues
-// TIOCSTI: assertion 5 reads the sysctl and the seccomp mode of the process.
+// cannot be made is not-checked, with the reason. Assertion 5 reads the sysctl
+// and the seccomp mode of the process. The probe issues TIOCSTI only under a
+// policy without a network device, and only on descriptor -1, which no terminal
+// can be.
 //
 // The spec should have passed Validate (DecodeSpec does it). If it has not,
 // every result is not-checked, with the refusal as the reason.
@@ -810,7 +812,13 @@ func readSeccomp(sys System) (seccompState, error) {
 // blocked. With a filter in the profile, the process must carry one
 // (Seccomp: 2). That is all the probe can see from inside: it does not verify
 // which filter it is, and the detail says so.
+//
+// Under a policy without a network device the filter must also show that it
+// refuses TIOCSTI (filterRefusesTIOCSTI).
 func (c *checker) tiocsti() Result {
+	if c.spec.noDevice() {
+		return c.filterRefusesTIOCSTI()
+	}
 	if c.spec.SeccompExpected {
 		st, err := readSeccomp(c.sys)
 		switch {
@@ -829,6 +837,31 @@ func (c *checker) tiocsti() Result {
 		return result(5, StatusNotChecked, "%s", detail)
 	}
 	return result(5, StatusFailed, "%s, and the profile names no seccomp filter: a filter that something else loaded is not evidence that TIOCSTI is blocked", detail)
+}
+
+// filterRefusesTIOCSTI is assertion 5 under a policy without a network device:
+// a filter is loaded, and it answers TIOCSTI on descriptor -1 with EPERM. The
+// kernel itself looks the descriptor up first and answers EBADF, whatever the
+// sysctl says, so EPERM can only be the filter's.
+func (c *checker) filterRefusesTIOCSTI() Result {
+	st, err := readSeccomp(c.sys)
+	switch {
+	case err != nil:
+		return result(5, StatusNotChecked, "the policy needs a seccomp filter and %s cannot be read: %v", procStatus, err)
+	case st.Mode != 2:
+		return result(5, StatusFailed, "the policy needs a seccomp filter and Seccomp: is %d, not 2", st.Mode)
+	}
+	ss, ok := c.sys.(SocketSystem)
+	if !ok {
+		return result(5, StatusNotChecked, "a seccomp filter is loaded (%s), and the system cannot ask it for TIOCSTI", st.describe())
+	}
+	switch err := ss.TIOCSTINowhere(); {
+	case err == nil:
+		return result(5, StatusFailed, "TIOCSTI on descriptor -1 was not refused")
+	case !errors.Is(err, syscall.EPERM):
+		return result(5, StatusFailed, "TIOCSTI on descriptor -1 was not refused with EPERM, so the filter lets it through: %v", err)
+	}
+	return result(5, StatusOK, "a seccomp filter is loaded (%s) and refuses TIOCSTI on descriptor -1 with EPERM", st.describe())
 }
 
 // 6. The owner's folders and the other runtime's config folder do not exist.

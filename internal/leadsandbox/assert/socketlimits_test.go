@@ -33,6 +33,7 @@ func socketSpec(t testing.TB) Spec {
 	s.NetworkPolicy = p.Name()
 	s.NetworkDenied = policySentinels(p)
 	s.ProviderHost = p.TunnelHosts()[0]
+	s.SeccompExpected = true
 	return s
 }
 
@@ -244,6 +245,64 @@ func TestSpecValidateSocketPolicy(t *testing.T) {
 	var r *Refusal
 	if err := s.Validate(); !errors.As(err, &r) || r.Field != "loopback_tcp" {
 		t.Errorf("the forwarder's port: %v", err)
+	}
+	s = socketSpec(t)
+	s.SeccompExpected = false
+	if err := s.Validate(); !errors.As(err, &r) || r.Field != "seccomp_expected" {
+		t.Errorf("no filter: %v", err)
+	}
+}
+
+func TestSocketPolicyFilterRefusesTIOCSTI(t *testing.T) {
+	status := func(line string) func(f *fakeSys) {
+		return func(f *fakeSys) { f.setFile(procStatus, zeroCapStatus+line) }
+	}
+	call := func(err error) func(f *fakeSys) { return func(f *fakeSys) { f.tiocsti = err } }
+	for _, tc := range []struct {
+		name   string
+		edit   func(f *fakeSys)
+		want   Status
+		detail string
+	}{
+		{"refused by the filter", nil, StatusOK, "a seccomp filter is loaded (Seccomp: 2, Seccomp_filters: 1) and refuses TIOCSTI on descriptor -1 with EPERM"},
+		{"refused by the filter with the sysctl at 1", func(f *fakeSys) { f.setFile(tiocstiSysctl, "1\n") }, StatusOK, "refuses TIOCSTI"},
+		{"the kernel's own answer", call(fmt.Errorf("ioctl: %w", syscall.EBADF)), StatusFailed, "the filter lets it through"},
+		{"the kernel's own answer with the sysctl at 0", func(f *fakeSys) {
+			f.setFile(tiocstiSysctl, "0\n")
+			f.tiocsti = fmt.Errorf("ioctl: %w", syscall.EBADF)
+		}, StatusFailed, "the filter lets it through"},
+		{"another errno", call(fmt.Errorf("ioctl: %w", syscall.ENOTTY)), StatusFailed, "was not refused with EPERM"},
+		{"no error", call(nil), StatusFailed, "was not refused"},
+		{"no filter", status("Seccomp:\t0\n"), StatusFailed, "Seccomp: is 0, not 2"},
+		{"strict mode", status("Seccomp:\t1\n"), StatusFailed, "Seccomp: is 1, not 2"},
+		{"no seccomp line", status(""), StatusFailed, "Seccomp: is 0, not 2"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r, _ := only(t, 5, tc.edit)
+			if r.Status != tc.want || !strings.Contains(r.Detail, tc.detail) {
+				t.Errorf("%s %q, want %s with %q", r.Status, r.Detail, tc.want, tc.detail)
+			}
+		})
+	}
+	s := socketSpec(t)
+	f := goodSystem(s)
+	want(t, RunInside(s, egressOnly{f, f}), 5, StatusNotChecked, "cannot ask it for TIOCSTI")
+	f.readErr[procStatus] = syscall.EACCES
+	want(t, RunInside(s, f), 5, StatusNotChecked, "cannot be read")
+}
+
+// Under every other policy assertion 5 does not issue the call.
+func TestOtherPoliciesNeverIssueTIOCSTI(t *testing.T) {
+	for _, s := range []Spec{testSpec(profile.Runtimes()[0]), limitedSpec(), proxySpec(t)} {
+		for _, filter := range []bool{false, true} {
+			s.SeccompExpected = filter
+			f := goodSystem(s)
+			f.setFile(procStatus, zeroCapStatus+"Seccomp:\t2\nSeccomp_filters:\t1\n")
+			f.tiocsti = syscall.EBADF
+			if r := find(t, RunInside(s, f), 5); r.Status != StatusOK || strings.Contains(r.Detail, "TIOCSTI") {
+				t.Errorf("%s, filter %v: %+v", s.NetworkPolicy, filter, r)
+			}
+		}
 	}
 }
 

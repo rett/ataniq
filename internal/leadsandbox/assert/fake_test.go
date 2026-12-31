@@ -67,6 +67,7 @@ type fakeSys struct {
 	// target; one the test did not set is an error no check accepts. asks
 	// records every Ask.
 	rawErr  map[string]error
+	tiocsti error // the answer of TIOCSTINowhere
 	answers map[string]fakeAnswer
 	asks    []fakeAsk
 }
@@ -103,6 +104,8 @@ func (f *fakeSys) AskSocket(path string, request []byte, limit int, timeout time
 	f.asks = append(f.asks, fakeAsk{netip.AddrPort{}, path, append([]byte(nil), request...), limit, timeout})
 	return f.answer("ask socket ", request)
 }
+
+func (f *fakeSys) TIOCSTINowhere() error { return f.tiocsti }
 
 func (f *fakeSys) answer(kind string, request []byte) ([]byte, error) {
 	target := requestTarget(request)
@@ -450,6 +453,11 @@ func goodSystem(s Spec) *fakeSys {
 			f.setMount(p, false)
 			f.writable[p] = true
 		}
+	}
+	if s.noDevice() {
+		status := strings.Replace(string(f.nodes[procStatus].data), "Seccomp:\t0\nSeccomp_filters:\t0\n", "Seccomp:\t2\nSeccomp_filters:\t1\n", 1)
+		f.setFile(procStatus, status)
+		f.tiocsti = fmt.Errorf("ioctl: %w", syscall.EPERM)
 	}
 	// The four parent folders, each a bind of its own: the requests and the
 	// mail folder read-write, the mailbox and the published folder read-only.

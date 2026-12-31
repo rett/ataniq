@@ -199,3 +199,11 @@ func TestHostSystemAskSocket(t *testing.T) {
 		}
 	}
 }
+
+// Without a filter the kernel answers for the descriptor that does not exist.
+// The answer of a filter is for the sandbox itself to show.
+func TestHostSystemTIOCSTINowhere(t *testing.T) {
+	if err := (HostSystem{}).TIOCSTINowhere(); !errors.Is(err, unix.EBADF) && !errors.Is(err, unix.EPERM) {
+		t.Errorf("%v, want the kernel's EBADF, or EPERM where a filter runs", err)
+	}
+}

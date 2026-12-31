@@ -28,8 +28,9 @@
 //     fake. The checks never create a file: writability is asked of the
 //     kernel with access(W_OK) and read from the read-only flag of the mount
 //     that statx names, and both must say read-only (or, for the two parent
-//     folders the lead writes, both must say writable). They never issue
-//     TIOCSTI and start no process: the package imports no os/exec.
+//     folders the lead writes, both must say writable). They issue
+//     TIOCSTI on no descriptor that exists and start no process: the package
+//     imports no os/exec.
 //     Under a policy without an egress proxy, assertion 12 sends one empty
 //     datagram to each sentinel of the network policy and asks for two vsock
 //     connections that must be refused; under a policy with one it asks more
@@ -241,7 +242,11 @@
 //     nothing else when the profile names no seccomp filter: a filter that
 //     something else loaded is not evidence that TIOCSTI is blocked. When the
 //     profile names a filter, the probe requires Seccomp: 2 and reports
-//     Seccomp_filters; it does not verify from inside which filter it is.
+//     Seccomp_filters; it does not verify from inside which filter it is. Under
+//     a policy without a network device a filter is required, and one harmless
+//     call, TIOCSTI on descriptor -1, must give EPERM and not the kernel's own
+//     EBADF. That and the socket answers of assertion 12 show what the filter
+//     does with these calls, not which filter it is.
 //   - Assertion 11 shows that each of the four parent folders (the requests
 //     folder, the mailbox, the mail folder and the published folder, at their
 //     fixed inside paths) is a folder and a mount of its own, that the mailbox
