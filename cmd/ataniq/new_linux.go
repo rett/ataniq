@@ -141,7 +141,7 @@ func (a *app) appArmorProfile() string {
 	case a.host.Exists(extra + name):
 		return "\n   sudo cp " + extra + name + " " + place
 	}
-	return "\n   sudo apt install --reinstall -o Dpkg::Options::=--force-confmissing apparmor"
+	return "\n   sudo apt install --reinstall -o Dpkg::Options::=--force-confmiss apparmor"
 }
 
 func (a *app) userSystemd(lack func(string, ...any)) {

@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestHelpFitsOneScreen(t *testing.T) {
@@ -118,7 +120,7 @@ func TestMissingPrerequisites(t *testing.T) {
 		"AppArmor, its profile lost": {func(m *machine) {
 			m.sandboxErr = denied
 			m.settings["kernel.apparmor_restrict_unprivileged_userns"] = "1"
-		}, []string{"1. user namespaces", "AppArmor", "\n   sudo apt install --reinstall -o Dpkg::Options::=--force-confmissing apparmor\n   sudo systemctl reload apparmor\n", "Permission denied"}},
+		}, []string{"1. user namespaces", "AppArmor", "\n   sudo apt install --reinstall -o Dpkg::Options::=--force-confmiss apparmor\n   sudo systemctl reload apparmor\n", "Permission denied"}},
 		"AppArmor, its profile is an extra": {func(m *machine) {
 			m.sandboxErr = denied
 			m.settings["kernel.apparmor_restrict_unprivileged_userns"] = "1"
@@ -210,4 +212,16 @@ func TestNewWithAnUntestedClient(t *testing.T) {
 		}
 		m.ok("stop", "notes")
 	}
+}
+
+// The key of the window's commands does nothing before the window is there. Without
+// ignoreQuit this ends the test program.
+func TestQuitKeyBeforeTheWindow(t *testing.T) {
+	ignoreQuit()
+	for range 3 {
+		if err := syscall.Kill(os.Getpid(), syscall.SIGQUIT); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
 }
