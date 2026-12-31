@@ -39,6 +39,10 @@
 //     .git/config is not parsed.
 //   - [CheckPlainFolder] is the same check for a workspace that is an ordinary
 //     folder of the user (see "The plain workspace folder").
+//   - [AddGitMeta] fills the git metadata folder for a repository that came into
+//     such a folder after the agent was made, by the rules of [Prepare], and
+//     [SetGitMetaAside] puts the folder away when the repository is gone. No
+//     agent runs at either time.
 //   - [CheckBindSources] takes the rows [ResolveSources] gave and walks, for
 //     each, to the path bubblewrap will bind, by handle and without following a
 //     link in any component (see below): a source below the state root from the
