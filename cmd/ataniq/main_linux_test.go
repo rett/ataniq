@@ -72,7 +72,7 @@ func TestNew(t *testing.T) {
 		"reach all that your own account can reach", "Nobody outside the project has audited the sandbox",
 		"ataniq open notes")
 	has(t, s.out, "taken from "+m.base+"/bin/"+program(t)+"\n")
-	if ag := m.agent("notes"); ag.Inputs.Executables.Bwrap != "/usr/bin/bwrap" || ag.Inputs.Executables.Probe != "/usr/lib/ataniq/ataniq-probe" {
+	if ag := m.agent("notes"); ag.Inputs.Executables.Bwrap != m.base+"/tools/bwrap" || ag.Inputs.Executables.Probe != "/usr/lib/ataniq/ataniq-probe" {
 		t.Errorf("the tools are %+v", ag.Inputs.Executables)
 	}
 	if got := m.startedNames(); len(got) != 0 {
@@ -147,7 +147,7 @@ func TestAllMissingAreNamed(t *testing.T) {
 	if err := os.Remove(m.base + "/bin/" + program(t)); err != nil {
 		t.Fatal(err)
 	}
-	m.refused([]string{"new", "notes"}, "1. bubblewrap", "4. ataniq-holder", "5. the client", "install version "+clientVersion)
+	m.refused([]string{"new", "notes"}, "1. bubblewrap", "4. ataniq-holder", "5. the client", "install version "+builtInPin+" or newer")
 }
 
 // A setting that forbids user namespaces to others does not matter where
@@ -163,10 +163,41 @@ func TestMissingClient(t *testing.T) {
 	if err := os.Remove(m.base + "/bin/" + program(t)); err != nil {
 		t.Fatal(err)
 	}
-	m.refused([]string{"new", "notes"}, "in your PATH", "install version "+clientVersion)
+	m.refused([]string{"new", "notes"}, "in your PATH", "install version "+builtInPin+" or newer")
 	m.installClient(clientData + "changed")
 	m.refused([]string{"new", "notes"}, "not version "+clientVersion)
+	m.clientSays("2.1.350")
+	m.refused([]string{"new", "notes"}, "is version 2.1.350 of the client, and Ataniq needs version "+builtInPin+" or newer")
+	m.clientSays("hello")
+	m.refused([]string{"new", "notes"}, "does not say which version")
 	if s := m.ok("list"); !strings.Contains(s.out, "no agents yet") {
 		t.Errorf("there is an agent:\n%s", s.out)
+	}
+	// Without a sandbox to ask it in, it is not known to be a wrong one.
+	m.sandboxErr = errors.New("no")
+	if s := m.refused([]string{"new", "notes"}, "1. user namespaces"); strings.Contains(s.errout, "\n2. ") {
+		t.Errorf("the client is blamed:\n%s", s.errout)
+	}
+}
+
+const notTested = "Ataniq was not tested with version "
+
+func TestNewWithAnUntestedClient(t *testing.T) {
+	m := newMachine(t)
+	if s := m.ok("new", "one"); strings.Contains(s.out, notTested) {
+		t.Errorf("the tested client is not known:\n%s", s.out)
+	}
+	m.installClient("\x7fELF a later client\n")
+	m.clientSays("9.9.10 (x)")
+	s := m.ok("new", "notes")
+	if n := strings.Count(s.out, notTested+"9.9.10 of the client. Its sandbox is checked at every start, as always.\n"); n != 1 {
+		t.Errorf("it is told %d times:\n%s", n, s.out)
+	}
+	has(t, s.out, "version 9.9.10, in")
+	for range 2 {
+		if s := m.ok("open", "notes"); strings.Contains(s.out, notTested) {
+			t.Errorf("open says it again:\n%s", s.out)
+		}
+		m.ok("stop", "notes")
 	}
 }

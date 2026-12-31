@@ -10,8 +10,8 @@ var (
 	ErrExists = errors.New("the agent exists")
 	// ErrNoAgent is a name that no agent has.
 	ErrNoAgent = errors.New("no such agent")
-	// ErrOutdated is an agent that another version of Ataniq wrote. See
-	// [Store.Renew].
+	// ErrOutdated is an agent that another version of Ataniq wrote, or whose copy
+	// of the client this one does not accept. See [Store.Renew].
 	ErrOutdated = errors.New("the agent is of another version")
 	// ErrNewer is an agent that a newer Ataniq wrote, which this one cannot read.
 	ErrNewer = errors.New("the agent is of a newer version")

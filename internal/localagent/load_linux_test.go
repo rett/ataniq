@@ -30,7 +30,7 @@ func TestFindClient(t *testing.T) {
 			f.write(f.base+"/x/"+program, "text", 0o644)
 			f.env["PATH"] = f.base + "/x:" + f.env["PATH"]
 		}, nil},
-		{"none", func(f *fixture) { f.env["PATH"] = "/nonexistent" }, []string{"no program", testVersion}},
+		{"none", func(f *fixture) { f.env["PATH"] = "/nonexistent" }, []string{"no program", "version 2.1.351 or newer"}},
 		{"only by a relative folder", func(f *fixture) { f.env["PATH"] = "bin:." }, []string{"no program"}},
 		{"a wrapper", func(f *fixture) {
 			f.write(f.base+"/x/"+program, "#!/bin/sh\nexec "+f.exe+" \"$@\"\n", 0o755)
@@ -56,24 +56,24 @@ func TestFindClient(t *testing.T) {
 			f.env["PATH"] = f.base + "/x"
 			f.write(f.usualPlaces()[0], "\x7fELF newer", 0o755)
 			f.write(f.usualPlaces()[1], "#!/bin/sh\nexec "+f.exe+"\n", 0o755)
-		}, []string{"/x/" + program, "is a script", "first in your PATH", "also looked at ", "/h/.local/share/", "not that version either"}},
+		}, []string{"/x/" + program, "is a script", "first in your PATH", "also looked at ", "/h/.local/share/", "cannot use that either"}},
 		{"another version in the PATH, and the client elsewhere", func(f *fixture) {
 			f.write(f.base+"/x/"+program, "\x7fELF newer", 0o755)
 			f.env["PATH"] = f.base + "/x"
 			f.link(f.exe, f.usualPlaces()[0])
-		}, []string{"/x/" + program, "is not version " + testVersion}},
+		}, []string{"/x/" + program, "does not say which version"}},
 		{"no program", func(f *fixture) { f.write(f.exe, "text", 0o755) }, []string{"not a program for Linux"}},
 		{"an empty file", func(f *fixture) { f.write(f.exe, "", 0o755) }, []string{"not a program for Linux"}},
-		{"another version", func(f *fixture) {
-			f.write(f.base+"/x/9.9.10", "\x7fELF newer", 0o755)
-			f.link(f.base+"/x/9.9.10", f.base+"/y/"+program)
+		{"an older version", func(f *fixture) {
+			f.write(f.base+"/x/2.1.350", "\x7fELF older", 0o755)
+			f.link(f.base+"/x/2.1.350", f.base+"/y/"+program)
 			f.env["PATH"] = f.base + "/y"
-		}, []string{"is version 9.9.10", "version 9.9.9 only"}},
+		}, []string{"is version 2.1.350", "needs version 2.1.351 or newer", "Install version 2.1.351 or newer"}},
 		{"another tool's starter", func(f *fixture) {
 			f.write(f.base+"/x/tool", "\x7fELF tool", 0o755)
 			f.link(f.base+"/x/tool", f.base+"/y/"+program)
 			f.env["PATH"] = f.base + "/y"
-		}, []string{"/x/tool", "starter of another tool"}},
+		}, []string{"/x/tool", "may be another program"}},
 		{"one changed byte", func(f *fixture) { f.change(f.exe, "stand-in", "stand-on") }, []string{"SHA-256", "version " + testVersion}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
