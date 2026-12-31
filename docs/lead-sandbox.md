@@ -1152,6 +1152,34 @@ the table has no `.git` row. The rest of the table is the clone's. The profile
 digest names the kind, so the two kinds never share a digest. It does not name
 the place.
 
+`mountpoints.CheckPlainFolder` takes the place of `CheckOwnClone`, before
+`Prepare` and before every start. It runs the rules about the place again on real
+paths. It refuses a link at the folder or on the way to it, a folder of another
+user and the root of a mounted file system. `Check` and `Prepare` look at all of
+this but the owner. All three compare `.git` with the inputs: a `.git` folder
+needs the git metadata folder, and no `.git` needs none. A `.git` file, a link and
+a `.git/commondir` are refused, because git would then read a configuration that
+no row covers. `Prepare` copies `config` and `info` from the folder once, before
+the first run, and `hooks` is empty inside. The user's own hooks stay in the
+folder and do not run in the sandbox. A later change the user makes to
+`.git/config` is not seen inside. `Prepare` makes nothing in the folder but an
+empty `.git/hooks` where a `.git` folder has none.
+
+**What this kind gives up.** No owner-side tool uses a lead's clone. A plain
+folder is the opposite: the user's own programs meet files the agent wrote. Treat
+what is in it like a download.
+
+- Links in the folder are the agent's to make, and can point anywhere on the
+  host. Ataniq follows none of them. The user's editor, backup or `cp` may.
+- Scripts, build files and editor settings in it can be the agent's. To open or
+  build the folder can run them.
+- The read-only rows protect `.git/config`, `.git/hooks` and `.git/info` only
+  while they are in place. The agent can rename `.git` and make another, add a
+  `.git/commondir`, or make a `.git` where there was none or in a subfolder. A git
+  that the user then runs there can take its configuration, and so commands, from
+  the agent. The next start refuses a `.git` that does not match the inputs or has
+  a `commondir`. It cannot tell a rebuilt `.git` folder from the first one.
+
 ## The environment allowlist
 
 The environment inside is set with `--clearenv` and one `--setenv` per entry.

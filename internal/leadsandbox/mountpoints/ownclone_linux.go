@@ -43,12 +43,16 @@ var cloneEntries = []struct {
 // after it was looked at.
 //
 // It is read-only and returns every problem it finds. The error is set only
-// when the inputs are refused (a *Problem of kind ErrInvalid).
+// when the inputs are refused, or name a plain folder, which [CheckPlainFolder]
+// checks (a *Problem of kind ErrInvalid).
 func CheckOwnClone(in profile.Inputs, uid uint32) (Report, error) {
 	if err := in.Validate(); err != nil {
 		p := problem(ErrInvalid, "", "%v", err)
 		p.Err = err
 		return Report{}, p
+	}
+	if in.PlainWorkspace() {
+		return Report{}, problem(ErrInvalid, in.TreeDir(), "the inputs name a plain folder: CheckPlainFolder checks it")
 	}
 	var rep Report
 	l := in.Layout()
@@ -58,11 +62,8 @@ func CheckOwnClone(in profile.Inputs, uid uint32) (Report, error) {
 		return rep, nil
 	}
 	defer state.Close()
-	cfg, _ := l.ConfigDir(in.Runtime)
 
-	for _, f := range []struct {
-		name, dir string
-	}{{"tree", l.Tree()}, {"home", l.Home()}, {"config folder", cfg}, {"records folder", l.QargiRecords()}, {"requests folder", l.Requests()}, {"mail folder", l.Mail()}} {
+	for _, f := range append([]namedFolder{{"tree", l.Tree()}}, stateFolders(in)...) {
 		folder := checkFolder(state, l.StateRoot, f.name, f.dir, uid, &rep)
 		if folder == nil {
 			continue
@@ -87,6 +88,16 @@ func CheckOwnClone(in profile.Inputs, uid uint32) (Report, error) {
 		}
 	}
 	return rep, nil
+}
+
+type namedFolder struct{ name, dir string }
+
+// stateFolders are the folders below the state root that the lead writes in
+// both kinds of workspace: all but the tree.
+func stateFolders(in profile.Inputs) []namedFolder {
+	l := in.Layout()
+	cfg, _ := l.ConfigDir(in.Runtime)
+	return []namedFolder{{"home", l.Home()}, {"config folder", cfg}, {"records folder", l.QargiRecords()}, {"requests folder", l.Requests()}, {"mail folder", l.Mail()}}
 }
 
 // checkFolder opens the folder at host, below the state root, from the state

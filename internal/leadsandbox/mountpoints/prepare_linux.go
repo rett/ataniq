@@ -73,6 +73,10 @@ type PrepareOptions struct {
 // not. Remove the leftover (nothing in it is the lead's) and call Prepare again
 // before the first run.
 //
+// In a plain workspace folder it makes at most .git/hooks, when a .git folder has
+// none, and only after the look of [Check] at the folder. Without a .git it
+// makes nothing there and no git metadata folder.
+//
 // Everything is looked at before anything is written, so a refusal found while
 // looking leaves the folders as they were. An error while writing (permission,
 // space) can leave the earlier mount points made; a repeated Prepare, still
@@ -89,7 +93,12 @@ func Prepare(in profile.Inputs, opts PrepareOptions) error {
 	}
 	rs := newRootSet(in)
 	defer rs.close()
-	treeDir := in.Layout().Tree()
+	treeDir := in.TreeDir()
+	if in.PlainWorkspace() {
+		if _, prob := lookPlain(rs, in); prob != nil {
+			return prob
+		}
+	}
 
 	// Look first: the walk of every start, over the same paths.
 	list := walkList(pts)
@@ -110,9 +119,13 @@ func Prepare(in profile.Inputs, opts PrepareOptions) error {
 		}
 		present[i] = ok
 	}
-	parent, copyOf, prob := lookGitMeta(rs, in, treeDir, placeholdersOf(pts))
-	if prob != nil {
-		return prob
+	var parent *safefile.Root
+	var copyOf *metaCopy
+	if in.HasGitRows() {
+		var prob *Problem
+		if parent, copyOf, prob = lookGitMeta(rs, in, treeDir, placeholdersOf(pts)); prob != nil {
+			return prob
+		}
 	}
 
 	// Then write. A folder that only holds mount points is never made on its
