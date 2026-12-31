@@ -213,8 +213,8 @@ func (a *app) renew(ag localagent.Agent) (localagent.Agent, error) {
 	return ag, err
 }
 
-// renewGit fits the agent to a .git that came or went, as renew does to an
-// update.
+// renewGit fits the agent to a .git that came, went or was made anew, as renew
+// does to an update.
 func (a *app) renewGit(ag localagent.Agent) (localagent.Agent, error) {
 	ag, err := a.store.RenewGit(ag.Name)
 	switch {

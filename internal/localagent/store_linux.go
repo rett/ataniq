@@ -138,7 +138,8 @@ type record struct {
 	Version       int    `json:"version"`
 	Name          string `json:"name"`
 	Folder        string `json:"folder"`
-	Git           bool   `json:"git"` // the folder had a .git
+	Git           bool   `json:"git"`              // the folder had a .git
+	GitID         string `json:"git_id,omitempty"` // which one: see gitID
 	ClientVersion string `json:"client_version"`
 	ClientSHA256  string `json:"client_sha256"`
 	ProfileDigest string `json:"profile_digest"`

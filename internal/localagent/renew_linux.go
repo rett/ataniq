@@ -56,6 +56,9 @@ func (s *Store) Renew(name string, tools Tools) (Agent, error) {
 	if err != nil {
 		return Agent{}, refuse(err, "the agent %q cannot be brought up to date: %v", name, placeErr(old.Folder, err))
 	}
+	// Ataniq's protected copy is still of the .git that the old record knows.
+	r.GitID = old.GitID
+	r = r.sealed()
 	if err := s.haveClient(t); err != nil {
 		return Agent{}, err
 	}
@@ -95,8 +98,9 @@ func (s *Store) Renew(name string, tools Tools) (Agent, error) {
 // RenewGit fits the agent to a .git that came into its folder or went from it.
 // For one that came it makes Ataniq's protected copy of the repository's
 // settings, by the rules of a first start, and refuses what they refuse. The copy
-// of one that is gone is set aside and never used again. The caller knows that
-// the agent does not run, and keeps it from being started.
+// of one that is gone is set aside and never used again. One that was made anew is
+// one that went and one that came. The caller knows that the agent does not run,
+// and keeps it from being started.
 //
 // It can be ended at any point: the record changes in one step, and a copy that
 // the record does not know is never used.
@@ -110,7 +114,7 @@ func (s *Store) RenewGit(name string) (Agent, error) {
 	if err != nil || !old.GitChanged() {
 		return old, err
 	}
-	git := !old.Profile.HasGitRows()
+	git := hasGit(old.Folder)
 	tools := Tools{Bwrap: old.Inputs.Executables.Bwrap, Probe: old.Inputs.Executables.Probe}
 	a, r, _, err := s.compose(name, old.Folder, git, tools)
 	if err != nil {
@@ -120,12 +124,29 @@ func (s *Store) RenewGit(name string) (Agent, error) {
 	if err := a.CheckFolder(); err != nil {
 		return Agent{}, err
 	}
+	if git && old.Profile.HasGitRows() {
+		if err := mountpoints.LookPlainFolder(a.Profile); err != nil {
+			return Agent{}, a.gitErr(err)
+		}
+		// First the record forgets the old one. It would else fit again if the
+		// user put that one back after an interruption, with the new one's copy.
+		_, without, _, err := s.compose(name, old.Folder, false, tools)
+		if err != nil {
+			return Agent{}, placeErr(old.Folder, err)
+		}
+		if err := s.replace(t, recordFile(name), without.bytes()); err != nil {
+			return Agent{}, err
+		}
+	}
 	if git {
 		if err := mountpoints.AddGitMeta(a.Profile); err != nil {
 			return Agent{}, a.gitErr(err)
 		}
 		if err := s.step("git"); err != nil {
 			return Agent{}, err
+		}
+		if a.GitChanged() {
+			return Agent{}, refuse(nil, "%s/.git changed while Ataniq copied its settings: try again", a.Folder)
 		}
 	}
 	if err := s.replace(t, recordFile(name), r.bytes()); err != nil {

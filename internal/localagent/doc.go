@@ -24,8 +24,8 @@
 // to date, and tells its files from changed ones, which it leaves alone. An agent
 // of a newer Ataniq is refused.
 //
-// The record also says whether the folder had a .git. [Store.RenewGit] fits an
-// agent to one that came or went.
+// The record also says whether the folder had a .git, and which. [Store.RenewGit]
+// fits an agent to one that came, went or was made anew.
 //
 // The checks here find a mistake or a damaged file. They do not hold off the
 // user's other programs, which can write all of this.
