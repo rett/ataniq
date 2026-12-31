@@ -41,6 +41,14 @@ const (
 // folders of the lead are checked by the mountpoints package; nothing here
 // reads a lead-writable folder.
 func (*realSystem) CheckHost(in Inputs) ([]ExeRecord, error) {
+	return checkHost(in, hostTool{"pasta", in.Executables.Pasta}, hostTool{"bwrap", in.Executables.Bwrap}, hostTool{"probe", in.Executables.Probe})
+}
+
+// hostTool is one executable that a start runs.
+type hostTool struct{ name, path string }
+
+// checkHost is CheckHost for a start that runs the given tools.
+func checkHost(in Inputs, tools ...hostTool) ([]ExeRecord, error) {
 	if err := realDir("state_root", in.StateRoot); err != nil {
 		return nil, err
 	}
@@ -77,14 +85,12 @@ func (*realSystem) CheckHost(in Inputs) ([]ExeRecord, error) {
 		}
 	}
 	var exes []ExeRecord
-	for _, e := range []struct{ name, p string }{
-		{"pasta", in.Executables.Pasta}, {"bwrap", in.Executables.Bwrap}, {"probe", in.Executables.Probe},
-	} {
-		sum, size, err := digestFile("executables."+e.name, e.p, maxExecutableBytes, true)
+	for _, e := range tools {
+		sum, size, err := digestFile("executables."+e.name, e.path, maxExecutableBytes, true)
 		if err != nil {
 			return nil, err
 		}
-		exes = append(exes, ExeRecord{Name: e.name, Path: e.p, SHA256: sum, Size: size})
+		exes = append(exes, ExeRecord{Name: e.name, Path: e.path, SHA256: sum, Size: size})
 	}
 	if s := in.Sources.Seccomp; s != nil {
 		sum, _, err := digestFile("sources.seccomp.file", s.File, maxSeccompBytes, true)
