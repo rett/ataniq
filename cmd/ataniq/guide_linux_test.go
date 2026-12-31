@@ -241,7 +241,7 @@ func TestGuideWords(t *testing.T) {
 	}
 	names := []string{
 		"ataniq", "notes", "bubblewrap", "su", "sudo", "PATH", "XDG_STATE_HOME", "ataniq/local",
-		"~/ataniq/notes", ".git/config", ".git/hooks",
+		"~/ataniq/notes", ".git/config", ".git/hooks", "git status", "git clone --no-local",
 		`Ctrl+\`, "q", "?", "PgUp", "Esc", "Shift", // TestEndToEndParts and the console's tests press them
 	}
 	for _, span := range readGuide(t).spans {
@@ -255,7 +255,7 @@ func TestGuideWords(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !regexp.MustCompile(`12: +"the agent reaches its provider `).Match(b) {
+	if !regexp.MustCompile(`12: +"the agent reaches its provider's servers `).Match(b) {
 		t.Error("check 12 is no longer the one of the way to the provider")
 	}
 }

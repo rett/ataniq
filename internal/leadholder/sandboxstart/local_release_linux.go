@@ -31,12 +31,12 @@ var localWords = [assert.NumAssertions + 1]string{
 	4:          "the agent cannot look up names on the network",
 	5:          "the agent cannot type into your terminal",
 	6:          "your logins, your keys and your other folders are hidden",
-	7:          "your folder is safe to use and the agent cannot change git's settings",
+	7:          "your folder can be given to the agent, and git's config, hooks and info in it are read-only",
 	8:          "the agent cannot change the rules it was given",
 	9:          "the agent runs once, in its own service",
 	localAudit: "the sandbox was audited",
 	11:         "the folders of other agents are hidden",
-	12:         "the agent reaches its provider and nothing else on the network",
+	12:         "the agent reaches its provider's servers and no others on the network",
 }
 
 // localCheck names the check n.

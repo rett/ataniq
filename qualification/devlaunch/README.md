@@ -96,9 +96,9 @@ and prints the root steps that provision that lead; its section is
 
 This guide keeps some steps for the owner. The owner has given the lead a
 standing permission for the ones below. It holds on the scratch machine alone,
-never on the authority host or the AI host, and only until 2027-01-15 or until
-a lead of a project that the owner keeps is signed in there, whichever comes
-first. The owner can end it earlier. Until then the lead may:
+never on the authority host or the AI host, and only until the owner withdraws
+it or until a lead of a project that the owner keeps is signed in there,
+whichever comes first. Until then the lead may:
 
 - type the root steps that a kit prints as `root, owner`, but no step of
   [the owner's sign-in](#the-owners-sign-in), neither `capture-export` nor
@@ -116,7 +116,7 @@ first. The owner can end it earlier. Until then the lead may:
 
 The lead logs each of these steps with its hash. No other agent types one.
 
-On that day or with that sign-in the permission ends. From then on the lead
+With the owner's word or that sign-in the permission ends. From then on the lead
 types only the steps that a kit prints for the lead, and runs the weekly
 deploy.
 

@@ -13,7 +13,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -114,7 +113,7 @@ func serve(ctx context.Context, name string, p process) error {
 	if err != nil {
 		return fmt.Errorf("refused: %w", err)
 	}
-	log := func(line string) { fmt.Fprintf(p.errout, "ataniq-egress: %s\n", hostOnly(line)) }
+	log := func(line string) { fmt.Fprintf(p.errout, "ataniq-egress: %s\n", line) }
 	a, err := agentegress.Listen(agentegress.Config{
 		Folder:    folder,
 		Hosts:     policy.TunnelHosts(),
@@ -198,18 +197,4 @@ func openFolder(at int, name, shown string, uid int) (int, error) {
 		return -1, err
 	}
 	return fd, nil
-}
-
-// hostOnly takes out of a refusal line what is no host. The agent chose that
-// text, and the proxy logs all that stood before the port, even a path.
-func hostOnly(line string) string {
-	before, host, found := strings.Cut(line, " host=")
-	if !found || !strings.HasPrefix(line, "refused ") || !strings.ContainsFunc(host, notInHost) {
-		return line
-	}
-	return before + " host=(not a host name)"
-}
-
-func notInHost(r rune) bool {
-	return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-._:[]", r))
 }

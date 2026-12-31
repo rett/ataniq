@@ -20,6 +20,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"ataniq/internal/leadholder/buildid"
 	"ataniq/internal/leadsandbox/sandboxnet"
 )
@@ -448,6 +450,11 @@ func (d *demo) reach(t *testing.T) {
 			t.Fatalf("the test cannot show that the agent does not see it: %v", err)
 		}
 	}
+	keyID, err := unix.AddKey("user", "ataniq-e2e-"+d.name, []byte("x"), unix.KEY_SPEC_USER_KEYRING)
+	if err != nil {
+		t.Fatalf("the test cannot show that the agent does not read the user's keys: %v", err)
+	}
+	defer unix.KeyctlInt(unix.KEYCTL_UNLINK, keyID, unix.KEY_SPEC_USER_KEYRING, 0, 0)
 	const (
 		noFile  = "failed: no such file or directory"
 		noRoute = "failed: network is unreachable"
@@ -459,6 +466,7 @@ func (d *demo) reach(t *testing.T) {
 		{"a direct IPv6 address", "connect tcp [2001:db8::1]:443", noRoute},
 		{"DNS", "lookup example.com", noRoute},
 		{"vsock", "vsock", "failed: address family not supported by protocol"},
+		{"a key in the user's keyring", fmt.Sprint("key ", keyID), "failed: permission denied"},
 		{"a key in the home", "look " + key, noFile},
 		{"the home of the agent's user", "look " + filepath.Dir(filepath.Dir(key)), noFile},
 		{"the real home of the user", "look " + userHome, noFile},

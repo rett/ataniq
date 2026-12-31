@@ -13,8 +13,7 @@ them.
   not root.
 - systemd 254 or later, and the package `bubblewrap`, which builds the sandbox.
 - The agent's client: Claude Code, in version 2.1.351. You install it yourself
-  from its provider, and you need an account there. Ataniq is not made by the
-  provider.
+  from its provider, which did not make Ataniq, and need an account there.
 
 The first command names every program that is missing.
 
@@ -51,8 +50,8 @@ The first time, you sign in on the client's own screen. The sandbox has no
 browser: mark the address that the client shows with the mouse, with `Shift` held
 if nothing is marked without it, and open it in your own browser. Copying by a
 key of the client is blocked. If the address takes more than one line, take out
-the line breaks. Every agent has a sign-in of its own and
-never uses yours.
+the line breaks. Every agent has its own
+sign-in and never uses yours.
 
 ## See and stop your agents
 
@@ -81,26 +80,30 @@ It can read and change everything in its folder. It sees the programs of your
 system, but none of your other files, and not your keys or your desktop. It may
 use half of the computer's memory.
 
-On the network it reaches its provider and nothing else. It cannot search the
-web or download a package. The provider gets what the agent reads, so put
-nothing in the folder that it must not see.
+On the network it reaches the servers of its provider and no others. It cannot
+download a package, and its client is set not to search the web. The provider
+gets what the agent reads, so put nothing in the folder that it must not see.
+A misled agent can send your files to another account at the provider, or
+have the provider pass them on. Ataniq cannot see that.
 
-In a folder with a Git repository the agent can commit. It cannot change the
-repository's settings and hooks.
+Keep no socket file in the folder: the agent could talk to its program.
 
 ## What nobody promises
 
 - The agent runs under your own account. One that broke out of the sandbox would
   reach all that you can reach.
 - Nobody outside the project has audited the sandbox.
-- Treat the files that the agent leaves like a download: look at them before you
-  open or run them. An agent can also make a Git repository in its folder, and a
-  git command that you run there can then run the agent's commands.
+- Look at the files that the agent leaves before you open or run them, as with a
+  download.
+- **Run no git command in the agent's folder**, not even `git status`, and not in
+  a repository that was yours before. It can run a program of the agent outside
+  the sandbox. To use the agent's commits, first make a copy with
+  `git clone --no-local`, and work there.
 
 ## When you update Ataniq
 
-An update leaves your agents, their folders and their sign-ins as they are. The
-next start brings each one up to date:
+An update leaves your agents as they are. The next start brings each one up to
+date:
 
 > "notes" was made with another version of Ataniq and is up to date now. Its
 > folder and its sign-in are as they were.
@@ -116,7 +119,7 @@ Ataniq cannot use the agents of a newer one.
 
 ## When Ataniq refuses
 
-Most refusals say what to do. In the ones below, … stands for a part that differs.
+Most refusals say what to do. Below, … stands for varying words.
 
 > this computer is not ready for an agent yet, and nothing was made. What is
 > missing:
@@ -143,8 +146,8 @@ Give the agent the folder of the whole repository.
 
 > There is a new Git repository in the folder.
 
-This is a warning, and the agent starts. If you did not make the repository, run
-no git command there before you have looked at `.git/config` and `.git/hooks`.
+This is a warning, and the agent starts. Run no git command there: see
+[what nobody promises](#what-nobody-promises).
 
 > the agent "notes" did not start, because …; nothing of it is left running.
 
@@ -155,7 +158,7 @@ agent never ran. Try once more, then report the whole message to the project.
 > "notes" is already open in another window. This one shows it, and you cannot
 > type here.
 
-Close the other window, then open the agent again.
+Close the other window first.
 
 > the systemd of your login does not answer …
 

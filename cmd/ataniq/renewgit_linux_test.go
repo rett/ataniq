@@ -37,7 +37,7 @@ func TestOpenWithAGitThatCameOrWent(t *testing.T) {
 	}
 	m.repository("[core]\n")
 	s := m.ok("open", "notes")
-	has(t, line(s, came), "may come from the agent", "a git command that you run in it can then run the agent's commands")
+	has(t, line(s, came), "Run no git command in it yourself", "outside the sandbox", "git clone --no-local")
 	if !m.agent("notes").Profile.HasGitRows() {
 		t.Error("the repository is not protected")
 	}

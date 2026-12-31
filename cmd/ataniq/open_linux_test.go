@@ -37,7 +37,7 @@ func TestOpen(t *testing.T) {
 	egress := m.started[0]
 	if !slices.Equal(egress.Argv, []string{"/usr/lib/ataniq/ataniq-egress", "notes"}) ||
 		!slices.Equal(egress.Env, []string{"XDG_RUNTIME_DIR=" + m.base + "/r"}) ||
-		!slices.Contains(egress.Properties, "Restart=on-failure") {
+		!slices.Contains(egress.Properties, "Restart=on-failure") || !slices.Contains(egress.Properties, "KeyringMode=private") {
 		t.Errorf("the network helper is %+v", egress)
 	}
 
@@ -53,7 +53,7 @@ func TestOpen(t *testing.T) {
 		t.Errorf("the holder gets\n%q, want\n%q", argv, want)
 	}
 	for _, p := range []string{
-		"Restart=no", "MemoryMax=50%", "TasksMax=1024", "StandardError=append:" + ag.State + "/holder.log",
+		"Restart=no", "KeyringMode=private", "MemoryMax=50%", "TasksMax=1024", "StandardError=append:" + ag.State + "/holder.log",
 		"ExecStopPost=/usr/bin/systemctl --user --no-block stop ataniq-egress-notes.service",
 	} {
 		if !slices.Contains(m.started[1].Properties, p) {

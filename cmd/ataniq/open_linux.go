@@ -230,7 +230,7 @@ func (a *app) renewGit(ag localagent.Agent) (localagent.Agent, error) {
 	switch {
 	case err != nil:
 	case ag.Profile.HasGitRows():
-		fmt.Fprintln(a.out, "There is a new Git repository in the folder. Its settings may come from the agent, and a git command that you run in it can then run the agent's commands. From now on the agent cannot change them.")
+		fmt.Fprintln(a.out, "There is a new Git repository in the folder. Run no git command in it yourself: it can run the agent's commands outside the sandbox. To use its commits, make a copy with: git clone --no-local FOLDER COPY")
 	default:
 		fmt.Fprintln(a.out, "The Git repository in the folder is gone, so Ataniq protects none there any more.")
 	}
@@ -355,7 +355,7 @@ func egressService(ag localagent.Agent, program string) unit {
 	return unit{
 		Name: egressUnit(ag.Name), Description: "Network helper of the Ataniq agent " + ag.Name,
 		Properties: []string{
-			"Restart=on-failure", "RestartSec=1", "TimeoutStopSec=2",
+			"Restart=on-failure", "RestartSec=1", "TimeoutStopSec=2", noKeys,
 			"MemoryMax=256M", "TasksMax=64",
 		},
 		// The helper follows no link, so it gets the folder's real path.
@@ -363,6 +363,11 @@ func egressService(ag localagent.Agent, program string) unit {
 		Argv: []string{program, ag.Name},
 	}
 }
+
+// noKeys gives a unit a session keyring of its own. Without it the agent could
+// read the keys that the user's login keeps in the kernel, because a sandbox does
+// not take them away.
+const noKeys = "KeyringMode=private"
 
 // agentService is the holder's unit. The time to stop leaves the holder room to
 // end the agent and to write its last record: without that record the end looks
@@ -377,7 +382,7 @@ func (a *app) agentService(ag localagent.Agent, program string, epoch uint64, in
 	return unit{
 		Name: agentUnit(ag.Name), Description: "Ataniq agent " + ag.Name,
 		Properties: []string{
-			"Restart=no", "TimeoutStopSec=10",
+			"Restart=no", "TimeoutStopSec=10", noKeys,
 			"MemoryMax=50%", "MemorySwapMax=0", "TasksMax=1024", "OOMPolicy=continue",
 			"StandardError=append:" + path.Join(ag.State, logFile),
 			"ExecStopPost=/usr/bin/systemctl --user --no-block stop " + egressUnit(ag.Name),

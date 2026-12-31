@@ -51,8 +51,8 @@ Closing the window leaves the agent running. The first time, you sign in to
 the agent's client on its own screen.
 
 The agent sees its folder and none of your other files, and reaches only its
-provider on the network. Treat the files it leaves like a download. Nobody
-outside the project has audited the sandbox.
+provider's servers. Treat the files it leaves like a download, and run no git
+command in its folder. Nobody outside the project has audited the sandbox.
 Ataniq is not made by the provider of the client.
 `
 
