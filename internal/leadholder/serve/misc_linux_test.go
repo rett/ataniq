@@ -412,7 +412,9 @@ func TestEventLogHoldsNoKeysAndNoOutput(t *testing.T) {
 // No goroutine or descriptor is left after Close, whatever the clients did.
 func TestCloseLeavesNothingBehind(t *testing.T) {
 	e, _ := newBase(t, "raw; say READY; flood 200000 0 2")
-	waitScreen(t, e.sess, "READY")
+	// The flood can scroll READY off before a look at the screen, so wait for
+	// output, not for the word.
+	waitPosition(t, e.sess, 1000)
 	fds0, gos0 := countFDs(t), goroutines()
 	e.start(true)
 	w := e.attach(wire.RoleWriter)

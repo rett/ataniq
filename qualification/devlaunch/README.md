@@ -1015,16 +1015,18 @@ way, with the same way out. The kit itself never removes a subvolume.
 
 **The two searches.** Both go over every mounted local file system and look for a
 file that belongs to one of the two accounts or groups. They enter no network or
-user-space mount, which the plan lists as `skipped`, no other project's
-workspace, and not the project's inputs folder. Step 11 runs while the accounts
-exist and must find nothing. After it no account's name is needed any more. Step
-13 repeats the search by the four numbers alone, once the accounts are gone,
-because a file that is left would belong to the next account with that number. It
-also prints `note: N files without an owner or a group` and at most 50 of their
-paths. These
-are files of accounts deleted at some earlier time, not of this project, whose
-numbers were just searched for. The note stops nothing. Root decides by hand what
-becomes of them.
+user-space mount, which the plan lists as `skipped`, no other project's workspace,
+and not the project's inputs folder. A user-space mount, such as those a desktop
+session keeps below `/run/user`, may refuse root even a look at its mount point. The
+kit accepts this one refusal for a user-space point it lists as `skipped`, never for
+a network mount. After any other error of the search it changes nothing. Step 11
+runs while the accounts exist and must find nothing. After it no account's name is
+needed any more. Step 13 repeats the search by the four numbers alone, once the
+accounts are gone, because a file that is left would belong to the next account with
+that number. It also prints `note: N files without an owner or a group` and at most
+50 of their paths. These are files of accounts deleted at some earlier time, not of
+this project, whose numbers were just searched for. The note stops nothing. Root
+decides by hand what becomes of them.
 
 ### Refusals and exit codes of the remove kit
 
