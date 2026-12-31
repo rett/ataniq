@@ -204,6 +204,62 @@ func TestRenew(t *testing.T) {
 	}
 }
 
+// The programs of a start are at other places, and nothing else has changed. The
+// renewal is ended at each of its steps in turn, and they can move again before
+// the next one.
+func TestRenewOfMovedPrograms(t *testing.T) {
+	first := Tools{Bwrap: "/usr/bin/bwrap", Probe: "/usr/libexec/ataniq/probe"}
+	for _, next := range []Tools{first, {Bwrap: "/usr/local/bin/bwrap", Probe: "/opt/probe"}} {
+		for stop := 1; ; stop++ {
+			f := newFixture(t)
+			f.hasRun()
+			f.remove(f.exe) // the copy is enough
+			kept := f.kept()
+			s := f.open()
+			if a, err := s.Load("notes"); err != nil || !a.Moved(first) || a.Moved(f.tools) {
+				t.Fatalf("the move is not seen (%v)", err)
+			}
+			n := 0
+			s.step = func(string) error {
+				if n++; n == stop {
+					return errStop
+				}
+				return nil
+			}
+			_, err := s.Renew("notes", first)
+			if err == nil {
+				// The client, and the record twice and the inputs in two steps.
+				if stop != 8 {
+					t.Errorf("a renewal has %d steps", stop-1)
+				}
+				break
+			}
+			if !errors.Is(err, errStop) {
+				t.Fatal(err)
+			}
+			got, err := f.open().Renew("notes", next)
+			if err != nil {
+				t.Fatalf("after step %d: %v", stop, err)
+			}
+			f.tools = next
+			f.remove(f.state() + "/agents/" + newFile) // when nothing was left to do
+			f.isOf(f.open(), got)
+			same(t, "after the renewal", f.kept(), kept)
+		}
+	}
+}
+
+// A changed file is not mended on this way either.
+func TestRenewOfMovedProgramsHealsNothing(t *testing.T) {
+	f := newFixture(t)
+	a := f.new("notes", f.home+"/notes")
+	f.change(a.State+"/settings.json", "true", "null")
+	before := f.everything(f.home)
+	_, err := f.open().Renew("notes", Tools{Bwrap: "/bin/bwrap", Probe: "/opt/probe"})
+	refused(t, err, "settings.json", "not what Ataniq wrote")
+	same(t, "after the refusal", f.everything(f.home), before)
+}
+
 // Each of these alone makes an agent outdated.
 func TestRenewOfOneDifference(t *testing.T) {
 	for name, change := range map[string]func(old *Store){

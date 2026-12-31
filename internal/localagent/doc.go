@@ -21,8 +21,9 @@
 //
 // The record names the SHA-256 of every file that Ataniq wrote for the agent, and
 // has one of itself. With them [Store.Renew] brings an agent of an older Ataniq up
-// to date, and tells its files from changed ones, which it leaves alone. An agent
-// of a newer Ataniq is refused.
+// to date, and tells its files from changed ones, which it leaves alone. It does
+// the same when bubblewrap or Ataniq's probe has moved. An agent of a newer Ataniq
+// is refused.
 //
 // The record also says whether the folder had a .git, and which. [Store.RenewGit]
 // fits an agent to one that came, went or was made anew.

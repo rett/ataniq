@@ -195,9 +195,10 @@ func (a *app) await(ctx context.Context, ag localagent.Agent, epoch uint64, limi
 	}
 }
 
-// renew brings an agent of another version of Ataniq up to date. The caller has
-// the agent's lock, and no holder runs.
-func (a *app) renew(ag localagent.Agent) (localagent.Agent, error) {
+// renew brings an agent up to date that another version of Ataniq made, or that
+// remembers bubblewrap or Ataniq's probe at another place than today's. The caller
+// has the agent's lock, and no holder runs.
+func (a *app) renew(ag localagent.Agent, outdated bool) (localagent.Agent, error) {
 	bwrap, err := a.host.Bwrap()
 	if err != nil {
 		return ag, errors.New("bubblewrap, the program that makes the sandbox, is missing: install the package \"bubblewrap\" of your system again")
@@ -206,9 +207,17 @@ func (a *app) renew(ag localagent.Agent) (localagent.Agent, error) {
 	if err != nil {
 		return ag, fmt.Errorf("%s, a part of Ataniq itself, is missing: install the package of Ataniq again", probeProgram)
 	}
-	ag, err = a.store.Renew(ag.Name, localagent.Tools{Bwrap: bwrap, Probe: probe})
-	if err == nil {
+	tools := localagent.Tools{Bwrap: bwrap, Probe: probe}
+	if !outdated && !ag.Moved(tools) {
+		return ag, nil
+	}
+	ag, err = a.store.Renew(ag.Name, tools)
+	switch {
+	case err != nil:
+	case outdated:
 		fmt.Fprintf(a.out, "%q was made with another version of Ataniq and is up to date now. Its folder and its sign-in are as they were.\n", ag.Name)
+	default:
+		fmt.Fprintf(a.out, "The programs of Ataniq or bubblewrap have moved, and %q uses them from their new place now. Its folder and its sign-in are as they were.\n", ag.Name)
 	}
 	return ag, err
 }
@@ -237,10 +246,8 @@ func (a *app) start(ctx context.Context, ag localagent.Agent, outdated bool, pro
 	if err != nil {
 		return 0, fmt.Errorf("the parts of Ataniq on this computer do not belong together (%w): install the package of Ataniq again", err)
 	}
-	if outdated {
-		if ag, err = a.renew(ag); err != nil {
-			return 0, err
-		}
+	if ag, err = a.renew(ag, outdated); err != nil {
+		return 0, err
 	}
 	if ag.GitChanged() {
 		if ag, err = a.renewGit(ag); err != nil {

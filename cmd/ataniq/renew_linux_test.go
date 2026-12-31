@@ -70,6 +70,33 @@ func TestOpenRenewsAfterAnUpdate(t *testing.T) {
 	}
 }
 
+// A trial copy is replaced by the package.
+func TestOpenAfterTheProgramsMoved(t *testing.T) {
+	m := made(t)
+	m.ok("open", "notes")
+	m.write(m.login(), "a secret")
+	m.programs = "/usr/libexec/ataniq-local"
+	const line = "The programs of Ataniq or bubblewrap have moved, and \"notes\" uses them from their new place now. Its folder and its sign-in are as they were.\n"
+	m.closeWindows()
+	if s := m.ok("open", "notes"); strings.Contains(s.out, line) || m.agent("notes").Inputs.Executables.Probe != "/usr/lib/ataniq/ataniq-probe" {
+		t.Errorf("an agent that runs was renewed:\n%s", s.out)
+	}
+	m.ok("stop", "notes")
+	if s := m.ok("open", "notes"); strings.Count(s.out, line) != 1 || strings.Contains(s.out, "another version") {
+		t.Errorf("the move is not told once:\n%s", s.out)
+	}
+	if got := m.agent("notes").Inputs.Executables.Probe; got != "/usr/libexec/ataniq-local/ataniq-probe" {
+		t.Errorf("the probe is %s", got)
+	}
+	if b, err := os.ReadFile(m.login()); err != nil || string(b) != "a secret" {
+		t.Errorf("the login is %q (%v)", b, err)
+	}
+	m.ok("stop", "notes")
+	if s := m.ok("open", "notes"); strings.Contains(s.out, "moved") {
+		t.Errorf("it is told again:\n%s", s.out)
+	}
+}
+
 // An agent that runs is shown or refused, and nothing of it is written.
 func TestUpdateWhileTheAgentRuns(t *testing.T) {
 	m := made(t)

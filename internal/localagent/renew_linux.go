@@ -23,7 +23,8 @@ const revision = 1
 const maxOwnFile = 1 << 20
 
 // Renew writes Ataniq's own files of an agent anew when another version of
-// Ataniq wrote them ([ErrOutdated]). The name, the folder, the epoch and the
+// Ataniq wrote them ([ErrOutdated]), or when they name the programs of a start at
+// other places than tools ([Agent.Moved]). The name, the folder, the epoch and the
 // agent's own folders, with its login, stay as they are. The caller knows that
 // the agent does not run, and keeps it from being started.
 //
@@ -42,7 +43,7 @@ func (s *Store) Renew(name string, tools Tools) (Agent, error) {
 	}
 	defer unlock()
 	a, err := s.Load(name)
-	if !errors.Is(err, ErrOutdated) {
+	if err != nil && !errors.Is(err, ErrOutdated) || err == nil && !a.Moved(tools) {
 		return a, err
 	}
 	old, err := s.readRecord(t, name)
@@ -95,6 +96,17 @@ func (s *Store) Renew(name string, tools Tools) (Agent, error) {
 	return s.Load(name)
 }
 
+// Moved says that the programs of a start are at other places than when the
+// agent's files were written. [Store.Renew] helps. Without tools nothing is known
+// to have moved.
+func (a Agent) Moved(tools Tools) bool {
+	return tools != Tools{} && tools != a.tools()
+}
+
+func (a Agent) tools() Tools {
+	return Tools{Bwrap: a.Inputs.Executables.Bwrap, Probe: a.Inputs.Executables.Probe}
+}
+
 // RenewGit fits the agent to a .git that came into its folder or went from it.
 // For one that came it makes Ataniq's protected copy of the repository's
 // settings, by the rules of a first start, and refuses what they refuse. The copy
@@ -115,7 +127,7 @@ func (s *Store) RenewGit(name string) (Agent, error) {
 		return old, err
 	}
 	git := hasGit(old.Folder)
-	tools := Tools{Bwrap: old.Inputs.Executables.Bwrap, Probe: old.Inputs.Executables.Probe}
+	tools := old.tools()
 	a, r, _, err := s.compose(name, old.Folder, git, tools)
 	if err != nil {
 		return Agent{}, placeErr(old.Folder, err)

@@ -76,6 +76,7 @@ type machine struct {
 	sandboxErr     error
 	settings       map[string]string
 	noProgram      string
+	programs       string // the folder of Ataniq's programs, when they have moved
 	noTerminal     bool
 	noSocket       bool
 	lingers        bool
@@ -491,6 +492,9 @@ func (m *machine) startedNames() []string {
 func (m *machine) Program(name string) (string, error) {
 	if name == m.noProgram {
 		return "", errors.New("not found")
+	}
+	if m.programs != "" {
+		return m.programs + "/" + name, nil
 	}
 	return "/usr/lib/ataniq/" + name, nil
 }
