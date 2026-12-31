@@ -1,6 +1,7 @@
 // Package plan builds and checks the launch plan of the lead sandbox: the
 // command line, the environment and the descriptors a launcher needs to start
-// one lead under pasta and bubblewrap. It is a proposal that awaits
+// one lead under pasta and bubblewrap, or under bubblewrap alone where the
+// network policy gives the sandbox no network device. It is a proposal that awaits
 // qualification and an owner decision; nothing here says the sandbox is
 // qualified, safe or supported. It says what is generated and what is checked.
 //
@@ -35,6 +36,20 @@
 // it is left out and the plan says so in its notes. --ro-bind-try is never
 // used, so the plan says exactly what is mounted.
 //
+// # Without a network device
+//
+// Under a network policy without a network device (sandboxnet.Policy.NoDevice,
+// today sandboxnet.PolicyProviderSocket) no pasta runs. [Plan.Pasta] is empty,
+// Argv starts with the pass-through step, and the flag set has no --share-net,
+// so --unshare-all makes a network namespace with loopback only. [Build] then
+// refuses options that give a pasta path, inputs without Ataniq's own seccomp
+// filter, which it knows by its digest ([FilterSHA256]), and options without a
+// gate. [Verify] refuses the same, and any pasta part, a --share-net or a missing
+// --unshare-all whatever the profile's flag set says. Under every other policy it
+// refuses a plan without the pasta part. The way out is the row of the egress
+// proxy's socket, with a forwarder inside that the plan does not show: the note
+// about the network says so.
+//
 // # Descriptors
 //
 // pasta closes every descriptor it inherits before it starts its command, so
@@ -64,7 +79,7 @@
 // and which other processes hold it, are qualification items; every plan says
 // so in a note.
 //
-// --share-net is there because bubblewrap runs inside the network namespace
+// With pasta, --share-net is there because bubblewrap runs inside the network namespace
 // that pasta made: it does not share the host's network. The probe, not
 // bubblewrap, gives the agent its session and controlling terminal (variant B
 // of the spike), so --new-session is never passed.
@@ -239,8 +254,10 @@
 // namespaces, which is a larger kernel surface. Every plan carries a note that
 // says so, and a note that says whether a seccomp file is named. The seccomp
 // hook only passes a file the caller names, with its digest, as a descriptor
-// the pass-through step opens; no filter is generated or reviewed here, and
-// the plan says "no seccomp filter: none has been reviewed" when none is named.
+// the pass-through step opens; this package generates and reads none. Ataniq's
+// own filter comes from the seccompfilter package and is required only without a
+// network device. For the other policies none is chosen, and the plan says "no
+// seccomp filter: none has been reviewed" when none is named.
 //
 // # Checks
 //

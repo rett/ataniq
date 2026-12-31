@@ -19,6 +19,8 @@ import (
 	"time"
 
 	"golang.org/x/sys/unix"
+
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 // The names of the tests resolve to public addresses in the fake lookup
@@ -29,6 +31,8 @@ const (
 	hostB = "b.example.com"
 	addrA = "93.184.216.34"
 	addrB = "93.184.216.35"
+
+	testSignature = "test-policy/1 tunnels=0123456789abcdef"
 )
 
 type journal struct {
@@ -122,7 +126,7 @@ func serve(t *testing.T, a *Agent) (stop func()) {
 
 func start(t *testing.T, u *upstream, folder string, log *journal, hosts ...string) (*Agent, func()) {
 	t.Helper()
-	a, err := listen(Config{Folder: folder, Hosts: hosts, Log: log.add}, u.dialer, peerUID)
+	a, err := listen(Config{Folder: folder, Hosts: hosts, Signature: testSignature, Log: log.add}, u.dialer, peerUID)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -170,7 +174,7 @@ func connect(t *testing.T, socket, target string) (string, bool) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return r.Status, r.Header.Get("Ataniq-Egress") == Signature
+	return r.Status, r.Header.Get("Ataniq-Egress") == testSignature
 }
 
 func TestReachesListedHostOnly(t *testing.T) {
@@ -203,6 +207,53 @@ func TestReachesListedHostOnly(t *testing.T) {
 	stop()
 	if !strings.Contains(log.text(), "tunnel host="+hostA+" port=443 ") {
 		t.Errorf("no tunnel line: %q", log.text())
+	}
+}
+
+// TestPolicyTakesTheAnswers: a proxy with the hosts and the signature of
+// provider-socket/1 gives the answers that the policy's own check expects.
+func TestPolicyTakesTheAnswers(t *testing.T) {
+	p, err := sandboxnet.LookupPolicy(sandboxnet.PolicyProviderSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if SocketName != p.ProxySocketName() {
+		t.Errorf("the socket is %q, the policy's %q", SocketName, p.ProxySocketName())
+	}
+	u := newUpstream(t)
+	u.dialer.lookup = func(context.Context, string) ([]netip.Addr, error) { return addrs(addrA), nil }
+	a, err := listen(Config{Folder: privateFolder(t), Hosts: p.TunnelHosts(), Signature: p.EgressSignature(), Log: func(string) {}}, u.dialer, peerUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	serve(t, a)
+	check := func(target string, status int) {
+		t.Helper()
+		c, err := net.Dial("unix", a.Path())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(10 * time.Second))
+		if _, err := c.Write(sandboxnet.ProxyRequest(target)); err != nil {
+			t.Fatal(err)
+		}
+		head, err := sandboxnet.ReadProxyHead(c, 4096)
+		if err != nil {
+			t.Fatalf("%s: %v", target, err)
+		}
+		if err := p.CheckProxyAnswer(head, status); err != nil {
+			t.Errorf("%s: %v", target, err)
+		}
+	}
+	for _, host := range p.TunnelHosts() {
+		check(host+":443", 200)
+	}
+	for _, target := range p.RefusedTunnels() {
+		check(target, 403)
+	}
+	if got := u.addresses(); len(got) != len(p.TunnelHosts()) {
+		t.Errorf("connected %d times for %d hosts", len(got), len(p.TunnelHosts()))
 	}
 }
 
@@ -239,7 +290,7 @@ func TestAgentsKeptApart(t *testing.T) {
 func TestRefusesAnotherUser(t *testing.T) {
 	u, log := newUpstream(t), &journal{}
 	peer := func(net.Conn) (uint32, error) { return uint32(os.Geteuid()) + 1, nil }
-	a, err := listen(Config{Folder: privateFolder(t), Hosts: []string{hostA}, Log: log.add}, u.dialer, peer)
+	a, err := listen(Config{Folder: privateFolder(t), Hosts: []string{hostA}, Signature: testSignature, Log: log.add}, u.dialer, peer)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,7 +340,7 @@ func TestPeerUID(t *testing.T) {
 
 func TestRestart(t *testing.T) {
 	u, folder := newUpstream(t), privateFolder(t)
-	config := Config{Folder: folder, Hosts: []string{hostA}, Log: func(string) {}}
+	config := Config{Folder: folder, Hosts: []string{hostA}, Signature: testSignature, Log: func(string) {}}
 	a, stop := start(t, u, folder, &journal{}, hostA)
 	info, err := os.Lstat(a.Path())
 	if err != nil || info.Mode() != os.ModeSocket|0o600 {
@@ -342,7 +393,7 @@ func TestForeignEntryIsRefusedAndLeft(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if a, err := Listen(Config{Folder: folder, Hosts: []string{hostA}, Log: func(string) {}}); err == nil {
+			if a, err := Listen(Config{Folder: folder, Hosts: []string{hostA}, Signature: testSignature, Log: func(string) {}}); err == nil {
 				a.Close()
 				t.Fatal("it was accepted")
 			}
@@ -357,7 +408,7 @@ func TestForeignEntryIsRefusedAndLeft(t *testing.T) {
 // TestReplacedSocketIsLeft: a stop does not remove what another put in the
 // socket's place.
 func TestReplacedSocketIsLeft(t *testing.T) {
-	a, err := Listen(Config{Folder: privateFolder(t), Hosts: []string{hostA}, Log: func(string) {}})
+	a, err := Listen(Config{Folder: privateFolder(t), Hosts: []string{hostA}, Signature: testSignature, Log: func(string) {}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -386,13 +437,14 @@ func TestFolderAndConfigRefused(t *testing.T) {
 	}
 	log := func(string) {}
 	for name, c := range map[string]Config{
-		"open folder":    {Folder: open, Hosts: []string{hostA}, Log: log},
-		"link":           {Folder: link, Hosts: []string{hostA}, Log: log},
-		"missing folder": {Folder: filepath.Join(good, "none"), Hosts: []string{hostA}, Log: log},
-		"no hosts":       {Folder: good, Log: log},
-		"wildcard":       {Folder: good, Hosts: []string{"*.example.com"}, Log: log},
-		"address":        {Folder: good, Hosts: []string{addrA}, Log: log},
-		"no log":         {Folder: good, Hosts: []string{hostA}},
+		"open folder":    {Folder: open, Hosts: []string{hostA}, Signature: testSignature, Log: log},
+		"link":           {Folder: link, Hosts: []string{hostA}, Signature: testSignature, Log: log},
+		"missing folder": {Folder: filepath.Join(good, "none"), Hosts: []string{hostA}, Signature: testSignature, Log: log},
+		"no hosts":       {Folder: good, Signature: testSignature, Log: log},
+		"wildcard":       {Folder: good, Hosts: []string{"*.example.com"}, Signature: testSignature, Log: log},
+		"address":        {Folder: good, Hosts: []string{addrA}, Signature: testSignature, Log: log},
+		"no log":         {Folder: good, Hosts: []string{hostA}, Signature: testSignature},
+		"no signature":   {Folder: good, Hosts: []string{hostA}, Log: log},
 	} {
 		if a, err := Listen(c); err == nil {
 			a.Close()
