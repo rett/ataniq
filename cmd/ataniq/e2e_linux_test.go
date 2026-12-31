@@ -455,6 +455,11 @@ func (d *demo) reach(t *testing.T) {
 		t.Fatalf("the test cannot show that the agent does not read the user's keys: %v", err)
 	}
 	defer unix.KeyctlInt(unix.KEYCTL_UNLINK, keyID, unix.KEY_SPEC_USER_KEYRING, 0, 0)
+	// The owner of a keyring can link it by its number and then reads its keys.
+	ringID, err := unix.KeyctlGetKeyringID(unix.KEY_SPEC_USER_KEYRING, false)
+	if err != nil {
+		t.Fatal(err)
+	}
 	const (
 		noFile  = "failed: no such file or directory"
 		noRoute = "failed: network is unreachable"
@@ -466,7 +471,9 @@ func (d *demo) reach(t *testing.T) {
 		{"a direct IPv6 address", "connect tcp [2001:db8::1]:443", noRoute},
 		{"DNS", "lookup example.com", noRoute},
 		{"vsock", "vsock", "failed: address family not supported by protocol"},
-		{"a key in the user's keyring", fmt.Sprint("key ", keyID), "failed: permission denied"},
+		{"a key in the user's keyring", fmt.Sprint("key ", keyID), "failed: function not implemented"},
+		{"the user's keyring", fmt.Sprint("keylink ", ringID), "failed: function not implemented"},
+		{"a key in the user's keyring after that", fmt.Sprint("key ", keyID), "failed: function not implemented"},
 		{"a key in the home", "look " + key, noFile},
 		{"the home of the agent's user", "look " + filepath.Dir(filepath.Dir(key)), noFile},
 		{"the real home of the user", "look " + userHome, noFile},

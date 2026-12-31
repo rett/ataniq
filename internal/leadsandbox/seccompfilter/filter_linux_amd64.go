@@ -54,6 +54,11 @@ func Program() []unix.SockFilter {
 		{Code: eq, K: unix.SYS_IO_URING_REGISTER, Jf: 1},
 		{Code: ret, K: fail | uint32(unix.ENOSYS)},
 
+		{Code: eq, K: unix.SYS_ADD_KEY, Jt: 2},
+		{Code: eq, K: unix.SYS_REQUEST_KEY, Jt: 1},
+		{Code: eq, K: unix.SYS_KEYCTL, Jf: 1},
+		{Code: ret, K: fail | uint32(unix.ENOSYS)},
+
 		{Code: eq, K: unix.SYS_IOCTL, Jf: 5},
 		{Code: load, K: offArg1},
 		{Code: eq, K: unix.TIOCSTI, Jt: 1},

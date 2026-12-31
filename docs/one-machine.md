@@ -82,7 +82,7 @@ use half of the computer's memory.
 
 On the network it reaches the servers of its provider and no others. It cannot
 download a package, and its client is set not to search the web. The provider
-gets what the agent reads, so put nothing in the folder that it must not see.
+gets what the agent reads.
 A misled agent can send your files to another account at the provider, or
 have the provider pass them on. Ataniq cannot see that.
 
@@ -93,12 +93,12 @@ Keep no socket file in the folder: the agent could talk to its program.
 - The agent runs under your own account. One that broke out of the sandbox would
   reach all that you can reach.
 - Nobody outside the project has audited the sandbox.
-- Look at the files that the agent leaves before you open or run them, as with a
-  download.
+- Look at the agent's files before you open or run them, as with a download.
 - **Run no git command in the agent's folder**, not even `git status`, and not in
   a repository that was yours before. It can run a program of the agent outside
   the sandbox. To use the agent's commits, first make a copy with
-  `git clone --no-local`, and work there.
+  `git clone --no-local`, and work there. A shell prompt or an editor that shows
+  git's state runs git too.
 
 ## When you update Ataniq
 

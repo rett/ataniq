@@ -10,7 +10,7 @@ import (
 )
 
 // A new digest is a new filter: review the change, then record it here.
-const goldenDigest = "190a2a0197134b0076f840f115150d25848b705007a6501f0422291246c6b01a"
+const goldenDigest = "1bf3e1438dff5570b49c93d79e259b6fba635a422f76583967bc2b99268d5172"
 
 func TestBytesAreStable(t *testing.T) {
 	b, err := Bytes()
@@ -122,7 +122,7 @@ func TestDecisions(t *testing.T) {
 		switch {
 		case nr == 41 || nr == 53: // socket and socketpair, here of family 0
 			want = noFamily
-		case nr >= 425 && nr <= 427, nr >= 512 && nr <= 547:
+		case nr >= 248 && nr <= 250, nr >= 425 && nr <= 427, nr >= 512 && nr <= 547:
 			want = noCall
 		}
 		check("native call", native(nr), want)

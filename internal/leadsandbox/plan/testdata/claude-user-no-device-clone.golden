@@ -119,7 +119,7 @@
 --remount-ro /
 --
 # inner
-/ataniq/probe --spec /ataniq/spec/spec.json --report-fd 4 --release-fd 5 --release-expect 3:0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a:91bb6b091ecc126c7ccd82793e7deab1923c12b4752b3d3273e2fdbc41a85e4a -- /ataniq/agent/bin/claude --model example
+/ataniq/probe --spec /ataniq/spec/spec.json --report-fd 4 --release-fd 5 --release-expect 3:0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a0a:df8c4c40924a2fa6ec3a213608fa296d90c25e78c4cf55e015bf8b03d82ef03f -- /ataniq/agent/bin/claude --model example
 # env
 CLAUDE_CONFIG_DIR=/home/lead/.claude
 COLORTERM=truecolor
@@ -193,7 +193,7 @@ ro-bind /mnt /opt/ataniq/bound/arc-lead/empty-mnt [fd 39]
 tmpfs /var/tmp
 tmpfs /run/lock
 # files
-fd 7 read seccomp /opt/ataniq/seccomp/lead.bpf 190a2a0197134b0076f840f115150d25848b705007a6501f0422291246c6b01a
+fd 7 read seccomp /opt/ataniq/seccomp/lead.bpf 1bf3e1438dff5570b49c93d79e259b6fba635a422f76583967bc2b99268d5172
 # walks
 fd 10 file /etc/passwd /opt/ataniq/bound/arc-lead passwd
 fd 11 file /etc/group /opt/ataniq/bound/arc-lead group
@@ -226,7 +226,7 @@ fd 37 dir /ataniq/egress /run/user/1000/ataniq/egress notes
 fd 38 file /etc/machine-id /opt/ataniq/bound/arc-lead machine-id
 fd 39 dir /mnt /opt/ataniq/bound/arc-lead empty-mnt
 # digest
-91bb6b091ecc126c7ccd82793e7deab1923c12b4752b3d3273e2fdbc41a85e4a
+df8c4c40924a2fa6ec3a213608fa296d90c25e78c4cf55e015bf8b03d82ef03f
 # workdir
 /work/demo
 # set-controlling-terminal
@@ -236,7 +236,7 @@ false
 - nested user namespaces stay available (owner decision R17): --disable-userns and --assert-userns-disabled are not passed, so code inside can create user namespaces and reach kernel code that is reachable only through them; this is a larger kernel surface than with them disabled
 - bind sources (rule G1): no source of a bind lies in or below a host folder the lead can write, because a source is resolved on the host, outside every sandbox, where a symbolic link would be followed; a folder the lead writes is bound whole from an Ataniq-owned parent, and the tree's .git/config, .git/hooks and .git/info are bound from Ataniq's copy of them; a source Ataniq supplies is its real path as the inputs name it and is bound from a descriptor (see the note on descriptors), and a row of the host (/usr, the /etc files) is bound by path, from the real path the holder resolved (Options.HostSources), which bubblewrap resolves by name; this package checks the text of the sources, and the holder checks each source without following links right before the start (mountpoints.CheckBindSources), as a check before the walk that counts
 - bind sources by descriptor (rule B1): every bind source Ataniq supplies is bound from a descriptor (--bind-fd, --ro-bind-fd), never by path; the pass-fds step, the last host-side code before bubblewrap, opens the folder each walk starts from without following a symbolic link, walks the path beneath that handle in one openat2 lookup that follows none (RESOLVE_BENEATH, RESOLVE_NO_SYMLINKS), checks on the descriptor it got that the source is the folder or the regular file the row binds, and places that descriptor at the number bubblewrap is given; a source its walk refuses ends the step before bubblewrap starts; whether bubblewrap mounts the object behind the descriptor, and closes the descriptor before the command inside starts, are qualification items that nothing here shows [qualify]
-- seccomp filter: Ataniq's own, by the digest the caller gives (sha256 190a2a0197134b0076f840f115150d25848b705007a6501f0422291246c6b01a), opened read-only as descriptor 7 by the pass-fds step and passed to bubblewrap with --seccomp; this package compares the digest and does not read the file; nobody outside Ataniq has reviewed the filter
+- seccomp filter: Ataniq's own, by the digest the caller gives (sha256 1bf3e1438dff5570b49c93d79e259b6fba635a422f76583967bc2b99268d5172), opened read-only as descriptor 7 by the pass-fds step and passed to bubblewrap with --seccomp; this package compares the digest and does not read the file; nobody outside Ataniq has reviewed the filter
 - identity: the fixed user lead, uid 1000 and gid 1000 inside, mapped to the owner outside; the passwd and group files are the sandbox's own, not the host's
 - the instruction file and the skills are bound at /etc/claude-code/CLAUDE.md and /etc/claude-code/.claude/skills, on the read-only root; an empty file and an empty folder cover their places in the config folder
 - gate: the report and the release cross on one connection to the holder's start socket, which the pass-through step makes after every file and walk with --connect, through the entry it pins and only when the entry is the socket of the given device and inode, and places at the report and the release descriptor; the step waits for one admission byte from the holder before it executes anything; the probe inside writes its report line on it and executes the agent only after one release frame bound to this launch's role epoch and intent, this plan's digest and the SHA-256 of its own report line (--release-expect), and closes both descriptors before it does; whether the holder sees end of file once the probe inside closed both descriptors, so that no process of the chain keeps a copy open, is a qualification item that nothing here shows [qualify]

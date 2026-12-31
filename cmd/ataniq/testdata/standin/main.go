@@ -80,6 +80,13 @@ func answer(id, verb string, args []string) string {
 		}
 		_, err = unix.KeyctlBuffer(unix.KEYCTL_READ, id, make([]byte, 64), 0)
 		return outcome("read", err)
+	case verb == "keylink" && len(args) == 1:
+		ring, err := strconv.Atoi(args[0])
+		if err != nil {
+			return "not a question"
+		}
+		_, err = unix.KeyctlInt(unix.KEYCTL_LINK, ring, unix.KEY_SPEC_SESSION_KEYRING, 0, 0)
+		return outcome("linked", err)
 	case verb == "tunnel" && len(args) == 1:
 		return tunnel(args[0])
 	}

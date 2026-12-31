@@ -364,9 +364,9 @@ func egressService(ag localagent.Agent, program string) unit {
 	}
 }
 
-// noKeys gives a unit a session keyring of its own. Without it the agent could
-// read the keys that the user's login keeps in the kernel, because a sandbox does
-// not take them away.
+// noKeys gives a unit a session keyring of its own, without the keys that the
+// user's login keeps in the kernel. It alone hides nothing from the agent, which
+// could link the user's keyring by its number: the sandbox's filter refuses that.
 const noKeys = "KeyringMode=private"
 
 // agentService is the holder's unit. The time to stop leaves the holder room to
