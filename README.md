@@ -62,7 +62,7 @@ What comes next, in the planned order:
 1. One agent on one machine, without a second machine, a domain or Git.
 2. Web access for each agent.
 3. Approval on the phone without a domain of your own.
-4. The console.
+4. The console with your real projects: start, watch, write, stop, approve.
 
 ## How it is meant to work
 
