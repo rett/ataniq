@@ -11,17 +11,21 @@ import (
 	"testing"
 
 	"ataniq/internal/leadholder/sandboxstart"
+	"ataniq/internal/leadrole"
 	"ataniq/internal/leadsandbox/mountpoints"
 )
 
 func TestCheckName(t *testing.T) {
-	for _, name := range []string{"a", "notes", "a1", "a-b", "a-", "x" + strings.Repeat("9", 30)} {
+	for _, name := range []string{"a", "notes", "a1", "a-b", "a--1", "x" + strings.Repeat("9", 30)} {
 		if err := CheckName(name); err != nil {
 			t.Errorf("refused %q: %v", name, err)
 		}
+		if !leadrole.ValidProject(name) {
+			t.Errorf("%q cannot be the project of a role", name)
+		}
 	}
 	for _, name := range []string{
-		"", "1a", "-a", "A", "Notes", "a_b", "a.b", "a b", "a/b", "..", "a\n", "a\x00", "é", "aé",
+		"", "1a", "-a", "a-", "A", "Notes", "a_b", "a.b", "a b", "a/b", "..", "a\n", "a\x00", "é", "aé",
 		"x" + strings.Repeat("9", 31),
 	} {
 		refused(t, CheckName(name), "cannot be the name")

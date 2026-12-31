@@ -134,6 +134,15 @@ func (c client) find(pathList string, want pin) (*os.File, error) {
 	return f, nil
 }
 
+// CheckClient refuses when the user's client is not the one that New copies.
+func (s *Store) CheckClient() error {
+	f, err := s.client.find(s.pathList, s.pin)
+	if err != nil {
+		return err
+	}
+	return f.Close()
+}
+
 var versionName = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 
 // judge says in words what f is when it is not the pinned program. base is the

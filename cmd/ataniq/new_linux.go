@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"strings"
 
-	"ataniq/internal/leadrole"
 	"ataniq/internal/localagent"
 )
 
@@ -21,12 +20,12 @@ func (a *app) newAgent(name, folder string) error {
 	if err := localagent.CheckName(name); err != nil {
 		return err
 	}
-	// The holder knows the agent as the role NAME/lead, whose rule is narrower.
-	if !leadrole.ValidProject(name) {
-		return fmt.Errorf("%q cannot be the name of an agent: it must not end with -", name)
-	}
 	tools, missing := a.prerequisites()
 	if len(missing) > 0 {
+		// When nothing else is missing, New finds the client itself.
+		if err := a.store.CheckClient(); err != nil {
+			missing = append(missing, "the client that the agent runs, which you install yourself.\n   "+err.Error())
+		}
 		var b strings.Builder
 		b.WriteString("this computer is not ready for an agent yet, and nothing was made. What is missing:\n")
 		for i, m := range missing {
@@ -64,7 +63,7 @@ Start it with:  ataniq open %s
 }
 
 // prerequisites finds the programs of a start and names all that the machine
-// lacks, each with what helps. The client is the store's to find.
+// lacks but the client, each with what helps.
 func (a *app) prerequisites() (tools localagent.Tools, missing []string) {
 	lack := func(format string, args ...any) { missing = append(missing, fmt.Sprintf(format, args...)) }
 

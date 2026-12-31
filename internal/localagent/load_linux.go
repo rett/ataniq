@@ -14,6 +14,26 @@ import (
 // the client's copy. It does not look at the user's folder: [Agent.CheckFolder]
 // does.
 func (s *Store) Load(name string) (Agent, error) {
+	return s.load(name, s.checkCopy)
+}
+
+// Loader returns a Load for a command that looks at many agents. It reads the
+// client's copy, which they share, only once.
+func (s *Store) Loader() func(name string) (Agent, error) {
+	var done bool
+	var result error
+	once := func(t *tree) error {
+		if !done {
+			done, result = true, s.checkCopy(t)
+		}
+		return result
+	}
+	return func(name string) (Agent, error) { return s.load(name, once) }
+}
+
+func (s *Store) checkCopy(t *tree) error { return s.client.check(t, s.pin) }
+
+func (s *Store) load(name string, checkCopy func(*tree) error) (Agent, error) {
 	if err := CheckName(name); err != nil {
 		return Agent{}, err
 	}
@@ -62,7 +82,7 @@ func (s *Store) Load(name string) (Agent, error) {
 			return Agent{}, refuse(err, "the file %s of the agent %q cannot be used: %v", t.abs(p), name, err)
 		}
 	}
-	if err := s.client.check(t, s.pin); err != nil {
+	if err := checkCopy(t); err != nil {
 		return Agent{}, err
 	}
 	return a, nil

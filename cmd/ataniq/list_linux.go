@@ -48,8 +48,9 @@ func (a *app) list() error {
 	fmt.Fprintln(w, "NAME\tSTATE\tFOLDER")
 	var notes []string
 	checked := false
+	load := a.store.Loader()
 	for _, e := range all {
-		state, note := a.state(e)
+		state, note := a.state(e, load)
 		fmt.Fprintf(w, "%s\t%s\t%s\n", e.Name, state, printable(e.Folder))
 		if note != "" && !slices.Contains(notes, note) {
 			notes = append(notes, note)
@@ -68,14 +69,14 @@ func (a *app) list() error {
 
 // state says what the agent is doing, and what the user can do about it when
 // something is wrong.
-func (a *app) state(e localagent.Entry) (state, note string) {
+func (a *app) state(e localagent.Entry, load func(string) (localagent.Agent, error)) (state, note string) {
 	running, err := a.units.Running(agentUnit(e.Name))
 	if err != nil {
 		return stateNotKnown, noSystemd(err).Error() + "."
 	}
 	var ag localagent.Agent
 	if err = e.Problem; err == nil {
-		ag, err = a.store.Load(e.Name)
+		ag, err = load(e.Name)
 	}
 	if err != nil {
 		note = e.Name + ": " + err.Error() + "."

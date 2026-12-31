@@ -143,6 +143,10 @@ func TestAllMissingAreNamed(t *testing.T) {
 	m.bwrapErr, m.systemdErr, m.noProgram = errors.New("no"), errors.New("no bus"), holderProgram
 	m.settings["user.max_user_namespaces"] = "0"
 	m.refused([]string{"new", "notes"}, "1. bubblewrap", "2. user namespaces", "3. a systemd", "4. ataniq-holder")
+	if err := os.Remove(m.base + "/bin/" + program(t)); err != nil {
+		t.Fatal(err)
+	}
+	m.refused([]string{"new", "notes"}, "1. bubblewrap", "4. ataniq-holder", "5. the client", "install version "+clientVersion)
 }
 
 // A setting that forbids user namespaces to others does not matter where

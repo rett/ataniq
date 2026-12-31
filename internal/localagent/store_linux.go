@@ -83,14 +83,15 @@ func Open(getenv func(string) string) (*Store, error) {
 	return s, nil
 }
 
-// CheckName refuses a name that no agent can have.
+// CheckName refuses a name that no agent can have. The holder knows the agent as
+// the role NAME/lead, so a name must be a project's name too.
 func CheckName(name string) error {
-	ok := name != "" && len(name) <= maxNameLen && name[0] >= 'a' && name[0] <= 'z'
+	ok := name != "" && len(name) <= maxNameLen && name[0] >= 'a' && name[0] <= 'z' && !strings.HasSuffix(name, "-")
 	for _, r := range name {
 		ok = ok && (r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-')
 	}
 	if !ok {
-		return refuse(nil, "%q cannot be the name of an agent: use 1 to %d of the characters a-z, 0-9 and -, and begin with a letter", name, maxNameLen)
+		return refuse(nil, "%q cannot be the name of an agent: use 1 to %d of the characters a-z, 0-9 and -. It must begin with a letter and must not end with -", name, maxNameLen)
 	}
 	return nil
 }
