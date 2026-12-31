@@ -36,7 +36,7 @@ const (
 	maxClientBytes = 512 << 20
 	// clientMode is the mode of the client's copy and of its folders.
 	clientMode = 0o555
-	// newCopy is where the copy is built, beside its place.
+	// newCopy is where a copy is built and taken apart, beside its place.
 	newCopy = "new"
 
 	versionSlot = "@VERSION@"
@@ -262,11 +262,12 @@ func (c client) install(t *tree, src *os.File, want pin) error {
 	case !errors.Is(err, fs.ErrNotExist):
 		return wrap(dir.abs(want.version), err)
 	}
-	if err := c.clearCopy(dir); err != nil {
+	// An interrupted copy or deletion can have left it.
+	if err := dir.removeAll(newCopy); err != nil {
 		return err
 	}
 	if err := c.copyTo(dir, src, want); err != nil {
-		return errors.Join(err, c.clearCopy(dir))
+		return errors.Join(err, dir.removeAll(newCopy))
 	}
 	return c.check(t, want)
 }
@@ -300,30 +301,6 @@ func (c client) copyTo(dir *tree, src *os.File, want pin) error {
 		return wrap(dir.abs(want.version), err)
 	}
 	return dir.sync(".")
-}
-
-// clearCopy removes what an interrupted copy left.
-func (c client) clearCopy(dir *tree) error {
-	const bin = newCopy + "/bin"
-	there := func(rel string) bool {
-		_, err := dir.Lstat(rel)
-		return !errors.Is(err, fs.ErrNotExist)
-	}
-	if !there(newCopy) {
-		return nil
-	}
-	if err := dir.chmodDir(newCopy, dirMode); err != nil {
-		return err
-	}
-	if there(bin) {
-		if err := dir.chmodDir(bin, dirMode); err != nil {
-			return err
-		}
-		if err := dir.remove(bin+"/"+c.Program, 0); err != nil {
-			return err
-		}
-	}
-	return errors.Join(dir.remove(bin, unix.AT_REMOVEDIR), dir.remove(newCopy, unix.AT_REMOVEDIR))
 }
 
 // check reads the whole copy and compares it with the pin. The folder is bound

@@ -93,6 +93,7 @@ func (s *Store) Renew(name string, tools Tools) (Agent, error) {
 	if err := s.replace(t, recordFile(name), r.bytes()); err != nil {
 		return Agent{}, err
 	}
+	s.dropClients(t)
 	return s.Load(name)
 }
 

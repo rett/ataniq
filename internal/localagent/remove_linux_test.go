@@ -242,3 +242,134 @@ func TestRemoveOfDeepFolders(t *testing.T) {
 		t.Errorf("the agent's folders are still there: %v", err)
 	}
 }
+
+// copies are the versions of the client that Ataniq keeps.
+func (f *fixture) copies() string {
+	f.t.Helper()
+	entries, err := os.ReadDir(f.state() + "/clients/" + theClient().Program)
+	if err != nil {
+		f.t.Fatal(err)
+	}
+	var out []string
+	for _, e := range entries {
+		out = append(out, e.Name())
+	}
+	return strings.Join(out, " ")
+}
+
+// twoVersions are the agents "one" and "two" of the version 1, with the client
+// of the version 2 installed, and what an interrupted copy left.
+func (f *fixture) twoVersions() *Store {
+	f.t.Helper()
+	f.install(1)
+	for _, name := range []string{"one", "two"} {
+		if _, err := f.version(1).New(name, "", f.tools); err != nil {
+			f.t.Fatal(err)
+		}
+	}
+	f.install(2)
+	f.write(f.state()+"/clients/"+theClient().Program+"/new/bin/half", "x", 0o600)
+	return f.version(2)
+}
+
+func (f *fixture) wantCopies(what, want string) {
+	f.t.Helper()
+	if got := f.copies(); got != want {
+		f.t.Errorf("%s: the copies are %q, want %q", what, got, want)
+	}
+}
+
+func TestCopiesThatNoAgentNeeds(t *testing.T) {
+	f := newFixture(t)
+	s := f.twoVersions()
+	renew := func(name string) {
+		t.Helper()
+		if _, err := s.Renew(name, f.tools); err != nil {
+			t.Fatal(err)
+		}
+	}
+	renew("one")
+	f.wantCopies("one renewed", "9.9.1 9.9.2")
+	renew("two")
+	f.wantCopies("both renewed", "9.9.2")
+	if err := s.Remove("one"); err != nil {
+		t.Fatal(err)
+	}
+	f.wantCopies("one removed", "9.9.2")
+	if _, err := s.Load("two"); err != nil {
+		t.Error(err)
+	}
+	if err := s.Remove("two"); err != nil {
+		t.Fatal(err)
+	}
+	f.wantCopies("both removed", "")
+}
+
+// One agent goes, and it is not known for sure what the other one needs.
+func TestCopiesThatStay(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(f *fixture, s *Store)
+		want   string
+	}{
+		{"an agent that cannot be loaded", func(f *fixture, s *Store) {
+			f.remove(f.state() + "/agents/two/settings.json")
+		}, "9.9.1"},
+		{"a record that cannot be read", func(f *fixture, s *Store) {
+			f.write(f.state()+"/agents/two.json", "{", 0o600)
+		}, "9.9.1 9.9.2 new"},
+		{"a record of a newer Ataniq", func(f *fixture, s *Store) {
+			f.change(f.state()+"/agents/two.json", `"version": 1,`, `"version": 9,`)
+		}, "9.9.1 9.9.2 new"},
+		{"a link for a record", func(f *fixture, s *Store) {
+			f.remove(f.state() + "/agents/two.json")
+			f.link(f.exe, f.state()+"/agents/two.json")
+		}, "9.9.1 9.9.2 new"},
+		{"a renewal that was interrupted", func(f *fixture, s *Store) {
+			n := 0
+			s.step = func(string) error {
+				if n++; n == 4 {
+					return errStop
+				}
+				return nil
+			}
+			if _, err := s.Renew("two", f.tools); !errors.Is(err, errStop) {
+				f.t.Fatal(err)
+			}
+		}, "9.9.1 9.9.2 new"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			s := f.twoVersions()
+			if _, err := s.Renew("one", f.tools); err != nil {
+				t.Fatal(err)
+			}
+			f.write(f.state()+"/clients/"+theClient().Program+"/new/bin/half", "x", 0o600)
+			c.change(f, s)
+			if err := f.version(2).Remove("one"); err != nil {
+				t.Fatal(err)
+			}
+			f.wantCopies(c.name, c.want)
+		})
+	}
+}
+
+// A copy that was changed, and other names beside the copies.
+func TestCopiesOfAnyForm(t *testing.T) {
+	f := newFixture(t)
+	a := f.new("notes", "")
+	copied := a.Inputs.Sources.AgentInstall
+	f.chmod(copied, 0o755)
+	f.write(copied+"/more/x", "x", 0o444)
+	f.link(f.home+"/notes", copied+"/folder")
+	f.chmod(copied, 0o555)
+	clients := filepath.Dir(copied)
+	f.link(f.base+"/opt", clients+"/1.2.3")
+	f.write(clients+"/mine", "x", 0o600)
+	before := f.everything(f.home+"/notes", f.base+"/opt")
+	if err := f.open().Remove("notes"); err != nil {
+		t.Fatal(err)
+	}
+	f.wantCopies("removed", "mine")
+	same(t, "what is behind the links", f.everything(f.home+"/notes", f.base+"/opt"), before)
+}

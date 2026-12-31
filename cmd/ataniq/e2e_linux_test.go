@@ -632,7 +632,7 @@ func (e *e2e) remove(t *testing.T) {
 	has(t, e.ok(t, "list").out, "no agents yet")
 	for _, root := range []string{e.store(), e.path("run/ataniq")} {
 		err := filepath.WalkDir(root, func(p string, _ fs.DirEntry, err error) error {
-			if strings.HasPrefix(filepath.Base(p), e.prefix) {
+			if n := filepath.Base(p); strings.HasPrefix(n, e.prefix) || n == clientVersion {
 				t.Errorf("%s is left", p)
 			}
 			return err

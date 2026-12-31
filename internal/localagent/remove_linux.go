@@ -79,7 +79,54 @@ func (s *Store) Remove(name string) error {
 	}
 	// The agent's own folders go before State with the lock that the caller has.
 	// Without them nobody who finds State still there can start the agent.
-	return remove(t, l.LeadDir(), l.Mirror(), l.Mailbox(), l.Published(), a.State, t.abs(recordFile(name)))
+	if err := remove(t, l.LeadDir(), l.Mirror(), l.Mailbox(), l.Published(), a.State, t.abs(recordFile(name))); err != nil {
+		return err
+	}
+	s.dropClients(t)
+	return nil
+}
+
+// dropClients deletes the copies of the client that no agent's record names, and
+// what an interrupted copy left. When a record cannot be read, or belongs to a
+// change that is not finished, it is not known which copies are needed, and none
+// is deleted. The caller holds the lock.
+//
+// The change before it is done, so it reports no error: what stays is tried again
+// after the next change.
+func (s *Store) dropClients(t *tree) {
+	all, err := s.list(t)
+	if err != nil {
+		return
+	}
+	needed := map[string]bool{}
+	for _, e := range all {
+		r, err := s.readRecord(t, e.Name)
+		if err != nil || r.unfinished() {
+			return
+		}
+		needed[r.ClientVersion] = true
+	}
+	dir := s.client.dir()
+	names, err := t.ReadDirNames(dir, maxNames)
+	if err != nil {
+		return
+	}
+	// Under its own name half a copy would look like a damaged one.
+	unused := dir + "/" + newCopy
+	if t.removeAll(unused) != nil {
+		return
+	}
+	for _, n := range names {
+		if !versionName.MatchString(n) || needed[n] {
+			continue
+		}
+		err := t.in(dir+"/"+n, func(fd int, name string) error {
+			return unix.Renameat2(fd, name, fd, newCopy, unix.RENAME_NOREPLACE)
+		})
+		if err != nil || t.removeAll(unused) != nil {
+			return
+		}
+	}
 }
 
 // removeAll removes rel, if it is there, and all that is in it. An agent wrote

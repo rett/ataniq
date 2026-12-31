@@ -28,7 +28,8 @@
 // The record also says whether the folder had a .git, and which. [Store.RenewGit]
 // fits an agent to one that came, went or was made anew.
 //
-// [Store.Remove] deletes an agent, and never the folder that it works in.
+// [Store.Remove] deletes an agent, and never the folder that it works in. After it
+// and after a Renew, copies of the client that no record names are deleted.
 //
 // The checks here find a mistake or a damaged file. They do not hold off the
 // user's other programs, which can write all of this.
