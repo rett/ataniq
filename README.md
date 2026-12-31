@@ -30,7 +30,8 @@ ataniq new notes
 ataniq open notes
 ```
 
-The agent `notes` works in the new folder `~/ataniq/notes`. It sees none of your
+A last line of `apt` about a download "performed unsandboxed" is harmless. The
+agent `notes` works in the new folder `~/ataniq/notes`. It sees none of your
 other files, and reaches only its provider on the network. You install its
 client, Claude Code, yourself. The [guide](docs/one-machine.md) says what else
 you need, what the sandbox does not promise, and how to stop and remove an agent.

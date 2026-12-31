@@ -1,8 +1,7 @@
 # An agent on your own computer
 
 The command `ataniq` runs an AI agent on your computer, locked into one folder.
-The agent goes on when you close its window. The [README](../README.md) says how
-to get Ataniq.
+The [README](../README.md) says how to get Ataniq.
 
 ## What you need
 
@@ -27,8 +26,8 @@ yours, name it:
 ataniq new thesis ~/Documents/thesis
 ```
 
-Each start checks the sandbox first, which can take a minute. Then the agent has
-your keys. Press `Ctrl+\`, and then one of these:
+Each start checks the sandbox first, which can take a minute. Then what you type
+goes to the agent. Press `Ctrl+\`, and then one of these:
 
 | Key | What it does |
 | --- | --- |
@@ -41,12 +40,12 @@ your keys. Press `Ctrl+\`, and then one of these:
 
 ## Sign in
 
-The first time, you sign in on the client's own screen. The sandbox has no
-browser: mark the address that the client shows with the mouse, with `Shift` held
-if nothing is marked without it, and open it in your own browser. Copying by a
-key of the client is blocked. If the address takes more than one line, take out
-the line breaks. Every agent has its own
-sign-in and never uses yours.
+The first time, the client asks for its colours and then for your sign-in. The
+sandbox has no browser: mark the address that the client shows with the mouse,
+with `Shift` held if nothing is marked without it, and open it in your own
+browser. Copying by a key of the client is blocked. If the address takes more
+than one line, take out the line breaks. Every agent has its own sign-in and
+never uses yours.
 
 ## See and stop your agents
 
@@ -62,6 +61,8 @@ restart or a logout. To let it go on after a logout:
 loginctl enable-linger
 ```
 
+This holds for all your background programs, until `loginctl disable-linger`.
+
 What to do about some states in the list:
 
 - `stopped`, `ended by a restart or a logout`, `stopped unexpectedly`: open it
@@ -72,14 +73,13 @@ What to do about some states in the list:
 
 ## What the agent can reach
 
-It can read and change everything in its folder, so keep secrets out. It sees the programs of your
-system, but none of your other files, and not your keys or your desktop. It may
-use half of the computer's memory.
+It can read and change everything in its folder, so keep secrets out. It sees the
+programs of your system, but none of your other files, SSH keys or windows. It
+may use half of the computer's memory.
 
 On the network it reaches the servers of its provider and no others. It cannot
 download a package, and its client is set not to search the web. The provider
-gets what the agent reads.
-A misled agent can send your files to another account at the provider, or
+gets what the agent reads. A misled agent can send your files to another account at the provider, or
 have the provider pass them on. Ataniq cannot see that.
 
 Keep no socket file in the folder: the agent could talk to its program.
@@ -149,14 +149,14 @@ Install the client again from its provider.
 
 > There is a new Git repository in the folder.
 
-This is a warning, and the agent starts. Run no git command there: see
+The agent starts. Run no git command there: see
 [what nobody promises](#what-nobody-promises).
 
 > the agent "notes" did not start, because …; nothing of it is left running.
 
 If the reason names check 12, see whether you are online: a start needs the
 provider. If it names another check, the sandbox was not as it must be, and the
-agent never ran. Try once more, then report the whole message to the project.
+agent never ran. Try once more, then report the whole message.
 
 > "notes" is already open in another window. This one shows it, and you cannot
 > type here.
@@ -172,8 +172,8 @@ Remove the agent and make a new one.
 
 ## Remove an agent
 
-First sign out on the client's own screen, to end the sign-in at the provider
-too. Then:
+If you signed in, first type `/logout` to the client, to end the sign-in at the
+provider too. Then:
 
 ```sh
 ataniq stop notes
@@ -184,4 +184,4 @@ This deletes what Ataniq keeps for the agent, with its sign-in and its
 conversations, once you have typed its name. It also works for an agent that
 `cannot be used`. The folder that the agent worked in stays until you remove it.
 
-Remove your agents before you uninstall Ataniq.
+Remove your agents before you uninstall Ataniq with `sudo apt remove ataniq`.
