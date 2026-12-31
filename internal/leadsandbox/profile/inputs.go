@@ -49,6 +49,12 @@ type Inputs struct {
 	Role      string
 	Project   string
 
+	// Workspace is the kind of the work tree; empty means WorkspaceClone.
+	// Folder is the user's folder: required for WorkspacePlain and refused for
+	// a clone, whose folder is Layout.Tree.
+	Workspace WorkspaceKind
+	Folder    PlainFolder
+
 	// Runtime is the epoch's runtime and RuntimeVersion its pinned version.
 	Runtime        Runtime
 	RuntimeVersion string
@@ -108,6 +114,9 @@ type Inputs struct {
 	// as a whole, so the lead cannot reach it, and below the state root, so
 	// the holder's lookup from the state root without links covers its whole
 	// path.
+	//
+	// For WorkspacePlain it is given exactly when the folder has a .git folder:
+	// empty, the table has no .git row (HasGitRows).
 	GitMeta string
 
 	// GitInfoDir is optional, for IdentityUser only: a folder of the system's
@@ -275,6 +284,9 @@ func (in Inputs) check() error {
 	if err := in.Layout().Validate(); err != nil {
 		return err
 	}
+	if err := in.checkWorkspace(); err != nil {
+		return err
+	}
 	if !in.Runtime.Valid() {
 		return refuse("runtime", "must be %q or %q", Claude, Codex)
 	}
@@ -292,13 +304,16 @@ func (in Inputs) check() error {
 		{"lead skills folder", in.LeadSkills},
 		{"instruction file", in.InstructionFile},
 		{"git identity folder", in.GitIdentityDir},
-		{"git metadata folder", in.GitMeta},
+		{gitMetaField, in.GitMeta},
 		{"Qargi install", in.QargiInstall},
 		{"assignment folder", in.AssignmentDir},
 		{"projection folder", in.ProjectionDir},
 		{"resolv.conf file", in.ResolvConf},
 	}
 	for _, r := range required {
+		if r.field == gitMetaField && !in.HasGitRows() {
+			continue
+		}
 		if err := CheckPath(r.field, r.p); err != nil {
 			return err
 		}
@@ -538,6 +553,8 @@ func (in Inputs) checkRecords() error {
 	return nil
 }
 
+const gitMetaField = "git metadata folder"
+
 // checkGitMeta refuses a git metadata folder that is not the layout's own,
 // <state>/leads/<role>/gitmeta. The folder is Ataniq's copy of the tree's
 // protected git files and is bound read-only by path, so it lies beside the
@@ -548,8 +565,11 @@ func (in Inputs) checkRecords() error {
 // last component could be looked at. A never-mounted path that covers it is
 // refused with the rows that bind it, like any source.
 func (in Inputs) checkGitMeta() error {
+	if !in.HasGitRows() {
+		return nil
+	}
 	if want := in.Layout().GitMeta(); in.GitMeta != want {
-		return refuse("git metadata folder", "must be %s (Layout.GitMeta): a folder elsewhere could lie in, above or beside a folder the lead can write, or have a link above it that nothing looks for", want)
+		return refuse(gitMetaField, "must be %s (Layout.GitMeta): a folder elsewhere could lie in, above or beside a folder the lead can write, or have a link above it that nothing looks for", want)
 	}
 	return nil
 }

@@ -70,6 +70,19 @@
 // is kept for the targets: the mount points of these three rows still lie in
 // the tree, and Ataniq still makes them there before the first run.
 //
+// # The two kinds of workspace
+//
+// [Inputs.Workspace] names the kind. [WorkspaceClone], the default, is the
+// lead's own clone, [Layout.Tree]. [WorkspacePlain] is an ordinary folder of the
+// user ([Inputs.Folder]), outside the state root. Only the input chooses: a
+// clone without a .git stays a clone, and is refused by the mountpoints package.
+// [PlainFolder.CheckPlace] holds the places that are refused. The folder is
+// bound read-write as a whole at the same inside path, with the same role, so
+// every rule about a folder the lead can write applies to it: no source of the
+// table may lie in it. When it has a .git folder the caller names
+// [Inputs.GitMeta], and the three .git rows are those of a clone; when it has
+// none the table has no .git row. No program selects this kind yet.
+//
 // # The records, requests, mailbox, mail and coordinator rows
 //
 // Every table has the row of the lead's working Qargi records: read-write,
@@ -211,7 +224,9 @@
 //     their port. All of them are constants of the policy, so no address of a
 //     host is in the digest;
 //   - in the user mode, the content of the passwd and the group file, and the
-//     name of the rule that makes the lead's machine id ([MachineIDRule]).
+//     name of the rule that makes the lead's machine id ([MachineIDRule]);
+//   - for a plain workspace, the name of the kind. The digest of a clone is what
+//     it was before the kinds existed.
 //
 // # What the digest does not cover
 //
