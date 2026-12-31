@@ -29,8 +29,8 @@ const maxOwnFile = 1 << 20
 // the agent does not run, and keeps it from being started.
 //
 // It works only on an agent whose files are byte for byte those that the record
-// names, and mends no other. The client comes from the user's PATH, as in New,
-// unless Ataniq has a copy of the right one.
+// names, and mends no other. The client is found as in New, unless Ataniq has a
+// copy of the right one.
 //
 // It can be ended at any point. Until the first file changes, the record is the
 // old one. From then on the record names the old and the new digest of each
@@ -235,7 +235,7 @@ func (s *Store) haveClient(t *tree) error {
 	case !errors.Is(err, fs.ErrNotExist):
 		return wrap(t.abs(s.client.dir()), err)
 	}
-	src, err := s.client.find(s.pathList, s.pin)
+	src, err := s.findClient()
 	if err != nil {
 		return err
 	}

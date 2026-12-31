@@ -41,6 +41,27 @@ func TestFindClient(t *testing.T) {
 			f.link(f.base+"/x/start.js", f.base+"/y/"+program)
 			f.env["PATH"] = f.base + "/y"
 		}, []string{"/y/" + program, "a link to", "/x/start.js", "is a script"}},
+		{"a wrapper, and the client in the system's folder", func(f *fixture) {
+			f.write(f.base+"/x/"+program, "#!/bin/sh\nexec /opt/other\n", 0o755)
+			f.env["PATH"] = f.base + "/x"
+			f.link(f.exe, f.usualPlaces()[0])
+		}, nil},
+		{"none, and the client in the home", func(f *fixture) {
+			f.env["PATH"] = "/nonexistent"
+			f.write(f.usualPlaces()[0], "\x7fELF newer", 0o755)
+			f.link(f.exe, f.usualPlaces()[1])
+		}, nil},
+		{"a wrapper, and other files elsewhere", func(f *fixture) {
+			f.write(f.base+"/x/"+program, "#!/bin/sh\nexec "+f.exe+"\n", 0o755)
+			f.env["PATH"] = f.base + "/x"
+			f.write(f.usualPlaces()[0], "\x7fELF newer", 0o755)
+			f.write(f.usualPlaces()[1], "#!/bin/sh\nexec "+f.exe+"\n", 0o755)
+		}, []string{"/x/" + program, "is a script", "first in your PATH", "also looked at ", "/h/.local/share/", "not that version either"}},
+		{"another version in the PATH, and the client elsewhere", func(f *fixture) {
+			f.write(f.base+"/x/"+program, "\x7fELF newer", 0o755)
+			f.env["PATH"] = f.base + "/x"
+			f.link(f.exe, f.usualPlaces()[0])
+		}, []string{"/x/" + program, "is not version " + testVersion}},
 		{"no program", func(f *fixture) { f.write(f.exe, "text", 0o755) }, []string{"not a program for Linux"}},
 		{"an empty file", func(f *fixture) { f.write(f.exe, "", 0o755) }, []string{"not a program for Linux"}},
 		{"another version", func(f *fixture) {
@@ -74,6 +95,30 @@ func TestFindClient(t *testing.T) {
 				t.Errorf("the copy is %q (%v)", got, err)
 			}
 		})
+	}
+}
+
+// usualPlaces are the files of client.json as the fixture's store has them.
+func (f *fixture) usualPlaces() []string {
+	f.t.Helper()
+	places := f.open().client.Places
+	if len(places) != 2 || !strings.HasPrefix(places[1], "~/") || !strings.HasSuffix(places[1], "/"+versionSlot) {
+		f.t.Fatalf("the places are %q", places)
+	}
+	return []string{places[0], f.home + strings.TrimSuffix(places[1][1:], versionSlot) + f.pin.version}
+}
+
+func TestClientFrom(t *testing.T) {
+	f := newFixture(t)
+	f.env["PATH"] = "/nonexistent"
+	place := f.usualPlaces()[1]
+	f.link(f.exe, place)
+	s := f.open()
+	if _, err := s.New("notes", "", f.tools); err != nil {
+		t.Fatal(err)
+	}
+	if want := place + " (a link to " + f.exe + ")"; s.ClientFrom() != want {
+		t.Errorf("the client is from %q, want %q", s.ClientFrom(), want)
 	}
 }
 

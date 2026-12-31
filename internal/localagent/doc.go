@@ -40,8 +40,8 @@
 //
 // # The client
 //
-// client.json holds what is the provider's: the name of the program and its
-// managed settings. No Go file of core may name a provider. The settings turn
+// client.json holds what is the provider's: the name of the program, its usual
+// places and its managed settings. No Go file of core may name a provider. The settings turn
 // off web tools, connectors, remote control, updates and telemetry. They
 // restrict none of the client's ways to sign in, because the provider's terms
 // forbid that. Ataniq copies the client unchanged and does not run it here.

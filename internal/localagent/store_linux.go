@@ -38,6 +38,8 @@ type Store struct {
 	client   client
 	pin      pin
 	revision int
+	// clientFrom is the file that findClient found, in words.
+	clientFrom string
 	// step is called after each step of a change, and an error ends it there.
 	// Only a test sets it.
 	step func(string) error

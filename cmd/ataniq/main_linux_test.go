@@ -71,6 +71,7 @@ func TestNew(t *testing.T) {
 	has(t, s.out, m.base+"/h/ataniq/notes", clientVersion, pinSHA256, "like a download",
 		"reach all that your own account can reach", "Nobody outside the project has audited the sandbox",
 		"ataniq open notes")
+	has(t, s.out, "taken from "+m.base+"/bin/"+program(t)+"\n")
 	if ag := m.agent("notes"); ag.Inputs.Executables.Bwrap != "/usr/bin/bwrap" || ag.Inputs.Executables.Probe != "/usr/lib/ataniq/ataniq-probe" {
 		t.Errorf("the tools are %+v", ag.Inputs.Executables)
 	}

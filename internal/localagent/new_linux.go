@@ -66,7 +66,7 @@ func (s *Store) New(name, folder string, tools Tools) (Agent, error) {
 	if err := s.free(t, name, folder); err != nil {
 		return Agent{}, err
 	}
-	src, err := s.client.find(s.pathList, s.pin)
+	src, err := s.findClient()
 	if err != nil {
 		return Agent{}, err
 	}
