@@ -199,6 +199,7 @@ func TestProfileFollowsTheInputs(t *testing.T) {
 	a := f.new("notes", f.home+"/notes")
 	in := a.Inputs
 	in.Network, in.AgentEnv = network, a.Env
+	in.EgressSocketDir = a.Egress
 	binds, err := sandboxstart.BindTable(in, uint32(os.Geteuid()), uint32(os.Getegid()))
 	if err != nil {
 		t.Fatal(err)
@@ -222,6 +223,9 @@ func TestProfileFollowsTheInputs(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("digest %s, the start's own %s", a.ProfileDigest, theirs)
+	if a.Profile.EgressSocketDir != a.Egress || a.Egress == "" {
+		t.Errorf("the profile binds %q as the folder of the proxy's socket, want %q", a.Profile.EgressSocketDir, a.Egress)
+	}
 	if !a.Profile.SeccompEnabled() || a.Profile.Network != network {
 		t.Error("the profile has no filter or another network")
 	}

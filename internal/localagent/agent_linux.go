@@ -155,6 +155,7 @@ func (s *Store) agent(r record, files map[string][]byte, tools Tools) (Agent, er
 func (s *Store) profile(a Agent, git bool) (profile.Inputs, error) {
 	in := a.Inputs
 	in.Network, in.AgentArgv, in.AgentEnv = network, a.Argv, a.Env
+	in.EgressSocketDir = a.Egress
 	uid, gid := uint32(os.Geteuid()), uint32(os.Getegid())
 	if err := sandboxstart.TrialValidate(in, uid, gid); err != nil {
 		return profile.Inputs{}, err
@@ -181,8 +182,9 @@ func (s *Store) profile(a Agent, git bool) (profile.Inputs, error) {
 		AssignmentDir: src[profile.RoleAssignment], ProjectionDir: src[profile.RoleProjection],
 		ResolvConf: src[profile.RoleResolv], PasswdFile: src[profile.RolePasswd], GroupFile: src[profile.RoleGroup],
 		MachineIDFile: src[profile.RoleMachineID], EmptyMnt: src[profile.RoleEmptyMnt],
-		Network:     network,
-		SeccompFile: in.Sources.Seccomp.File, SeccompSHA256: in.Sources.Seccomp.SHA256,
+		Network:         network,
+		EgressSocketDir: a.Egress,
+		SeccompFile:     in.Sources.Seccomp.File, SeccompSHA256: in.Sources.Seccomp.SHA256,
 		NeverMounted: in.NeverMounted,
 		Term:         in.Terminal.Term, ColorTerm: in.Terminal.ColorTerm, Lang: in.Terminal.Lang, TZ: in.Terminal.TZ,
 		ExtraEnv: a.Env,
