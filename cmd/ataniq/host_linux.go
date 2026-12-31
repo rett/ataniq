@@ -34,8 +34,8 @@ type host interface {
 
 type realHost struct{}
 
-// Program looks beside this program and then in ../lib/ataniq, where a package
-// puts what the user does not call.
+// Program looks beside this program and then in ../libexec/ataniq-local, where the
+// package puts what the user does not call.
 func (realHost) Program(name string) (string, error) {
 	exe, err := os.Executable()
 	if err == nil {
@@ -44,8 +44,13 @@ func (realHost) Program(name string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	dir := filepath.Dir(exe)
-	return executable(filepath.Join(dir, name), filepath.Join(dir, "../lib/ataniq", name))
+	return programOf(filepath.Dir(exe), name)
+}
+
+// programOf does not look in ../lib/ataniq: the managed installation of this
+// project has programs of the same names there.
+func programOf(dir, name string) (string, error) {
+	return executable(filepath.Join(dir, name), filepath.Join(dir, "../libexec/ataniq-local", name))
 }
 
 // Bwrap looks in the system's folders only. A bwrap elsewhere in the PATH can be
