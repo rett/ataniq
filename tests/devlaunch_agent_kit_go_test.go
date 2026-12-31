@@ -756,17 +756,21 @@ func (h dlakXGoHost) closed(t *testing.T, what string) {
 }
 
 // dlakXGoMore is the stop for a copy of Go that holds a link or another thing that
-// is no file and no folder.
-const dlakXGoMore = "stop: the copy of go holds more than files and folders of root\n"
+// is no file and no folder, and dlakXGoMoreMod the same for the modules, which are
+// copied after it.
+const (
+	dlakXGoMore    = "stop: the copy of go holds more than files and folders of root\n"
+	dlakXGoMoreMod = "stop: the copy of modcache holds more than files and folders of root\n"
+)
 
 // dlakXGoEnd says what is wrong with the end of the copy of a stream, or nothing.
 // The copy must stop or must not, as stop says. With either it may do both, and
-// then a stop must print dlakXGoMore and nothing else.
+// then a stop must print dlakXGoMore or dlakXGoMoreMod and nothing else.
 func dlakXGoEnd(stop, either bool, out, errOut string, code int) string {
 	if either {
 		stop = code != 0
 	}
-	if (code != 0) != stop || (out == dlakXGoMade+"\n") == stop || either && stop && (out != "" || errOut != dlakXGoMore) {
+	if (code != 0) != stop || (out == dlakXGoMade+"\n") == stop || either && stop && (out != "" || errOut != dlakXGoMore && errOut != dlakXGoMoreMod) {
 		return fmt.Sprintf("exit %d, %q, %q, want a stop: %v, either end: %v", code, out, errOut, stop, either)
 	}
 	return ""
@@ -811,13 +815,15 @@ func dlakXGoHostile(t *testing.T) {
 		// number. ext4 can give the number of the removed file to the next one, the
 		// "l" of the stream: tar takes it for its own and puts the link there, and the
 		// kit stops. tmpfs and btrfs give a new number, and the file stays. Both ends
-		// are safe. One machine sees only one of them, so the two cases after this one
-		// bring about each end on every machine.
+		// are safe. The kit makes two copies, and each can end in its own way, so the
+		// three cases after this one bring about each end on every machine.
 		"a write over a linked file": {members: overLink, either: true},
 		// With -P tar makes the link at once, and the file then takes its place.
 		"a write over a linked file, and the file stays": {members: overLink, tar: dlakExecReal(tools["tar"]) + ` -P "$@"`},
 		"a write over a linked file, and the link comes back": {members: overLink, stop: true, tar: dlakReal(tools["tar"]) + ` "$@" || exit 1
 for d; do case $d in */tree) ` + dlakReal(tools["rm"]) + ` -- "$d/l" && ` + dlakReal(tools["ln"]) + ` -s ../../../outside/kept "$d/l" || exit 1 ;; esac; done`},
+		"a write over a linked file, and the link comes back in the second copy": {members: overLink, stop: true, tar: dlakReal(tools["tar"]) + ` -P "$@" || exit 1
+for d; do case $d in */modcache.new/tree) ` + dlakReal(tools["rm"]) + ` -- "$d/l" && ` + dlakReal(tools["ln"]) + ` -s ../../../outside/kept "$d/l" || exit 1 ;; esac; done`},
 		"a hard link to a file outside": {members: func(o string) []tar.Header {
 			return []tar.Header{{Name: "h", Typeflag: tar.TypeLink, Linkname: o + "/kept"}}
 		}, stop: true},
@@ -889,6 +895,7 @@ for d; do case $d in */tree) ` + dlakReal(tools["rm"]) + ` -- "$d/l" && ` + dlak
 	}{
 		{out: dlakXGoMade + "\n", open: true, either: true},
 		{errOut: dlakXGoMore, code: 1, stop: true, either: true},
+		{errOut: dlakXGoMoreMod, code: 1, stop: true, either: true},
 		{errOut: "stop: the copy of go failed\n", code: 1, stop: true},
 		{errOut: "another word\n" + dlakXGoMore, code: 1, stop: true},
 		{out: "another word\n", errOut: dlakXGoMore, code: 1, stop: true},
