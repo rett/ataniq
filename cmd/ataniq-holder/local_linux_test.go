@@ -270,7 +270,10 @@ func newLocalWorld(t *testing.T, bins localBins) *localWorld {
 			t.Fatal(err)
 		}
 	}
-	w.write("/h/bin/claude", localClientData, 0o755)
+	// localagent picks its client among these.
+	for _, rt := range profile.Runtimes() {
+		w.write("/h/bin/"+string(rt), localClientData, 0o755)
+	}
 	w.write("/tools/bwrap", "a stand-in for bubblewrap\n", 0o755)
 	probe := base + "/tools/probe"
 	exe, err := os.Executable()
@@ -668,7 +671,7 @@ func localLinkedHolder(t *testing.T, w *localWorld) {
 	args[1] = "other"
 	w.refused(w.launch(exec.Command(exe, args...)), exitLocal, `there is no agent "other"`)
 
-	client := filepath.Join(w.agent.Inputs.Sources.AgentInstall, "bin", "claude")
+	client := filepath.Join(w.agent.Inputs.Sources.AgentInstall, "bin", w.agent.Inputs.Runtime)
 	if err := errors.Join(os.Chmod(client, 0o600), os.WriteFile(client, []byte(strings.ToUpper(localClientData)), 0o600), os.Chmod(client, 0o555)); err != nil {
 		t.Fatal(err)
 	}
