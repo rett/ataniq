@@ -223,7 +223,10 @@
 //     access(W_OK). Where the kernel gives no mount ID (before Linux 5.8) the
 //     result is not-checked. That the tree is the lead's own
 //     clone, and not below another repository, is the check of the
-//     mountpoints package; the probe checks that .git is a folder.
+//     mountpoints package; the probe checks that .git is a folder. For a plain
+//     folder ([Spec.Workspace]) the spec claims the three paths or none. With
+//     none, a .git of any type fails the assertion. That holds for the start
+//     only: the lead can make one in the folder later, which nothing covers.
 //   - Assertion 8 shows that the managed-settings file is a regular file on a
 //     read-only mount and contains the marker text. It does not parse the
 //     file: a file that holds the text where it does not make the hook

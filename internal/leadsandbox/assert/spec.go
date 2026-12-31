@@ -152,9 +152,17 @@ type Spec struct {
 	SeccompExpected bool `json:"seccomp_expected"`
 
 	// Tree is the work tree inside and GitReadOnly its .git/config,
-	// .git/hooks and .git/info, in that order (assertion 7).
+	// .git/hooks and .git/info, in that order (assertion 7). It is empty only
+	// for a plain folder without a .git.
 	Tree        string   `json:"tree"`
 	GitReadOnly []string `json:"git_read_only"`
+	// Workspace is profile.WorkspacePlain when the tree is a folder of the
+	// user. It is left out for a clone, whose spec is what it was before the
+	// field existed. A probe without the field refuses a spec that has it. Only
+	// a policy without a network device allows it: the holder of a managed start
+	// compares the policy of a starter's spec with its own and not this field,
+	// which can drop the check of a .git.
+	Workspace profile.WorkspaceKind `json:"workspace,omitempty"`
 
 	// ManagedSettings is the managed-settings file inside, and
 	// ManagedMarker text it must contain: for claude a name that is in the
@@ -298,8 +306,9 @@ func EncodeSpec(s Spec) ([]byte, error) {
 // entry or list over its bound, an identity with inode 0, an optional assertion
 // other than 4, a relative or unclean path, a control character, an address of
 // assertion 3 that is not loopback, a host name that is an address, an
-// other-runtime folder that is not the profile's, git paths that are not the
-// tree's three, and a claude spec without a marker or with another
+// other-runtime folder that is not the profile's, a workspace kind other than
+// the plain folder or one beside a policy with a network device, git paths that
+// are not the tree's three (or none, for a plain folder), and a claude spec without a marker or with another
 // managed-settings path, and a place of the managed instruction file or of the
 // managed skills that is not the profile's for the runtime and the identity,
 // or that is left out there, and a machine id that is malformed, or missing in
@@ -684,6 +693,16 @@ func (s Spec) checkTree() error {
 	}
 	if s.Tree == "/" {
 		return refuse("tree", "must not be the root")
+	}
+	if s.Workspace != "" {
+		switch {
+		case s.Workspace != profile.WorkspacePlain:
+			return refuse("workspace", "must be left out or be %q", profile.WorkspacePlain)
+		case !s.noDevice():
+			return refuse("workspace", "must be left out for the policy %s", s.NetworkPolicy)
+		case len(s.GitReadOnly) == 0:
+			return nil
+		}
 	}
 	rels := profile.GitReadOnlyRel()
 	if len(s.GitReadOnly) != len(rels) {

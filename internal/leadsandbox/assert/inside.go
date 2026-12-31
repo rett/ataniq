@@ -926,18 +926,27 @@ func (c *checker) otherConfig(t *tally, note *string) {
 		"a folder the lead made itself is not a failure of the boundary", dir)
 }
 
-// 7. The tree is the lead's own clone and its three git paths are read-only.
+// 7. The tree is the lead's own clone and its three git paths are read-only. For
+// a plain folder the three are asked in the same way when the spec claims them,
+// and otherwise there is no .git (noGit).
 func (c *checker) treeGit() Result {
 	var t tally
 	git := c.spec.Tree + "/.git"
+	missing, notFolder := ": the tree is not a clone", ": the tree is not the lead's own clone"
+	if c.spec.Workspace == profile.WorkspacePlain {
+		if len(c.spec.GitReadOnly) == 0 {
+			return c.noGit(git)
+		}
+		missing, notFolder = ", though the start covers its config, hooks and info", ""
+	}
 	info, err := c.sys.Lstat(git)
 	switch {
 	case absent(err):
-		t.fail("%q does not exist: the tree is not a clone", git)
+		t.fail("%q does not exist%s", git, missing)
 	case err != nil:
 		t.skip("%q: %v", git, err)
 	case !info.IsDir():
-		t.fail("%q is %s, not a folder: the tree is not the lead's own clone", git, info.Describe())
+		t.fail("%q is %s, not a folder%s", git, info.Describe(), notFolder)
 	}
 	wantDir := []bool{false, true, true} // .git/config, .git/hooks, .git/info
 	for i, p := range c.spec.GitReadOnly {
@@ -956,6 +965,29 @@ func (c *checker) treeGit() Result {
 		c.readOnly(&t, "git path", p)
 	}
 	return t.result(7, fmt.Sprintf("%q is a folder and its config, hooks and info are read-only", git))
+}
+
+// noGit is assertion 7 for a plain folder of which the spec claims no .git: the
+// folder is there and holds none. One of any type that is there now came after
+// the start was planned, and nothing read-only covers it.
+func (c *checker) noGit(git string) Result {
+	var t tally
+	switch info, err := c.sys.Lstat(c.spec.Tree); {
+	case absent(err):
+		t.fail("%q does not exist", c.spec.Tree)
+	case err != nil:
+		t.skip("%q: %v", c.spec.Tree, err)
+	case !info.IsDir():
+		t.fail("%q is %s, not a folder", c.spec.Tree, info.Describe())
+	}
+	switch info, err := c.sys.Lstat(git); {
+	case absent(err):
+	case err != nil:
+		t.skip("%q: cannot tell whether it exists: %v", git, err)
+	default:
+		t.fail("%q is %s, but the start was made for a folder without one: nothing read-only covers it", git, info.Describe())
+	}
+	return t.result(7, fmt.Sprintf("%q is a plain folder without a .git, and the start claims no read-only path in it", c.spec.Tree))
 }
 
 // 8. The managed-settings file is present and read-only, and contains the

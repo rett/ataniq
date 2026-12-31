@@ -416,10 +416,12 @@ func goodSystem(s Spec) *fakeSys {
 	f.setFile(tiocstiSysctl, "0\n")
 	f.setFile(procStatus, "Name:\tprobe\n"+zeroCapStatus+"Seccomp:\t0\nSeccomp_filters:\t0\n")
 	f.setDir(s.Tree)
-	f.setDir(s.Tree + "/.git")
-	f.setFile(s.GitReadOnly[0], "[core]\n")
-	f.setDir(s.GitReadOnly[1])
-	f.setDir(s.GitReadOnly[2])
+	if len(s.GitReadOnly) > 0 {
+		f.setDir(s.Tree + "/.git")
+		f.setFile(s.GitReadOnly[0], "[core]\n")
+		f.setDir(s.GitReadOnly[1])
+		f.setDir(s.GitReadOnly[2])
+	}
 	f.setFile(s.ManagedSettings, `{"hooks":{"PreToolUse":"`+s.ManagedMarker+`"}}`)
 	if passwd, group, own := s.Identity.UserFiles(); own {
 		f.setFile(procStatus, "Name:\tprobe\nUid:\t1000\t1000\t1000\t1000\nGid:\t1000\t1000\t1000\t1000\n"+zeroCapStatus+"Seccomp:\t0\nSeccomp_filters:\t0\n")
