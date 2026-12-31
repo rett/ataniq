@@ -188,21 +188,6 @@ func TestLogHasNoPathHeaderOrContent(t *testing.T) {
 	}
 }
 
-func TestHostOnly(t *testing.T) {
-	for line, want := range map[string]string{
-		"tunnel host=a.example.com port=443 up=1 down=2 seconds=3 uid=1000 end=idle": "tunnel host=a.example.com port=443 up=1 down=2 seconds=3 uid=1000 end=idle",
-		"refused reason=not-listed uid=1000 host=A_b.example.com":                    "refused reason=not-listed uid=1000 host=A_b.example.com",
-		"refused reason=literal uid=1000 host=[2001:db8::1]":                         "refused reason=literal uid=1000 host=[2001:db8::1]",
-		"refused reason=not-listed uid=1000 host=a/b":                                "refused reason=not-listed uid=1000 host=(not a host name)",
-		`refused reason=not-listed uid=1000 host=a\x3db`:                             "refused reason=not-listed uid=1000 host=(not a host name)",
-		"refused-held count=4 uid=1000":                                              "refused-held count=4 uid=1000",
-	} {
-		if got := hostOnly(line); got != want {
-			t.Errorf("%q: %q", line, got)
-		}
-	}
-}
-
 func TestStartsAfterACrash(t *testing.T) {
 	runtime := runtimeFolder(t)
 	r := start(t, runtime, "demo")

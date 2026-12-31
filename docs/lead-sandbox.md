@@ -1243,7 +1243,7 @@ flow verbs inside, records the variables each tool needs and settles the list.
 There are five network policies (`sandboxnet.LookupPolicy`). Scratch, canary
 and qualification starts use `open`. Managed starts use `provider-only/2`.
 `drop-local/1` and `provider-only/1` are earlier managed policies, and no start
-uses them. No start uses `provider-socket/1` yet
+uses them. Agents of the [one-machine mode](one-machine.md) use `provider-socket/1`
 ([below](#a-sandbox-without-a-network-device)). No file and no option chooses the policy. The parts on pasta and on
 the `resolv.conf` below describe `open`.
 [The network limit of a managed lead](#the-network-limit-of-a-managed-lead)
@@ -1545,7 +1545,8 @@ The plan has no pasta part and starts with the pass-through step. `Build` and
 filter (by its SHA-256, `plan.FilterSHA256`) and a start without a gate. `Verify`
 also refuses any pasta word and `--share-net` under this policy, and a plan
 without pasta under every other. The plan does not show the forwarder, and it does
-not read the filter's file. Both are left to the start, which is not built.
+not read the filter's file. Both are the work of the start,
+`sandboxstart.RunLocal`.
 
 ## The probe
 
