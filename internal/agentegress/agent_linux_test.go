@@ -257,6 +257,32 @@ func TestPolicyTakesTheAnswers(t *testing.T) {
 	}
 }
 
+// TestDialEndsBeforeTheStartCheck: a provider that does not answer gives the
+// proxy's own refusal, not a start check that waited in vain.
+func TestDialEndsBeforeTheStartCheck(t *testing.T) {
+	u := newUpstream(t)
+	limit := make(chan time.Duration, 1)
+	u.dialer.lookup = func(ctx context.Context, _ string) ([]netip.Addr, error) {
+		end, ok := ctx.Deadline()
+		if !ok {
+			end = time.Now().Add(24 * time.Hour)
+		}
+		limit <- time.Until(end)
+		return nil, errors.New("no address in this test")
+	}
+	a, _ := start(t, u, privateFolder(t), &journal{}, hostA)
+	if status, signed := connect(t, a.Path(), hostA+":443"); status != "502 Bad Gateway" || !signed {
+		t.Errorf("%q, signed %v", status, signed)
+	}
+	got := <-limit
+	if got > sandboxnet.ProxyDialTimeout {
+		t.Errorf("a dial has %v, over the policy's %v", got, sandboxnet.ProxyDialTimeout)
+	}
+	if got >= sandboxnet.ProxyCheckTimeout || sandboxnet.ProxyDialTimeout >= sandboxnet.ProxyCheckTimeout {
+		t.Errorf("a dial has %v (the policy's limit is %v), and the start check waits only %v", got, sandboxnet.ProxyDialTimeout, sandboxnet.ProxyCheckTimeout)
+	}
+}
+
 // TestAgentsKeptApart: two agents served at once have their own lists, limits
 // and journals.
 func TestAgentsKeptApart(t *testing.T) {

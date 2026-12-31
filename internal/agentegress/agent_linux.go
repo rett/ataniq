@@ -9,15 +9,12 @@ import (
 	"path/filepath"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"ataniq/internal/egressproxy"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
-const (
-	port     = 443
-	dialTime = 10 * time.Second
-)
+const port = 443
 
 // Config is what one agent gets.
 type Config struct {
@@ -59,8 +56,9 @@ func listen(c Config, d egressproxy.Dialer, peer func(net.Conn) (uint32, error))
 		Port:      port,
 		Signature: c.Signature,
 		Dialer:    d,
-		DialTime:  dialTime,
-		Log:       c.Log,
+		// Below the time that the start check waits for an answer.
+		DialTime: sandboxnet.ProxyDialTimeout,
+		Log:      c.Log,
 		// One user has every connection, so the limits are the agent's.
 		Caller: func(conn net.Conn) (uint32, error) {
 			uid, err := peer(conn)
