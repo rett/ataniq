@@ -96,7 +96,7 @@ command_of() {
   when=start
   case $1 in
     code)
-      run sh scripts/go-tool.sh test -count=1 -p "$code_p" -timeout="$timeout" ./cmd/... ./internal/... ./packs/... ./qualification/...
+      run sh scripts/go-tool.sh test -count=1 -p "$code_p" -timeout="$timeout" ./cmd/... ./internal/... ./packaging/... ./packs/... ./qualification/...
       ;;
     tests-hostkits)
       run sh scripts/go-tool.sh test -count=1 -timeout="$timeout" ./tests/ -run "$hostkits"
