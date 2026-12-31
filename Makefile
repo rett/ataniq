@@ -1,4 +1,4 @@
-.PHONY: bootstrap doctor test test-dash test-canary test-ownerchannel test-devlaunch ownerchannel-build scratch-seat-build devlaunch-build home-build managed-build desk-build canary-build test-dev test-patched qualification-host-build qualification-leadsandbox-build changelog-fold changelog-check
+.PHONY: bootstrap doctor test test-dash test-canary test-ownerchannel test-devlaunch ownerchannel-build scratch-seat-build devlaunch-build home-build managed-build desk-build local-package canary-build test-dev test-patched qualification-host-build qualification-leadsandbox-build changelog-fold changelog-check
 
 # Under load, ./tests/ can exceed Go's default 10-minute package timeout.
 TEST_TIMEOUT ?= 40m
@@ -211,6 +211,24 @@ managed-build: doctor
 desk-build: doctor
 	@mkdir -p build/desk
 	@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o build/desk/ataniq-desk ./cmd/ataniq-desk
+
+# The Debian package of the one-machine mode: its five programs, static for
+# Linux/amd64 and with no build tag, and then the package that packaging/deb
+# writes from them, build/local/ataniq_VERSION_amd64.deb. It needs no root and
+# no Debian tool. The three programs that show a version get the one of the
+# VERSION file. The writer is built and then run, not started with go run,
+# because every Go command goes through scripts/go-tool.sh, which has no run.
+# tests/local_package_test.go holds the recipe to exactly these lines and the
+# prerequisite to doctor alone.
+local-package: doctor
+	@mkdir -p build/local
+	@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -ldflags "-X main.version=$$(cat VERSION)" -o build/local/ataniq ./cmd/ataniq
+	@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -ldflags "-X main.version=$$(cat VERSION)" -o build/local/ataniq-holder ./cmd/ataniq-holder
+	@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -ldflags "-X main.version=$$(cat VERSION)" -o build/local/ataniq-egress ./cmd/ataniq-egress
+	@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o build/local/ataniq-probe ./cmd/ataniq-probe
+	@CGO_ENABLED=0 GOOS=linux GOARCH=amd64 sh scripts/go-tool.sh build -trimpath -o build/local/ataniq-console ./cmd/ataniq-console
+	@sh scripts/go-tool.sh build -trimpath -o build/local/write-deb ./packaging/deb
+	@./build/local/write-deb
 
 # The binaries of the attended canary run, built with the canary build tag into
 # build/canary/, which git ignores: the daemon, the holder, the provisioning
