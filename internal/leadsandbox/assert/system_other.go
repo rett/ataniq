@@ -48,4 +48,5 @@ func (HostSystem) Ask(netip.AddrPort, []byte, int, time.Duration) ([]byte, error
 func (HostSystem) AskSocket(string, []byte, int, time.Duration) ([]byte, error) {
 	return nil, errors.ErrUnsupported
 }
-func (HostSystem) TIOCSTINowhere() error { return errors.ErrUnsupported }
+func (HostSystem) TIOCSTINowhere() error                 { return errors.ErrUnsupported }
+func (HostSystem) Descriptors(int) ([]Descriptor, error) { return nil, errors.ErrUnsupported }

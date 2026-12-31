@@ -180,6 +180,10 @@ type SocketSystem interface {
 	// TIOCSTINowhere issues ioctl(-1, TIOCSTI) and wraps its errno. There is no
 	// such descriptor, so the call cannot reach a terminal.
 	TIOCSTINowhere() error
+	// Descriptors lists the open descriptors of the process, but for the one it
+	// lists them with, at most limit of them. More than that is an error that
+	// wraps ErrTooLarge, and no descriptor is returned.
+	Descriptors(limit int) ([]Descriptor, error)
 }
 
 // Bounds on the mount table.

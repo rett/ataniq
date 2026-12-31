@@ -212,8 +212,14 @@ func (c *checker) readOnly(t *tally, what, path string) {
 }
 
 // 1. The attach and control sockets and the holder's state are not visible.
+// Under a policy without a network device no descriptor but the listed ones is
+// open either. That is asked first, so that a long detail never hides it.
 func (c *checker) holderHidden() Result {
 	var t tally
+	descriptors := ""
+	if c.spec.noDevice() {
+		descriptors = c.openDescriptors(&t)
+	}
 	for _, p := range c.spec.HolderPaths {
 		c.mustBeAbsent(&t, "holder path", p)
 	}
@@ -231,8 +237,8 @@ func (c *checker) holderHidden() Result {
 		}
 	}
 	checked := c.identities(&t, mounts)
-	return t.result(1, fmt.Sprintf("none of %d holder paths exists; none of %d mounts mentions any of %d substrings; %d identities of mount points and of the lead's folders are none of the %d forbidden",
-		len(c.spec.HolderPaths), len(mounts), len(c.spec.MountSubstrings), checked, len(c.spec.ForbiddenIdentities)))
+	return t.result(1, fmt.Sprintf("none of %d holder paths exists; none of %d mounts mentions any of %d substrings; %d identities of mount points and of the lead's folders are none of the %d forbidden%s",
+		len(c.spec.HolderPaths), len(mounts), len(c.spec.MountSubstrings), checked, len(c.spec.ForbiddenIdentities), descriptors))
 }
 
 // identities is the check of assertion 1 by identity: the identity of each

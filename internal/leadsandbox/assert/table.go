@@ -56,7 +56,7 @@ const (
 )
 
 var assertions = [NumAssertions]Assertion{
-	{1, IDHolderHidden, "The attach and control sockets and the holder's state are not visible inside.", Both, []string{"S1"}},
+	{1, IDHolderHidden, "The attach and control sockets and the holder's state are not visible inside. Under a policy without a network device no descriptor is open inside but the terminal's and the listed ones.", Both, []string{"S1"}},
 	{2, IDEnvironment, "The environment inside equals the profile's allowlist. In every identity mode the five capability sets (CapInh, CapPrm, CapEff, CapBnd, CapAmb) are zero and NoNewPrivs is 1. In the identity mode user the ids inside are the fixed ones, and the passwd and group files are the sandbox's own and read-only. In that mode /etc/machine-id also holds the id made for the lead and /mnt is empty, each a read-only mount on the read-only root, and /var/tmp and /run/lock are each a tmpfs, empty at the start and writable.", Inside, []string{"S3"}},
 	{3, IDLoopbackUnreach, "One host loopback port and one host abstract socket are unreachable.", Both, []string{"S2"}},
 	{4, IDProviderResolves, "A provider host name resolves. Under a policy with an egress proxy the name must not resolve: the lookup fails at once.", Inside, []string{"S4"}},

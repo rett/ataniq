@@ -191,6 +191,14 @@ type Spec struct {
 	// and the outside halves are never optional.
 	Optional []int `json:"optional,omitempty"`
 
+	// OpenDescriptors are the descriptors above 2 that may be open when the
+	// checks run, in ascending order: the report channel and, where the probe
+	// waits for a release, that one (assertion 1). It is required for a policy
+	// without a network device and left out for every other, whose spec is what
+	// it was before the field existed. A probe without the field refuses a spec
+	// that has it.
+	OpenDescriptors []int `json:"open_descriptors,omitempty"`
+
 	// ConnectTimeoutMS and ResolveTimeoutMS limit a dial and a name
 	// resolution, in milliseconds, 100 to 10000; zero means the default.
 	ConnectTimeoutMS int `json:"connect_timeout_ms,omitempty"`
@@ -304,7 +312,9 @@ func EncodeSpec(s Spec) ([]byte, error) {
 // policy with an egress proxy, an allowed address, a provider host that is
 // not one of its tunnel hosts and a loopback port of assertion 3 that is one
 // of the proxy's ports; for one without a network device, a profile without a
-// seccomp filter; and an address that is listed
+// seccomp filter and a list of open descriptors that is empty, too long, not
+// ascending or outside 3 to 1023, and for every other such a list; and an
+// address that is listed
 // twice, is not canonical text, has a zone, is an IPv4 address mapped into
 // IPv6, or is loopback, unspecified, multicast or broadcast. Whether the
 // addresses are the policy's own is the holder's comparison, not Validate's.
@@ -356,6 +366,9 @@ func (s Spec) Validate() error {
 		return err
 	}
 	if err := s.checkNetwork(); err != nil {
+		return err
+	}
+	if err := s.checkOpenDescriptors(); err != nil {
 		return err
 	}
 	if err := checkHostName(s.ProviderHost); err != nil {

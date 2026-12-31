@@ -2,6 +2,7 @@ package assert
 
 import (
 	"fmt"
+	"slices"
 
 	"ataniq/internal/leadsandbox/profile"
 	"ataniq/internal/leadsandbox/sandboxnet"
@@ -51,6 +52,10 @@ type HostFacts struct {
 	// required for the identity mode that shows one (IdentityMode.UserPlaces)
 	// and refused for every other. It is never the host's own.
 	MachineID string
+	// OpenDescriptors are the descriptors above 2 that the plan leaves open for
+	// the probe, its report channel and its release channel: required for a
+	// network policy without a device and refused for every other.
+	OpenDescriptors []int
 	// Optional, ConnectTimeoutMS and ResolveTimeoutMS go to the spec as they
 	// are.
 	Optional         []int
@@ -125,6 +130,7 @@ func NewSpec(in profile.Inputs, env []profile.EnvVar, h HostFacts) (Spec, error)
 		MachineID:           h.MachineID,
 		QargiRecords:        SpecRecords(in),
 
+		OpenDescriptors:  slices.Sorted(slices.Values(h.OpenDescriptors)),
 		Optional:         append([]int(nil), h.Optional...),
 		ConnectTimeoutMS: h.ConnectTimeoutMS,
 		ResolveTimeoutMS: h.ResolveTimeoutMS,

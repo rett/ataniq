@@ -11,7 +11,9 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"time"
 
@@ -258,6 +260,46 @@ func (HostSystem) TIOCSTINowhere() error {
 		return fmt.Errorf("assert: ioctl TIOCSTI on -1: %w", errno)
 	}
 	return nil
+}
+
+// Descriptors lists /proc/self/fd.
+func (HostSystem) Descriptors(limit int) ([]Descriptor, error) {
+	const dir = "/proc/self/fd"
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	// One more for the descriptor of the folder itself, and one to see that
+	// there are too many.
+	names, err := f.Readdirnames(limit + 2)
+	if err != nil && err != io.EOF {
+		return nil, &fs.PathError{Op: "readdir", Path: dir, Err: err}
+	}
+	if len(names) > limit+1 {
+		return nil, fmt.Errorf("assert: list %s: %w (limit %d descriptors)", dir, ErrTooLarge, limit)
+	}
+	var out []Descriptor
+	for _, name := range names {
+		n, err := strconv.Atoi(name)
+		if err != nil {
+			return nil, fmt.Errorf("assert: list %s: an entry is not a number", dir)
+		}
+		if n == int(f.Fd()) {
+			continue
+		}
+		flags, err := unix.FcntlInt(uintptr(n), unix.F_GETFD, 0)
+		if err != nil {
+			return nil, fmt.Errorf("assert: descriptor %d: %w", n, err)
+		}
+		target, err := os.Readlink(dir + "/" + name)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Descriptor{Number: n, CloseOnExec: flags&unix.FD_CLOEXEC != 0, Target: target})
+	}
+	slices.SortFunc(out, func(a, b Descriptor) int { return a.Number - b.Number })
+	return out, nil
 }
 
 // exchange writes the request on a new connection and reads the head of the

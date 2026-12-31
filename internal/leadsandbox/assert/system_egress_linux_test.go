@@ -207,3 +207,45 @@ func TestHostSystemTIOCSTINowhere(t *testing.T) {
 		t.Errorf("%v, want the kernel's EBADF, or EPERM where a filter runs", err)
 	}
 }
+
+// Descriptors shows a descriptor with its number, its flag and its target, and
+// not the one it lists with, which is closed again.
+func TestHostSystemDescriptors(t *testing.T) {
+	var p [2]int
+	if err := unix.Pipe2(p[:], unix.O_CLOEXEC); err != nil {
+		t.Fatal(err)
+	}
+	defer unix.Close(p[0])
+	defer unix.Close(p[1])
+	if _, err := unix.FcntlInt(uintptr(p[1]), unix.F_SETFD, 0); err != nil {
+		t.Fatal(err)
+	}
+	before := openFDs(t)
+	list, err := HostSystem{}.Descriptors(1 << 16)
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := map[int]Descriptor{}
+	for i, d := range list {
+		if i > 0 && d.Number <= list[i-1].Number {
+			t.Errorf("%d comes after %d", d.Number, list[i-1].Number)
+		}
+		if strings.HasSuffix(d.Target, "/fd") {
+			t.Errorf("the listing itself is in the list: %+v", d)
+		}
+		found[d.Number] = d
+	}
+	for i, n := range p {
+		if d, ok := found[n]; !ok || d.CloseOnExec != (i == 0) || !strings.HasPrefix(d.Target, "pipe:[") {
+			t.Errorf("descriptor %d: %+v, %v", n, d, ok)
+		}
+	}
+	for fd := range openFDs(t) {
+		if !before[fd] {
+			t.Errorf("descriptor %s is open after the call", fd)
+		}
+	}
+	if list, err := (HostSystem{}).Descriptors(2); !errors.Is(err, ErrTooLarge) || list != nil {
+		t.Errorf("over the limit: %v, %v", list, err)
+	}
+}

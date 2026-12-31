@@ -199,6 +199,13 @@
 //     owner path. The other
 //     runtime's config folder is ok only when it is absent, or an empty
 //     folder that is not a mount point and has nothing mounted below it.
+//   - Under a policy without a network device the inside half of assertion 1
+//     also lists the open descriptors. It fails one above 2 that the spec does
+//     not name ([Spec.OpenDescriptors]), but for the Go runtime's own poller,
+//     which is close-on-exec and so was not handed over. The check has its place
+//     there because such a descriptor shows what assertion 1 hides, and because
+//     the numbers and the format of the report stay as they are. It says nothing
+//     about what the listed descriptors are.
 //   - Assertion 7 is checked on both sides. The outside half is a fact the
 //     holder gives ([StartWalk]): it is ok only for a walk that ran to its
 //     end, with the previous instance proven stopped, and found no problem;

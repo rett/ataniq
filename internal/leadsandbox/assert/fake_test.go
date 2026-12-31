@@ -70,6 +70,9 @@ type fakeSys struct {
 	tiocsti error // the answer of TIOCSTINowhere
 	answers map[string]fakeAnswer
 	asks    []fakeAsk
+
+	descriptors    []Descriptor
+	descriptorsErr error
 }
 
 // fakeAnswer is what Ask gives for a target.
@@ -106,6 +109,8 @@ func (f *fakeSys) AskSocket(path string, request []byte, limit int, timeout time
 }
 
 func (f *fakeSys) TIOCSTINowhere() error { return f.tiocsti }
+
+func (f *fakeSys) Descriptors(int) ([]Descriptor, error) { return f.descriptors, f.descriptorsErr }
 
 func (f *fakeSys) answer(kind string, request []byte) ([]byte, error) {
 	target := requestTarget(request)
@@ -458,6 +463,9 @@ func goodSystem(s Spec) *fakeSys {
 		status := strings.Replace(string(f.nodes[procStatus].data), "Seccomp:\t0\nSeccomp_filters:\t0\n", "Seccomp:\t2\nSeccomp_filters:\t1\n", 1)
 		f.setFile(procStatus, status)
 		f.tiocsti = fmt.Errorf("ioctl: %w", syscall.EPERM)
+		for _, n := range append([]int{0, 1, 2}, s.OpenDescriptors...) {
+			f.descriptors = append(f.descriptors, Descriptor{Number: n, Target: "/dev/pts/0"})
+		}
 	}
 	// The four parent folders, each a bind of its own: the requests and the
 	// mail folder read-write, the mailbox and the published folder read-only.

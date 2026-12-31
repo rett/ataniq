@@ -34,6 +34,7 @@ func socketSpec(t testing.TB) Spec {
 	s.NetworkDenied = policySentinels(p)
 	s.ProviderHost = p.TunnelHosts()[0]
 	s.SeccompExpected = true
+	s.OpenDescriptors = []int{4, 5}
 	return s
 }
 
