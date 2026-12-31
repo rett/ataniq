@@ -43,6 +43,7 @@ var (
 	errEnded       = errors.New("it ended before it answered")
 	errSilent      = errors.New("it did not answer in time")
 	errInterrupted = errors.New("you interrupted it")
+	errNoLock      = errors.New("cannot be used")
 )
 
 func client(ag localagent.Agent) holderctl.Client {
@@ -84,11 +85,11 @@ func (a *app) open(ctx context.Context, name string) error {
 	return a.show(ag, epoch, progs[consoleProgram])
 }
 
-// lock keeps the other open and stop commands for the agent out.
+// lock keeps the other commands for the agent out.
 func (a *app) lock(ctx context.Context, ag localagent.Agent) (*os.File, error) {
 	f, err := holderctl.OpenPrivate(path.Join(ag.State, lockFile), os.O_RDWR, true)
 	if err != nil {
-		return nil, fmt.Errorf("the lock of the agent %q cannot be used: %w", ag.Name, err)
+		return nil, fmt.Errorf("the lock of the agent %q %w: %w", ag.Name, errNoLock, err)
 	}
 	said := false
 	for end := time.Now().Add(a.lim.lock); ; {

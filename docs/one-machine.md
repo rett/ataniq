@@ -164,19 +164,19 @@ Log in to the computer in the ordinary way, not with `su` or `sudo`.
 > … it is not what Ataniq wrote
 
 A file that Ataniq keeps for the agent was changed, and Ataniq does not mend it.
-Make a new agent, and delete the old one.
+Remove the agent and make a new one.
 
-## Delete an agent
+## Remove an agent
 
-There is no command for this yet. First sign out on the client's own screen, to
-end the sign-in at the provider too. Then stop the agent and remove what Ataniq
-keeps for it, with the agent's name in every place of `notes`:
+First sign out on the client's own screen, to end the sign-in at the provider
+too. Then:
 
 ```sh
 ataniq stop notes
-cd ~/.local/state/ataniq/local && rm -r agents/notes.json agents/notes leads/notes-lead mirrors/notes.git mailbox/notes-lead pub/notes
+ataniq remove notes
 ```
 
-This removes the agent's sign-in and conversations. If you have set
-`XDG_STATE_HOME`, the folder `ataniq/local` is there. The folder that the agent
-worked in, here `~/ataniq/notes`, stays until you remove it yourself.
+This deletes what Ataniq keeps for the agent, with its sign-in and its
+conversations, once you have typed its name. It also works for an agent that
+`cannot be used`. If it is interrupted, run it again. The folder that the agent
+worked in stays until you remove it yourself.

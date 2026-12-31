@@ -39,7 +39,7 @@ func TestWrongUsage(t *testing.T) {
 	m := newMachine(t)
 	for _, args := range [][]string{
 		{}, {"new"}, {"new", "a", "/b", "SECRET"}, {"new", "a", ""}, {"open"}, {"open", "a", "SECRET"},
-		{"stop"}, {"list", "SECRET"}, {"version", "SECRET"}, {"SECRET"}, {""},
+		{"stop"}, {"remove"}, {"remove", "a", "SECRET"}, {"list", "SECRET"}, {"version", "SECRET"}, {"SECRET"}, {""},
 	} {
 		s := m.runCtx(context.Background(), args...)
 		if s.code != exitUsage || !strings.Contains(s.errout, "ataniq new NAME") || s.out != "" {
@@ -54,7 +54,7 @@ func TestWrongUsage(t *testing.T) {
 func TestNotAsRoot(t *testing.T) {
 	m := newMachine(t)
 	m.uid = 0
-	for _, args := range [][]string{{"new", "notes"}, {"open", "notes"}, {"stop", "notes"}, {"list"}} {
+	for _, args := range [][]string{{"new", "notes"}, {"open", "notes"}, {"stop", "notes"}, {"remove", "notes"}, {"list"}} {
 		m.refused(args, "does not run as root", "without sudo")
 	}
 }

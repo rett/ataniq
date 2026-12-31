@@ -89,6 +89,11 @@ func TestEndToEnd(t *testing.T) {
 		t.Error(err)
 	}
 	t.Run("8 starts that must fail", e.refusedStarts)
+	if t.Failed() {
+		t.Log("step \"9 remove\" was not run, because an earlier one failed")
+		return
+	}
+	t.Run("9 remove", e.remove)
 }
 
 func newE2E(t *testing.T) *e2e {
@@ -610,5 +615,30 @@ func (e *e2e) refusedStarts(t *testing.T) {
 			}
 			e.gone(t, name)
 		})
+	}
+}
+
+// remove removes every agent of the test, the damaged ones too, as a user does.
+func (e *e2e) remove(t *testing.T) {
+	for _, name := range e.agents {
+		w := openWindow(t, t, e.env, e.path("bin/ataniq"), "remove", name)
+		w.waitText(t, answerLimit, "type its name:")
+		w.press(t, name+keyEnter)
+		w.closesItself(t, strconv.Quote(name)+" is removed.")
+		if _, err := os.Stat(e.folder(name)); err != nil {
+			t.Errorf("the folder of the agent: %v", err)
+		}
+	}
+	has(t, e.ok(t, "list").out, "no agents yet")
+	for _, root := range []string{e.store(), e.path("run/ataniq")} {
+		err := filepath.WalkDir(root, func(p string, _ fs.DirEntry, err error) error {
+			if strings.HasPrefix(filepath.Base(p), e.prefix) {
+				t.Errorf("%s is left", p)
+			}
+			return err
+		})
+		if err != nil {
+			t.Error(err)
+		}
 	}
 }
