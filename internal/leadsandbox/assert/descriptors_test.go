@@ -123,6 +123,7 @@ func TestSpecOpenDescriptors(t *testing.T) {
 func socketInputs() profile.Inputs {
 	in := profileInputs(profile.Runtimes()[0])
 	in.Network = "provider-socket/1"
+	in.EgressSocketDir = "/run/user/1000/ataniq/egress/sample"
 	in.SeccompFile, in.SeccompSHA256 = "/srv/owned/seccomp/filter.bpf", strings.Repeat("ab", 32)
 	return in
 }
