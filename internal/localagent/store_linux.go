@@ -38,6 +38,8 @@ type Store struct {
 	client   client
 	pin      pin
 	revision int
+	// clientFrom is the file that findClient found, in words.
+	clientFrom string
 	// step is called after each step of a change, and an error ends it there.
 	// Only a test sets it.
 	step func(string) error
@@ -138,7 +140,8 @@ type record struct {
 	Version       int    `json:"version"`
 	Name          string `json:"name"`
 	Folder        string `json:"folder"`
-	Git           bool   `json:"git"` // the folder had a .git
+	Git           bool   `json:"git"`              // the folder had a .git
+	GitID         string `json:"git_id,omitempty"` // which one: see gitID
 	ClientVersion string `json:"client_version"`
 	ClientSHA256  string `json:"client_sha256"`
 	ProfileDigest string `json:"profile_digest"`

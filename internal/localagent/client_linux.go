@@ -36,7 +36,7 @@ const (
 	maxClientBytes = 512 << 20
 	// clientMode is the mode of the client's copy and of its folders.
 	clientMode = 0o555
-	// newCopy is where the copy is built, beside its place.
+	// newCopy is where a copy is built and taken apart, beside its place.
 	newCopy = "new"
 
 	versionSlot = "@VERSION@"
@@ -44,6 +44,13 @@ const (
 	markerName = "ATANIQ_SETTINGS"
 )
 
+// client.json is the provider's data in core. The boundary rule (TestBoundaryWords)
+// wants a provider's words in packs/, but it reads Go files only and does not see
+// this one. The data is here because a pack describes its client for the leads of
+// a project, through a registry. This mode has no registry: it has one pinned
+// client and needs a few words of it. With a second client the file belongs into
+// the packs.
+//
 //go:embed client.json
 var clientJSON []byte
 
@@ -51,7 +58,10 @@ var clientJSON []byte
 type client struct {
 	// Program is the program's name on PATH, and the profile's name of the
 	// runtime.
-	Program  string          `json:"program"`
+	Program string `json:"program"`
+	// Places are the files where the client itself can be when the one on PATH
+	// only starts it. "~" stands for the home.
+	Places   []string        `json:"places"`
 	Settings json.RawMessage `json:"settings"`
 }
 
@@ -98,50 +108,92 @@ func (c client) marker() string {
 // dir is the folder of the client's versions, below the state root.
 func (c client) dir() string { return "clients/" + c.Program }
 
-// find opens the client that the user's shell would start, and refuses all but
-// the pinned program itself. It runs nothing.
-func (c client) find(pathList string, want pin) (*os.File, error) {
-	at := ""
-	for _, dir := range filepath.SplitList(pathList) {
-		p := path.Join(dir, c.Program)
-		if !path.IsAbs(p) {
+// errElsewhere is behind the refusal of a PATH without the client itself, which
+// can still be at one of its usual places.
+var errElsewhere = errors.New("the client itself is not in the PATH")
+
+// findClient opens the client for an agent, and refuses all but the pinned
+// program itself. It looks at the one that the user's shell would start. When
+// that is a script, or when there is none, it looks at the client's usual places.
+// It runs nothing, and does not read a script to learn what it starts.
+func (s *Store) findClient() (*os.File, error) {
+	f, err := s.openClient(s.client.onPath(s.pathList))
+	if !errors.Is(err, errElsewhere) {
+		return f, err
+	}
+	var others []string
+	for _, p := range s.client.Places {
+		p = strings.ReplaceAll(p, versionSlot, s.pin.version)
+		if rest, ok := strings.CutPrefix(p, "~/"); ok {
+			p = path.Join(s.home, rest)
+		}
+		if !isProgram(p) {
 			continue
 		}
-		if st, err := os.Stat(p); err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0 {
-			at = p
-			break
+		if f, err := s.openClient(p); err == nil {
+			return f, nil
+		}
+		others = append(others, p)
+	}
+	if len(others) > 0 {
+		err = refuse(err, "%v. Ataniq also looked at %s, which is not that version either", err, strings.Join(others, " and at "))
+	}
+	return nil, err
+}
+
+// onPath is the first program with the client's name in the folders of PATH, or
+// "".
+func (c client) onPath(pathList string) string {
+	for _, dir := range filepath.SplitList(pathList) {
+		if p := path.Join(dir, c.Program); path.IsAbs(p) && isProgram(p) {
+			return p
 		}
 	}
-	if at == "" {
-		return nil, refuse(nil, "there is no program %q in your PATH: install version %s of it from its provider and try again", c.Program, want.version)
+	return ""
+}
+
+func isProgram(p string) bool {
+	st, err := os.Stat(p)
+	return err == nil && st.Mode().IsRegular() && st.Mode()&0o111 != 0
+}
+
+// openClient opens the program p, or refuses it when it is not the pinned one.
+func (s *Store) openClient(p string) (*os.File, error) {
+	if p == "" {
+		return nil, refuse(errElsewhere, "there is no program %q in your PATH: install version %s of it from its provider and try again", s.client.Program, s.pin.version)
 	}
-	real, err := filepath.EvalSymlinks(at)
+	real, err := filepath.EvalSymlinks(p)
 	if err != nil {
-		return nil, fmt.Errorf("localagent: %s: %w", at, err)
+		return nil, fmt.Errorf("localagent: %s: %w", p, err)
 	}
-	found := at
-	if real != at {
+	found := p
+	if real != p {
 		found += " (a link to " + real + ")"
 	}
 	f, err := os.OpenFile(real, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, refuse(err, "%s cannot be read: %v", found, err)
 	}
-	if err := c.judge(f, found, path.Base(real), want); err != nil {
+	if err := s.client.judge(f, found, path.Base(real), s.pin); err != nil {
 		f.Close()
 		return nil, err
 	}
+	s.clientFrom = found
 	return f, nil
 }
 
 // CheckClient refuses when the user's client is not the one that New copies.
 func (s *Store) CheckClient() error {
-	f, err := s.client.find(s.pathList, s.pin)
+	f, err := s.findClient()
 	if err != nil {
 		return err
 	}
 	return f.Close()
 }
+
+// ClientFrom says in words for the user which file the last New took for the
+// client.
+func (s *Store) ClientFrom() string { return s.clientFrom }
 
 var versionName = regexp.MustCompile(`^[0-9]+\.[0-9]+\.[0-9]+$`)
 
@@ -156,7 +208,7 @@ func (c client) judge(f *os.File, found, base string, want pin) error {
 	}
 	line, _, _ := bytes.Cut(head[:n], []byte("\n"))
 	if bytes.HasPrefix(line, []byte("#!")) {
-		return refuse(nil, "%s is a script that starts something else (its first line is %q), not the client itself. Ataniq cannot tell what a script starts. %s", found, line, todo)
+		return refuse(errElsewhere, "%s is a script that starts something else (its first line is %q), not the client itself. Ataniq cannot tell what a script starts. %s", found, line, todo)
 	}
 	if !bytes.HasPrefix(line, []byte("\x7fELF")) {
 		return refuse(nil, "%s is not a program for Linux, so it is not the client itself. %s", found, todo)
@@ -210,11 +262,12 @@ func (c client) install(t *tree, src *os.File, want pin) error {
 	case !errors.Is(err, fs.ErrNotExist):
 		return wrap(dir.abs(want.version), err)
 	}
-	if err := c.clearCopy(dir); err != nil {
+	// An interrupted copy or deletion can have left it.
+	if err := dir.removeAll(newCopy); err != nil {
 		return err
 	}
 	if err := c.copyTo(dir, src, want); err != nil {
-		return errors.Join(err, c.clearCopy(dir))
+		return errors.Join(err, dir.removeAll(newCopy))
 	}
 	return c.check(t, want)
 }
@@ -248,30 +301,6 @@ func (c client) copyTo(dir *tree, src *os.File, want pin) error {
 		return wrap(dir.abs(want.version), err)
 	}
 	return dir.sync(".")
-}
-
-// clearCopy removes what an interrupted copy left.
-func (c client) clearCopy(dir *tree) error {
-	const bin = newCopy + "/bin"
-	there := func(rel string) bool {
-		_, err := dir.Lstat(rel)
-		return !errors.Is(err, fs.ErrNotExist)
-	}
-	if !there(newCopy) {
-		return nil
-	}
-	if err := dir.chmodDir(newCopy, dirMode); err != nil {
-		return err
-	}
-	if there(bin) {
-		if err := dir.chmodDir(bin, dirMode); err != nil {
-			return err
-		}
-		if err := dir.remove(bin+"/"+c.Program, 0); err != nil {
-			return err
-		}
-	}
-	return errors.Join(dir.remove(bin, unix.AT_REMOVEDIR), dir.remove(newCopy, unix.AT_REMOVEDIR))
 }
 
 // check reads the whole copy and compares it with the pin. The folder is bound

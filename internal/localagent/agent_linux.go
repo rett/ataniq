@@ -65,6 +65,8 @@ type Agent struct {
 	// Profile is the sandbox profile of the agent: that of Inputs, but with the
 	// user's folder as the workspace, which inputs.json cannot say.
 	Profile profile.Inputs
+
+	gitID string // of the .git that the record knows
 }
 
 func layout(state, name string) profile.Layout {
@@ -120,6 +122,7 @@ func (s *Store) agent(r record, files map[string][]byte, tools Tools) (Agent, er
 	}
 	l := layout(s.state, r.Name)
 	a := s.places(r)
+	a.gitID = r.GitID
 	own := a.State
 	// The runtime folder cannot be in this list: the start binds files from it.
 	never := []string{s.home + "/.ssh", s.home + "/.gnupg"}
@@ -211,6 +214,9 @@ func (s *Store) compose(name, folder string, git bool, tools Tools) (Agent, reco
 		Version: recordVersion, Name: name, Folder: folder, Git: git,
 		ClientVersion: s.pin.version, ClientSHA256: s.pin.sha256,
 		Revision: s.revision, Files: map[string][]string{},
+	}
+	if git {
+		r.GitID = gitID(folder)
 	}
 	files, err := s.given(r)
 	if err != nil {

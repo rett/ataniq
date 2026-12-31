@@ -41,30 +41,11 @@ func AddGitMeta(in profile.Inputs) error {
 	}
 	rs := newRootSet(in)
 	defer rs.close()
-	tree, prob := lookPlain(rs, in)
+	tree, hooks, m, prob := lookLater(rs, in, pts)
 	if prob != nil {
 		return prob
-	}
-	var hooks *Point
-	for _, w := range walkList(pts) {
-		if w.Root != RootTree {
-			continue
-		}
-		switch ok, prob := inspect(tree, w); {
-		case prob != nil:
-			return prob
-		case ok:
-		case w.Rel == gitRel+"/"+profile.GitMetaHooks:
-			hooks = &w.Point
-		default:
-			return problem(ErrMissing, w.HostPath, "a repository has it: it is never invented")
-		}
 	}
 	parent, prob := rs.get(path.Dir(in.GitMeta))
-	if prob != nil {
-		return prob
-	}
-	m, prob := readCloneMeta(tree, in.TreeDir(), placeholdersOf(pts))
 	if prob != nil {
 		return prob
 	}
@@ -81,6 +62,49 @@ func AddGitMeta(in profile.Inputs) error {
 		return prob
 	}
 	return nil
+}
+
+// LookPlainFolder says whether [Prepare] would refuse the user's folder or its
+// .git. It needs none of Ataniq's own folders, which need not be there yet, and
+// it writes nothing.
+func LookPlainFolder(in profile.Inputs) error {
+	pts, err := List(in)
+	if err != nil {
+		return err
+	}
+	if !in.PlainWorkspace() {
+		return problem(ErrInvalid, in.TreeDir(), "the inputs name a clone")
+	}
+	rs := newRootSet(in)
+	defer rs.close()
+	if _, _, _, prob := lookLater(rs, in, pts); prob != nil {
+		return prob
+	}
+	return nil
+}
+
+// lookLater looks at the user's folder. With a .git it returns what the git
+// metadata folder is made of, and .git/hooks when that is missing.
+func lookLater(rs *rootSet, in profile.Inputs, pts []Point) (tree *safefile.Root, hooks *Point, m *metaCopy, prob *Problem) {
+	if tree, prob = lookPlain(rs, in); prob != nil || !in.HasGitRows() {
+		return tree, nil, nil, prob
+	}
+	for _, w := range walkList(pts) {
+		if w.Root != RootTree {
+			continue
+		}
+		switch ok, prob := inspect(tree, w); {
+		case prob != nil:
+			return nil, nil, nil, prob
+		case ok:
+		case w.Rel == gitRel+"/"+profile.GitMetaHooks:
+			hooks = &w.Point
+		default:
+			return nil, nil, nil, problem(ErrMissing, w.HostPath, "a repository has it: it is never invented")
+		}
+	}
+	m, prob = readCloneMeta(tree, in.TreeDir(), placeholdersOf(pts))
+	return tree, hooks, m, prob
 }
 
 // SetGitMetaAside renames the git metadata folder of a repository that is gone,

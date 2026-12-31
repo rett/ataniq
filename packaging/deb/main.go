@@ -50,13 +50,14 @@ var depends = []string{
 }
 
 // programs are the programs of the one-machine mode and their folders.
-// cmd/ataniq finds the others in ../lib/ataniq.
+// cmd/ataniq finds the others in ../libexec/ataniq-local. They are not in
+// /usr/lib/ataniq, which is the folder of the managed installation.
 var programs = []struct{ name, dir string }{
 	{"ataniq", "usr/bin/"},
-	{"ataniq-console", "usr/lib/ataniq/"},
-	{"ataniq-egress", "usr/lib/ataniq/"},
-	{"ataniq-holder", "usr/lib/ataniq/"},
-	{"ataniq-probe", "usr/lib/ataniq/"},
+	{"ataniq-console", "usr/libexec/ataniq-local/"},
+	{"ataniq-egress", "usr/libexec/ataniq-local/"},
+	{"ataniq-holder", "usr/libexec/ataniq-local/"},
+	{"ataniq-probe", "usr/libexec/ataniq-local/"},
 }
 
 // notices is the folder with the notices of each module that a program has in

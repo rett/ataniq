@@ -124,6 +124,11 @@ func (f *fixture) open() *Store {
 		f.t.Fatal(err)
 	}
 	s.pin = f.pin
+	for i, p := range s.client.Places { // none of the machine that runs the test
+		if strings.HasPrefix(p, "/") {
+			s.client.Places[i] = f.base + p
+		}
+	}
 	return s
 }
 

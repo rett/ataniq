@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"net"
 	"os"
@@ -76,6 +77,7 @@ type machine struct {
 	sandboxErr     error
 	settings       map[string]string
 	noProgram      string
+	programs       string // the folder of Ataniq's programs, when they have moved
 	noTerminal     bool
 	noSocket       bool
 	lingers        bool
@@ -85,6 +87,8 @@ type machine struct {
 	holderBuild    buildid.Identity
 	deafToStop     bool
 	handoverErr    error
+	typed          string    // what the user answers to a question
+	in             io.Reader // the user, when typed is not enough
 
 	mu      sync.Mutex
 	units   map[string]*process
@@ -174,8 +178,12 @@ type said struct {
 }
 
 func (m *machine) app(out, errout *bytes.Buffer) *app {
+	in := m.in
+	if in == nil {
+		in = strings.NewReader(m.typed)
+	}
 	return &app{
-		out: out, errout: errout, getenv: func(n string) string { return m.env[n] }, uid: m.uid,
+		in: in, out: out, errout: errout, getenv: func(n string) string { return m.env[n] }, uid: m.uid,
 		units: m, host: m, lim: m.lim,
 		build: func() (*buildid.Checker, error) {
 			return &buildid.Checker{
@@ -491,6 +499,9 @@ func (m *machine) startedNames() []string {
 func (m *machine) Program(name string) (string, error) {
 	if name == m.noProgram {
 		return "", errors.New("not found")
+	}
+	if m.programs != "" {
+		return m.programs + "/" + name, nil
 	}
 	return "/usr/lib/ataniq/" + name, nil
 }

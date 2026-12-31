@@ -3,8 +3,6 @@ package main
 import (
 	"errors"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"regexp"
 	"slices"
 	"strings"
@@ -87,6 +85,7 @@ func TestGuideCommands(t *testing.T) {
 	if err := os.MkdirAll(home+"/Documents/thesis", 0o700); err != nil {
 		t.Fatal(err)
 	}
+	m.typed = "notes\n" // to the question of a removal
 	told, removed := "", false
 	for _, line := range g.commands {
 		args := strings.Fields(line)
@@ -99,26 +98,16 @@ func TestGuideCommands(t *testing.T) {
 			}
 			s := m.ok(args[1:]...)
 			told += s.out
-			if args[1] == "open" {
+			switch args[1] {
+			case "open":
 				m.write(m.login(), "a login")
+			case "remove":
+				removed = true
 			}
 		case args[0] == "loginctl":
 			if !strings.Contains(told, line) {
 				t.Errorf("the program does not tell the user to run %q", line)
 			}
-		case args[0] == "cd":
-			// The one line that this test gives to a shell. It must not leave
-			// the made-up home.
-			names, ok := strings.CutPrefix(line, "cd ~/.local/state/ataniq/local && rm -r ")
-			if !ok || !regexp.MustCompile(`^[a-z][a-z./ -]*$`).MatchString(names) || strings.Contains(names, "..") || strings.Contains(names, " /") {
-				t.Fatalf("the test does not run this: %s", line)
-			}
-			cmd := exec.Command("/bin/sh", "-c", line)
-			cmd.Dir, cmd.Env = home, []string{"HOME=" + home, "PATH=/usr/bin:/bin"}
-			if out, err := cmd.CombinedOutput(); err != nil {
-				t.Fatalf("%s: %v\n%s", line, err, out)
-			}
-			removed = true
 		default:
 			t.Errorf("the test does not know the command %q", line)
 		}
@@ -127,14 +116,9 @@ func TestGuideCommands(t *testing.T) {
 		t.Fatal("the guide does not delete an agent")
 	}
 
-	filepath.WalkDir(home+"/.local/state/ataniq/local", func(p string, _ os.DirEntry, err error) error {
-		if err != nil {
-			t.Error(err)
-		} else if strings.Contains(filepath.Base(p), "notes") {
-			t.Errorf("%s is left of the deleted agent", p)
-		}
-		return nil
-	})
+	if got := m.left("notes"); len(got) != 0 {
+		t.Errorf("of the deleted agent there is left %q", got)
+	}
 	list := m.ok("list").out
 	if strings.Contains(list, "notes") || !strings.Contains(list, home+"/Documents/thesis") {
 		t.Errorf("the list after the end of notes:\n%s", list)

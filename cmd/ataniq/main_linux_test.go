@@ -39,7 +39,7 @@ func TestWrongUsage(t *testing.T) {
 	m := newMachine(t)
 	for _, args := range [][]string{
 		{}, {"new"}, {"new", "a", "/b", "SECRET"}, {"new", "a", ""}, {"open"}, {"open", "a", "SECRET"},
-		{"stop"}, {"list", "SECRET"}, {"version", "SECRET"}, {"SECRET"}, {""},
+		{"stop"}, {"remove"}, {"remove", "a", "SECRET"}, {"list", "SECRET"}, {"version", "SECRET"}, {"SECRET"}, {""},
 	} {
 		s := m.runCtx(context.Background(), args...)
 		if s.code != exitUsage || !strings.Contains(s.errout, "ataniq new NAME") || s.out != "" {
@@ -54,7 +54,7 @@ func TestWrongUsage(t *testing.T) {
 func TestNotAsRoot(t *testing.T) {
 	m := newMachine(t)
 	m.uid = 0
-	for _, args := range [][]string{{"new", "notes"}, {"open", "notes"}, {"stop", "notes"}, {"list"}} {
+	for _, args := range [][]string{{"new", "notes"}, {"open", "notes"}, {"stop", "notes"}, {"remove", "notes"}, {"list"}} {
 		m.refused(args, "does not run as root", "without sudo")
 	}
 }
@@ -71,6 +71,7 @@ func TestNew(t *testing.T) {
 	has(t, s.out, m.base+"/h/ataniq/notes", clientVersion, pinSHA256, "like a download",
 		"reach all that your own account can reach", "Nobody outside the project has audited the sandbox",
 		"ataniq open notes")
+	has(t, s.out, "taken from "+m.base+"/bin/"+program(t)+"\n")
 	if ag := m.agent("notes"); ag.Inputs.Executables.Bwrap != "/usr/bin/bwrap" || ag.Inputs.Executables.Probe != "/usr/lib/ataniq/ataniq-probe" {
 		t.Errorf("the tools are %+v", ag.Inputs.Executables)
 	}

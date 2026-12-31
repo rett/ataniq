@@ -3,6 +3,7 @@
 package mountpoints
 
 import (
+	"errors"
 	"os"
 	"path"
 	"strings"
@@ -129,6 +130,45 @@ func TestPlainFolderWithoutHooks(t *testing.T) {
 	f.prepare()
 	f.remove(f.tree + "/.git/hooks")
 	sameListing(t, before, listing(t, f.tree))
+}
+
+// A first start that was interrupted while the copy was made goes on by itself,
+// and nothing of the unfinished copy is used.
+func TestPlainFolderPrepareAfterAnInterruption(t *testing.T) {
+	f := newPlainFixture(t, true)
+	setMoveHook(t, func() error { return errors.New("interrupted") })
+	wantKind(t, Prepare(f.in, PrepareOptions{NoLeadHasRun: true}), ErrUnreadable)
+	setMoveHook(t, func() error { return nil })
+	tmp := f.gitMeta + ".tmp"
+	f.write(tmp+"/config", "[co")
+	f.write(tmp+"/info/planted", "x")
+	f.write(f.tree+"/.git/config", "[core]\n\ta = 2\n")
+	f.prepare()
+	if got := f.read(f.gitMeta + "/config"); got != "[core]\n\ta = 2\n" {
+		t.Errorf("the copy is %q", got)
+	}
+	if _, err := os.Lstat(f.gitMeta + "/info/planted"); !os.IsNotExist(err) {
+		t.Errorf("a file of the unfinished copy is in the new one: %v", err)
+	}
+	f.ready()
+
+	// A link in its place is moved and not followed.
+	f.remove(f.gitMeta)
+	f.symlink(f.out, tmp)
+	outside := listing(t, f.out)
+	f.prepare()
+	f.ready()
+	sameListing(t, outside, listing(t, f.out))
+	if _, err := os.Lstat(tmp); !os.IsNotExist(err) {
+		t.Errorf("the leftover is still there: %v", err)
+	}
+
+	// Beside a finished copy it is no obstacle, and the copy stays.
+	f.mkdir(tmp, 0o700)
+	before := listing(t, f.gitMeta)
+	f.prepare()
+	f.ready()
+	sameListing(t, before, listing(t, f.gitMeta))
 }
 
 // Each case is refused by the check of the folder, by the check of every start

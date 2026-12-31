@@ -45,7 +45,7 @@ var (
 	ErrNeverMounted = errors.New("a never-mounted path")
 	// ErrIncomplete: a Prepare that failed or was interrupted left the
 	// temporary folder it builds the git metadata folder in. It is refused
-	// and never reused.
+	// and never reused. For a plain workspace it is set aside instead.
 	ErrIncomplete = errors.New("left by a Prepare that did not finish")
 	// ErrInclude: the clone's .git/config has an include or includeIf
 	// section, which makes git read another file as configuration; Prepare

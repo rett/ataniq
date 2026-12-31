@@ -1,5 +1,9 @@
 {
   "program": "claude",
+  "places": [
+    "/usr/lib/claude-code/claude",
+    "~/.local/share/claude/versions/@VERSION@"
+  ],
   "settings": {
     "allowManagedHooksOnly": true,
     "allowManagedMcpServersOnly": true,

@@ -239,7 +239,8 @@
 // temporary sibling and no folder in the place, so [Check] refuses the start
 // (the folder is missing), and the next [Prepare] refuses the leftover with a
 // reason that names it ([ErrIncomplete]), never reusing it: remove it (nothing
-// in it is the lead's) and call [Prepare] again before the first run. [Check]
+// in it is the lead's) and call [Prepare] again before the first run. For a
+// plain workspace [Prepare] sets the leftover aside and builds anew. [Check]
 // makes sure on every start that the folder and its three entries
 // exist with the right types, modes and no link, and that info/exclude lists
 // every placeholder; what the lead does to the clone's own .git/config,

@@ -187,11 +187,11 @@ func TestPackage(t *testing.T) {
 
 	program := func(name string) string { return "program " + name + strings.Repeat(".", 2000) }
 	files := map[string]entry{
-		"usr/bin/ataniq":                                                       fileEntry(0o755, program("ataniq")),
-		"usr/lib/ataniq/ataniq-console":                                        fileEntry(0o755, program("ataniq-console")),
-		"usr/lib/ataniq/ataniq-egress":                                         fileEntry(0o755, program("ataniq-egress")),
-		"usr/lib/ataniq/ataniq-holder":                                         fileEntry(0o755, program("ataniq-holder")),
-		"usr/lib/ataniq/ataniq-probe":                                          fileEntry(0o755, program("ataniq-probe")),
+		"usr/bin/ataniq": fileEntry(0o755, program("ataniq")),
+		"usr/libexec/ataniq-local/ataniq-console":                              fileEntry(0o755, program("ataniq-console")),
+		"usr/libexec/ataniq-local/ataniq-egress":                               fileEntry(0o755, program("ataniq-egress")),
+		"usr/libexec/ataniq-local/ataniq-holder":                               fileEntry(0o755, program("ataniq-holder")),
+		"usr/libexec/ataniq-local/ataniq-probe":                                fileEntry(0o755, program("ataniq-probe")),
 		"usr/share/doc/ataniq/copyright":                                       fileEntry(0o644, "the licence\n"),
 		"usr/share/doc/ataniq/notices/go/LICENSE":                              fileEntry(0o644, "go licence\n"),
 		"usr/share/doc/ataniq/notices/go/PATENTS":                              fileEntry(0o644, "go patents\n"),
@@ -200,7 +200,7 @@ func TestPackage(t *testing.T) {
 	}
 	want := map[string]entry{}
 	for _, dir := range []string{
-		"", "usr/", "usr/bin/", "usr/lib/", "usr/lib/ataniq/", "usr/share/", "usr/share/doc/", "usr/share/doc/ataniq/",
+		"", "usr/", "usr/bin/", "usr/libexec/", "usr/libexec/ataniq-local/", "usr/share/", "usr/share/doc/", "usr/share/doc/ataniq/",
 		"usr/share/doc/ataniq/notices/", "usr/share/doc/ataniq/notices/go/", "usr/share/doc/ataniq/notices/github.com/",
 		"usr/share/doc/ataniq/notices/github.com/charmbracelet/", "usr/share/doc/ataniq/notices/github.com/charmbracelet/x/",
 		"usr/share/doc/ataniq/notices/github.com/charmbracelet/x/vt/",

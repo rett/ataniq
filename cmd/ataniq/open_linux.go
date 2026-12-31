@@ -43,6 +43,7 @@ var (
 	errEnded       = errors.New("it ended before it answered")
 	errSilent      = errors.New("it did not answer in time")
 	errInterrupted = errors.New("you interrupted it")
+	errNoLock      = errors.New("cannot be used")
 )
 
 func client(ag localagent.Agent) holderctl.Client {
@@ -84,11 +85,11 @@ func (a *app) open(ctx context.Context, name string) error {
 	return a.show(ag, epoch, progs[consoleProgram])
 }
 
-// lock keeps the other open and stop commands for the agent out.
+// lock keeps the other commands for the agent out.
 func (a *app) lock(ctx context.Context, ag localagent.Agent) (*os.File, error) {
 	f, err := holderctl.OpenPrivate(path.Join(ag.State, lockFile), os.O_RDWR, true)
 	if err != nil {
-		return nil, fmt.Errorf("the lock of the agent %q cannot be used: %w", ag.Name, err)
+		return nil, fmt.Errorf("the lock of the agent %q %w: %w", ag.Name, errNoLock, err)
 	}
 	said := false
 	for end := time.Now().Add(a.lim.lock); ; {
@@ -195,9 +196,10 @@ func (a *app) await(ctx context.Context, ag localagent.Agent, epoch uint64, limi
 	}
 }
 
-// renew brings an agent of another version of Ataniq up to date. The caller has
-// the agent's lock, and no holder runs.
-func (a *app) renew(ag localagent.Agent) (localagent.Agent, error) {
+// renew brings an agent up to date that another version of Ataniq made, or that
+// remembers bubblewrap or Ataniq's probe at another place than today's. The caller
+// has the agent's lock, and no holder runs.
+func (a *app) renew(ag localagent.Agent, outdated bool) (localagent.Agent, error) {
 	bwrap, err := a.host.Bwrap()
 	if err != nil {
 		return ag, errors.New("bubblewrap, the program that makes the sandbox, is missing: install the package \"bubblewrap\" of your system again")
@@ -206,15 +208,23 @@ func (a *app) renew(ag localagent.Agent) (localagent.Agent, error) {
 	if err != nil {
 		return ag, fmt.Errorf("%s, a part of Ataniq itself, is missing: install the package of Ataniq again", probeProgram)
 	}
-	ag, err = a.store.Renew(ag.Name, localagent.Tools{Bwrap: bwrap, Probe: probe})
-	if err == nil {
+	tools := localagent.Tools{Bwrap: bwrap, Probe: probe}
+	if !outdated && !ag.Moved(tools) {
+		return ag, nil
+	}
+	ag, err = a.store.Renew(ag.Name, tools)
+	switch {
+	case err != nil:
+	case outdated:
 		fmt.Fprintf(a.out, "%q was made with another version of Ataniq and is up to date now. Its folder and its sign-in are as they were.\n", ag.Name)
+	default:
+		fmt.Fprintf(a.out, "The programs of Ataniq or bubblewrap have moved, and %q uses them from their new place now. Its folder and its sign-in are as they were.\n", ag.Name)
 	}
 	return ag, err
 }
 
-// renewGit fits the agent to a .git that came or went, as renew does to an
-// update.
+// renewGit fits the agent to a .git that came, went or was made anew, as renew
+// does to an update.
 func (a *app) renewGit(ag localagent.Agent) (localagent.Agent, error) {
 	ag, err := a.store.RenewGit(ag.Name)
 	switch {
@@ -237,10 +247,8 @@ func (a *app) start(ctx context.Context, ag localagent.Agent, outdated bool, pro
 	if err != nil {
 		return 0, fmt.Errorf("the parts of Ataniq on this computer do not belong together (%w): install the package of Ataniq again", err)
 	}
-	if outdated {
-		if ag, err = a.renew(ag); err != nil {
-			return 0, err
-		}
+	if ag, err = a.renew(ag, outdated); err != nil {
+		return 0, err
 	}
 	if ag.GitChanged() {
 		if ag, err = a.renewGit(ag); err != nil {

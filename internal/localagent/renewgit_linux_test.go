@@ -169,6 +169,39 @@ func TestRenewGitRefusals(t *testing.T) {
 	}
 }
 
+// What a first start would refuse, New refuses with the same words, and it makes
+// nothing.
+func TestNewRefusesTheGit(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(f *fixture, git string)
+		words  []string
+	}{
+		{"a file", func(f *fixture, git string) { f.remove(git); f.write(git, "gitdir: x\n", 0o644) },
+			[]string{"/.git is a file", "worktree or a submodule"}},
+		{"a link", func(f *fixture, git string) { f.remove(git); f.link(f.base, git) },
+			[]string{"/.git is a symbolic link", "move .git away"}},
+		{"an include", func(f *fixture, git string) { f.write(git+"/config", "[include]\n\tpath = ../x\n", 0o644) },
+			[]string{"/.git/config has an include section", "Remove that section"}},
+		{"a hooks link", func(f *fixture, git string) { f.remove(git + "/hooks"); f.link(f.base, git+"/hooks") },
+			[]string{"/.git/hooks is a symbolic link"}},
+		{"a commondir", func(f *fixture, git string) { f.write(git+"/commondir", "../x\n", 0o644) },
+			[]string{"/.git/commondir sends git to another folder"}},
+		{"half a repository", func(f *fixture, git string) { f.remove(git + "/info") },
+			[]string{"/.git is not a whole repository", "/.git/info does not exist", "Move .git away"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.repository("a = 1")
+			c.change(f, f.home+"/notes/.git")
+			before := f.everything(f.base)
+			_, err := f.open().New("notes", f.home+"/notes", f.tools)
+			refused(t, err, c.words...)
+			same(t, "after the refusal", f.everything(f.base), before)
+		})
+	}
+}
+
 // A RenewGit is ended at each of its steps in turn, and the folder can change
 // again before the next one. A copy of a repository that is gone is not used.
 func TestInterruptedRenewGit(t *testing.T) {
@@ -230,6 +263,103 @@ func TestInterruptedRenewGit(t *testing.T) {
 				f.fits(c.name, c.last)
 			}
 		})
+	}
+}
+
+func TestGitIsMadeAnew(t *testing.T) {
+	f := newFixture(t)
+	git, away := f.home+"/notes/.git", f.home+"/notes/away"
+	move := func(from, to string) {
+		t.Helper()
+		if err := os.Rename(from, to); err != nil {
+			t.Fatal(err)
+		}
+	}
+	f.repository("one = 1")
+	f.hasRun()
+
+	// The same one, moved away and back or worked with, is no new one.
+	move(git, away)
+	move(away, git)
+	f.write(git+"/index", "x", 0o644)
+	f.write(git+"/config", "[core]\n\tlater = 1\n", 0o644)
+	f.fits("the same one", "one = 1")
+
+	move(git, away)
+	f.repository("two = 2")
+	a, err := f.open().Load("notes")
+	if err != nil || !a.GitChanged() {
+		t.Fatalf("the new one is not seen (%v)", err)
+	}
+	refused(t, a.CheckFolder(), "not the one that Ataniq made its protected copy of", "open the agent")
+	if _, err := f.open().RenewGit("notes"); err != nil {
+		t.Fatal(err)
+	}
+	f.fits("made anew", "two = 2")
+	if b, err := os.ReadFile(f.gitMeta() + ".old-1/config"); err != nil || !strings.Contains(string(b), "one = 1") {
+		t.Errorf("the old copy was not set aside: %q (%v)", b, err)
+	}
+
+	// A refused one changes nothing.
+	f.remove(git)
+	f.repository("a = 1\n[include]\n\tpath = ../x")
+	before := f.everything(f.home)
+	_, err = f.open().RenewGit("notes")
+	refused(t, err, "/.git/config has an include section")
+	same(t, "after the refusal", f.everything(f.home), before)
+}
+
+// The call is ended at each step, and then the user puts the first one back.
+func TestInterruptedRenewOfAGitMadeAnew(t *testing.T) {
+	for stop := 1; ; stop++ {
+		f := newFixture(t)
+		git, away := f.home+"/notes/.git", f.home+"/notes/away"
+		f.repository("one = 1")
+		f.hasRun()
+		if err := os.Rename(git, away); err != nil {
+			t.Fatal(err)
+		}
+		f.repository("two = 2")
+		s := f.open()
+		n := 0
+		s.step = func(string) error {
+			if n++; n == stop {
+				return errStop
+			}
+			return nil
+		}
+		if _, err := s.RenewGit("notes"); err == nil {
+			if stop != 6 {
+				t.Errorf("it has %d steps", stop-1)
+			}
+			return
+		} else if !errors.Is(err, errStop) {
+			t.Fatal(err)
+		}
+		f.remove(git)
+		if err := os.Rename(away, git); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := f.open().RenewGit("notes"); err != nil {
+			t.Fatalf("step %d: %v", stop, err)
+		}
+		f.fits("the first one again", "one = 1")
+	}
+}
+
+// An update does not take a .git made anew for the one it has a copy of.
+func TestUpdateAndGitMadeAnew(t *testing.T) {
+	f := newFixture(t)
+	f.repository("one = 1")
+	f.install(1)
+	if _, err := f.version(1).New("notes", f.home+"/notes", f.tools); err != nil {
+		t.Fatal(err)
+	}
+	f.remove(f.home + "/notes/.git")
+	f.repository("two = 2")
+	f.install(2)
+	if a, err := f.version(2).Renew("notes", f.tools); err != nil || !a.GitChanged() {
+		t.Errorf("the new .git is not seen after the renewal (%v)", err)
 	}
 }
 

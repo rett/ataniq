@@ -21,11 +21,15 @@
 //
 // The record names the SHA-256 of every file that Ataniq wrote for the agent, and
 // has one of itself. With them [Store.Renew] brings an agent of an older Ataniq up
-// to date, and tells its files from changed ones, which it leaves alone. An agent
-// of a newer Ataniq is refused.
+// to date, and tells its files from changed ones, which it leaves alone. It does
+// the same when bubblewrap or Ataniq's probe has moved. An agent of a newer Ataniq
+// is refused.
 //
-// The record also says whether the folder had a .git. [Store.RenewGit] fits an
-// agent to one that came or went.
+// The record also says whether the folder had a .git, and which. [Store.RenewGit]
+// fits an agent to one that came, went or was made anew.
+//
+// [Store.Remove] deletes an agent, and never the folder that it works in. After it
+// and after a Renew, copies of the client that no record names are deleted.
 //
 // The checks here find a mistake or a damaged file. They do not hold off the
 // user's other programs, which can write all of this.
@@ -39,8 +43,8 @@
 //
 // # The client
 //
-// client.json holds what is the provider's: the name of the program and its
-// managed settings. No Go file of core may name a provider. The settings turn
+// client.json holds what is the provider's: the name of the program, its usual
+// places and its managed settings. No Go file of core may name a provider. The settings turn
 // off web tools, connectors, remote control, updates and telemetry. They
 // restrict none of the client's ways to sign in, because the provider's terms
 // forbid that. Ataniq copies the client unchanged and does not run it here.

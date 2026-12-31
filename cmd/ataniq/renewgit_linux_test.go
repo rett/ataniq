@@ -50,6 +50,13 @@ func TestOpenWithAGitThatCameOrWent(t *testing.T) {
 	if err := os.RemoveAll(m.base + "/h/notes/.git"); err != nil {
 		t.Fatal(err)
 	}
+	m.repository("[core]\n\tanew = 1\n")
+	line(m.ok("open", "notes"), came)
+	m.ok("stop", "notes")
+
+	if err := os.RemoveAll(m.base + "/h/notes/.git"); err != nil {
+		t.Fatal(err)
+	}
 	line(m.ok("open", "notes"), went)
 	m.ok("stop", "notes")
 	if got := m.units[both[0]]; got != nil {

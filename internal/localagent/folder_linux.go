@@ -2,8 +2,12 @@ package localagent
 
 import (
 	"errors"
+	"fmt"
 	"os"
+	"strconv"
 	"strings"
+
+	"golang.org/x/sys/unix"
 
 	"ataniq/internal/leadsandbox/mountpoints"
 	"ataniq/internal/leadsandbox/profile"
@@ -16,10 +20,27 @@ func (a Agent) CheckFolder() error {
 	if err != nil {
 		return placeErr(a.Folder, err)
 	}
-	if rep.OK() {
-		return nil
+	if !rep.OK() {
+		return a.words(rep.Problems[0])
 	}
-	return a.words(rep.Problems[0])
+	if a.GitChanged() {
+		return refuse(nil, "%s/.git is not the one that Ataniq made its protected copy of: open the agent %q again", a.Folder, a.Name)
+	}
+	return nil
+}
+
+// lookFolder refuses what a first start would refuse in the user's folder. It
+// needs nothing of the agent on the disk.
+func (a Agent) lookFolder() error {
+	err := mountpoints.LookPlainFolder(a.Profile)
+	var p *mountpoints.Problem
+	if errors.As(err, &p) && p.Kind == mountpoints.ErrMissing && strings.HasPrefix(p.Path, a.Folder+"/.git/") {
+		return refuse(p, "%s/.git is not a whole repository: %s does not exist. Move .git away, or name another folder", a.Folder, p.Path)
+	}
+	if err != nil {
+		return a.gitErr(err)
+	}
+	return nil
 }
 
 // words says what a problem means to the user.
@@ -81,12 +102,31 @@ func placeErr(folder string, err error) error {
 	return refuse(err, "the folder %s cannot be used: %v", folder, err)
 }
 
-// GitChanged says that a .git came into the folder or went from it since the
-// record was written. [Store.RenewGit] helps.
-func (a Agent) GitChanged() bool { return hasGit(a.Folder) != a.Profile.HasGitRows() }
+// GitChanged says that a .git came into the folder, went from it or was made anew
+// since the record was written. [Store.RenewGit] helps.
+func (a Agent) GitChanged() bool {
+	return hasGit(a.Folder) != a.Profile.HasGitRows() || gitID(a.Folder) != a.gitID
+}
 
 // hasGit says that the folder has an entry .git of any kind.
 func hasGit(folder string) bool {
 	_, err := os.Lstat(folder + "/.git")
 	return err == nil
+}
+
+// gitID tells the .git of the folder from another one with its name, or is ""
+// without one. It has the inode number, which a file system can give out again,
+// and the time at which the inode was made, which some file systems do not have
+// and nobody can set. Both stay when the .git is moved away and back. The number
+// of the device is left out, because it can change with a restart.
+func gitID(folder string) string {
+	var st unix.Statx_t
+	if unix.Statx(unix.AT_FDCWD, folder+"/.git", unix.AT_SYMLINK_NOFOLLOW, unix.STATX_INO|unix.STATX_BTIME, &st) != nil {
+		return ""
+	}
+	id := strconv.FormatUint(st.Ino, 10)
+	if st.Mask&unix.STATX_BTIME != 0 {
+		id += fmt.Sprintf("-%d.%09d", st.Btime.Sec, st.Btime.Nsec)
+	}
+	return id
 }

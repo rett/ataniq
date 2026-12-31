@@ -46,6 +46,7 @@ func (a *app) newAgent(name, folder string) error {
 Its folder:  %s
 Its client:  a copy of your %s, version %s, in
              %s
+             taken from %s
              SHA-256 %s
 
 Before you start it:
@@ -58,7 +59,7 @@ Before you start it:
 
 Start it with:  ataniq open %s
 `, ag.Name, printable(ag.Folder), ag.Inputs.Runtime, ag.ClientVersion,
-		printable(ag.Inputs.Sources.AgentInstall), ag.ClientSHA256, ag.Name)
+		printable(ag.Inputs.Sources.AgentInstall), printable(a.store.ClientFrom()), ag.ClientSHA256, ag.Name)
 	return nil
 }
 

@@ -40,6 +40,7 @@ const usageText = `Ataniq runs an AI agent on this computer, locked into one fol
                              exist (without FOLDER: in a new one, ~/ataniq/NAME)
   ataniq open NAME           start the agent if it is not running, and show it
   ataniq stop NAME           stop the agent; its files stay
+  ataniq remove NAME         delete the agent and its sign-in, not its FOLDER
   ataniq list                show your agents and what each is doing
   ataniq version             show the version of Ataniq
 
@@ -72,6 +73,7 @@ var realLimits = limits{
 
 // app is the command with what it needs from outside.
 type app struct {
+	in          io.Reader
 	out, errout io.Writer
 	getenv      func(string) string
 	uid         int
@@ -91,7 +93,7 @@ func (e usageError) Error() string { return string(e) }
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM, syscall.SIGHUP)
 	a := &app{
-		out: os.Stdout, errout: os.Stderr, getenv: os.Getenv, uid: os.Geteuid(),
+		in: os.Stdin, out: os.Stdout, errout: os.Stderr, getenv: os.Getenv, uid: os.Geteuid(),
 		units: systemd{runProgram}, host: realHost{}, build: buildid.NewChecker, lim: realLimits,
 	}
 	code := a.run(ctx, os.Args[1:])
@@ -128,7 +130,7 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 	switch verb {
 	case "new":
 		most, wrong = 2, `"new" needs a name for the agent and, if you like, one folder`
-	case "open", "stop":
+	case "open", "stop", "remove":
 	case "list", "version", "--version":
 		least, most, wrong = 0, 0, `"list" and "version" take nothing after them`
 	default:
@@ -170,6 +172,8 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		return a.open(ctx, rest[0])
 	case "stop":
 		return a.stop(ctx, rest[0])
+	case "remove":
+		return a.remove(ctx, rest[0])
 	}
 	return a.list()
 }
