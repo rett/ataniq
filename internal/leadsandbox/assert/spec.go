@@ -308,7 +308,8 @@ func EncodeSpec(s Spec) ([]byte, error) {
 // assertion 3 that is not loopback, a host name that is an address, an
 // other-runtime folder that is not the profile's, a workspace kind other than
 // the plain folder or one beside a policy with a network device, git paths that
-// are not the tree's three (or none, for a plain folder), and a claude spec without a marker or with another
+// are not the tree's three (or none, for a plain folder), and a claude spec
+// without a marker or with another
 // managed-settings path, and a place of the managed instruction file or of the
 // managed skills that is not the profile's for the runtime and the identity,
 // or that is left out there, and a machine id that is malformed, or missing in
@@ -595,9 +596,9 @@ func (s Spec) checkNetwork() error {
 // allowed address, since the one way out is the proxy; the provider host is
 // one the proxy opens a tunnel to, so that assertion 12 asks for a tunnel the
 // policy allows; without a network device a seccomp filter is part of the
-// profile; and neither loopback port of assertion 3 is one of the
-// proxy's, which would be reachable. A proxy behind a socket has no port on the
-// host, only the one that the forwarder inside listens on.
+// profile; and neither loopback port of assertion 3 is one of the proxy's, which
+// would be reachable. A proxy behind a socket has no port on the host, only the
+// one that the forwarder inside listens on.
 func (s Spec) checkProxyPolicy(p sandboxnet.Policy) error {
 	if s.NetworkAllowed != "" {
 		return refuse("network_allowed", "must be empty: the policy %s has no allowed address", p.Name())
