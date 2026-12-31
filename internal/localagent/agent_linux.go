@@ -37,7 +37,8 @@ type Tools struct {
 	Probe string // Ataniq's probe
 }
 
-// Agent is an agent as it was made or loaded.
+// Agent is an agent as it was made or loaded. With [ErrOutdated] only the fields
+// down to ClientSHA256 are set.
 type Agent struct {
 	Name   string
 	Folder string // the user's folder it works in
@@ -95,6 +96,21 @@ func sum(b []byte) string {
 	return hex.EncodeToString(h[:])
 }
 
+// places is what follows from the record in every version of Ataniq, so that a
+// running agent of another version can still be found and stopped.
+func (s *Store) places(r record) Agent {
+	l := layout(s.state, r.Name)
+	return Agent{
+		Name: r.Name, Folder: r.Folder,
+		State: path.Join(s.state, "agents", r.Name), HolderState: l.Holder(),
+		Runtime:       sandboxstart.RuntimeFolder(s.runtimeRoot(), l.Role),
+		Egress:        path.Join(s.runtime, "egress", r.Name),
+		ClientVersion: r.ClientVersion, ClientSHA256: r.ClientSHA256,
+	}
+}
+
+func (s *Store) runtimeRoot() string { return path.Join(s.runtime, "local") }
+
 // agent is all that follows from the record. Only the paths of the tools are not
 // in it.
 func (s *Store) agent(r record, files map[string][]byte, tools Tools) (Agent, error) {
@@ -103,44 +119,37 @@ func (s *Store) agent(r record, files map[string][]byte, tools Tools) (Agent, er
 		return Agent{}, err
 	}
 	l := layout(s.state, r.Name)
-	own := path.Join(s.state, "agents", r.Name)
-	runtimeRoot := path.Join(s.runtime, "local")
+	a := s.places(r)
+	own := a.State
 	// The runtime folder cannot be in this list: the start binds files from it.
 	never := []string{s.home + "/.ssh", s.home + "/.gnupg"}
 	for _, rt := range profile.Runtimes() {
 		never = append(never, s.home+"/"+rt.ConfigDirName())
 	}
-	a := Agent{
-		Name: r.Name, Folder: r.Folder,
-		State: own, HolderState: l.Holder(),
-		Runtime:       sandboxstart.RuntimeFolder(runtimeRoot, l.Role),
-		Egress:        path.Join(s.runtime, "egress", r.Name),
-		ClientVersion: r.ClientVersion, ClientSHA256: r.ClientSHA256,
-		Argv: []string{profile.AgentInside + "/bin/" + s.client.Program},
-		Env:  s.client.env(),
-		Inputs: sandboxstart.Inputs{
-			Version: sandboxstart.InputsVersion,
-			Project: l.Project, LayoutRole: l.Role, StateRoot: s.state, RuntimeRoot: runtimeRoot,
-			Runtime: s.client.Program, RuntimeVersion: r.ClientVersion,
-			Identity:    string(profile.IdentityUser),
-			Executables: sandboxstart.Executables{Pasta: noPasta, Bwrap: tools.Bwrap, Probe: tools.Probe},
-			Sources: sandboxstart.Sources{
-				AgentInstall:    path.Join(s.state, s.client.dir(), r.ClientVersion),
-				ManagedSettings: own + "/settings.json", ManagedSettingsSHA256: sum(files["settings.json"]),
-				ManagedMarker: s.client.marker(),
-				LeadSkills:    own + "/skills", InstructionFile: own + "/instructions.md",
-				GitIdentityDir: own + "/git",
-				// This mode has no Qargi. The profile binds these for every
-				// lead, so they are there and empty.
-				QargiInstall: own + "/qargi", QargiRecordsInside: recordsInside,
-				AssignmentDir: own + "/assignment", ProjectionDir: own + "/projection",
-				Seccomp: &sandboxstart.Seccomp{File: own + "/filter.bpf", SHA256: sum(files["filter.bpf"]), ReviewedBPF: true},
-			},
-			NeverMounted:     never,
-			ProviderHost:     policy.TunnelHosts()[0],
-			Terminal:         sandboxstart.Terminal{Term: "xterm-256color", ColorTerm: "truecolor", Lang: "C.UTF-8"},
-			TimeLimitSeconds: startSeconds,
+	a.Argv = []string{profile.AgentInside + "/bin/" + s.client.Program}
+	a.Env = s.client.env()
+	a.Inputs = sandboxstart.Inputs{
+		Version: sandboxstart.InputsVersion,
+		Project: l.Project, LayoutRole: l.Role, StateRoot: s.state, RuntimeRoot: s.runtimeRoot(),
+		Runtime: s.client.Program, RuntimeVersion: r.ClientVersion,
+		Identity:    string(profile.IdentityUser),
+		Executables: sandboxstart.Executables{Pasta: noPasta, Bwrap: tools.Bwrap, Probe: tools.Probe},
+		Sources: sandboxstart.Sources{
+			AgentInstall:    path.Join(s.state, s.client.dir(), r.ClientVersion),
+			ManagedSettings: own + "/settings.json", ManagedSettingsSHA256: sum(files["settings.json"]),
+			ManagedMarker: s.client.marker(),
+			LeadSkills:    own + "/skills", InstructionFile: own + "/instructions.md",
+			GitIdentityDir: own + "/git",
+			// This mode has no Qargi. The profile binds these for every lead, so
+			// they are there and empty.
+			QargiInstall: own + "/qargi", QargiRecordsInside: recordsInside,
+			AssignmentDir: own + "/assignment", ProjectionDir: own + "/projection",
+			Seccomp: &sandboxstart.Seccomp{File: own + "/filter.bpf", SHA256: sum(files["filter.bpf"]), ReviewedBPF: true},
 		},
+		NeverMounted:     never,
+		ProviderHost:     policy.TunnelHosts()[0],
+		Terminal:         sandboxstart.Terminal{Term: "xterm-256color", ColorTerm: "truecolor", Lang: "C.UTF-8"},
+		TimeLimitSeconds: startSeconds,
 	}
 	if a.Profile, err = s.profile(a, r.Git); err != nil {
 		return Agent{}, err
@@ -193,6 +202,32 @@ func (s *Store) profile(a Agent, git bool) (profile.Inputs, error) {
 		p.GitMeta = p.Layout().GitMeta()
 	}
 	return p, p.Validate()
+}
+
+// compose is all that this version of Ataniq writes for an agent: the record, and
+// the files by their path below the agent's State.
+func (s *Store) compose(name, folder string, git bool, tools Tools) (Agent, record, map[string][]byte, error) {
+	r := record{
+		Version: recordVersion, Name: name, Folder: folder, Git: git,
+		ClientVersion: s.pin.version, ClientSHA256: s.pin.sha256,
+		Revision: s.revision, Files: map[string][]string{},
+	}
+	files, err := s.given(r)
+	if err != nil {
+		return Agent{}, record{}, nil, err
+	}
+	a, err := s.agent(r, files, tools)
+	if err != nil {
+		return Agent{}, record{}, nil, err
+	}
+	r.ProfileDigest = a.ProfileDigest
+	if files[inputsFile], err = inputsBytes(a.Inputs); err != nil {
+		return Agent{}, record{}, nil, err
+	}
+	for rel, data := range files {
+		r.Files[rel] = []string{sum(data)}
+	}
+	return a, r.sealed(), files, nil
 }
 
 func inputsBytes(in sandboxstart.Inputs) ([]byte, error) {

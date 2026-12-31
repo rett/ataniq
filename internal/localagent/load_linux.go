@@ -13,6 +13,10 @@ import (
 // Load reads an agent and checks all that Ataniq wrote for it, with every byte of
 // the client's copy. It does not look at the user's folder: [Agent.CheckFolder]
 // does.
+//
+// An agent that another version of Ataniq wrote is refused: [ErrOutdated] comes
+// with the places of the agent, and [Store.Renew] helps, and [ErrNewer] with
+// nothing.
 func (s *Store) Load(name string) (Agent, error) {
 	return s.load(name, s.checkCopy)
 }
@@ -49,8 +53,12 @@ func (s *Store) load(name string, checkCopy func(*tree) error) (Agent, error) {
 	if err != nil {
 		return Agent{}, err
 	}
+	const renews = "it is brought up to date when it is opened"
 	if (pin{r.ClientVersion, r.ClientSHA256}) != s.pin {
-		return Agent{}, refuse(nil, "the agent %q was made for version %s of the client, and this Ataniq works with version %s only: make a new agent", name, r.ClientVersion, s.pin.version)
+		return s.places(r), refuse(ErrOutdated, "the agent %q was made for version %s of the client, and this Ataniq works with version %s only: %s", name, r.ClientVersion, s.pin.version, renews)
+	}
+	if r.Revision < s.revision || r.unfinished() {
+		return s.places(r), refuse(ErrOutdated, "the agent %q was made with another version of Ataniq: %s", name, renews)
 	}
 	files, err := s.given(r)
 	if err != nil {
@@ -66,11 +74,11 @@ func (s *Store) load(name string, checkCopy func(*tree) error) (Agent, error) {
 	if err != nil {
 		return Agent{}, refuse(err, "the agent %q cannot be used: %v", name, placeErr(r.Folder, err))
 	}
+	if a.ProfileDigest != r.ProfileDigest {
+		return s.places(r), refuse(ErrOutdated, "the agent %q was made for another sandbox than the one this Ataniq builds: %s", name, renews)
+	}
 	if err := a.checkInputs(); err != nil {
 		return Agent{}, err
-	}
-	if a.ProfileDigest != r.ProfileDigest {
-		return Agent{}, refuse(nil, "the agent %q was made for another sandbox than the one this Ataniq builds: make a new agent", name)
 	}
 	for rel, want := range files {
 		p := path.Join("agents", name, rel)
@@ -81,6 +89,9 @@ func (s *Store) load(name string, checkCopy func(*tree) error) (Agent, error) {
 		if err != nil {
 			return Agent{}, refuse(err, "the file %s of the agent %q cannot be used: %v", t.abs(p), name, err)
 		}
+	}
+	if r.sealed().Seal != r.Seal {
+		return Agent{}, refuse(nil, "the record %s of the agent %q cannot be used: it is not what Ataniq wrote", t.abs(recordFile(name)), name)
 	}
 	if err := checkCopy(t); err != nil {
 		return Agent{}, err

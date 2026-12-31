@@ -63,26 +63,14 @@ func (s *Store) New(name, folder string, tools Tools) (Agent, error) {
 		}
 	}
 
-	r := record{
-		Version: recordVersion, Name: name, Folder: folder, Git: hasGit(folder),
-		ClientVersion: s.pin.version, ClientSHA256: s.pin.sha256,
-	}
-	files, err := s.given(r)
+	a, r, files, err := s.compose(name, folder, hasGit(folder), tools)
 	if err != nil {
 		return Agent{}, err
 	}
-	a, err := s.agent(r, files, tools)
-	if err != nil {
-		return Agent{}, err
-	}
-	r.ProfileDigest = a.ProfileDigest
 	for _, p := range []string{a.Runtime + "/control.sock", a.Egress + "/egress.sock"} {
 		if len(p) > maxSocketPath {
 			return Agent{}, refuse(nil, "the path %s is too long for a socket (%d bytes, at most %d): choose a shorter name for the agent, or a shorter XDG_RUNTIME_DIR", p, len(p), maxSocketPath)
 		}
-	}
-	if files[inputsFile], err = inputsBytes(a.Inputs); err != nil {
-		return Agent{}, err
 	}
 
 	if err := s.makeFolders(t, name, files); err != nil {
@@ -236,17 +224,16 @@ func (s *Store) commit(t *tree, r record) error {
 	}
 	dir := &tree{sub, t.abs("agents")}
 	defer dir.Close()
-	const tmp = "record.new"
-	if err := dir.remove(tmp, 0); err != nil {
+	if err := dir.remove(newFile, 0); err != nil {
 		return err
 	}
-	if err := dir.write(tmp, r.bytes()); err != nil {
+	if err := dir.write(newFile, r.bytes()); err != nil {
 		return err
 	}
 	if err := s.step("record"); err != nil {
 		return err
 	}
-	if err := dir.RenameNoReplace(tmp, path.Base(recordFile(r.Name))); err != nil {
+	if err := dir.RenameNoReplace(newFile, path.Base(recordFile(r.Name))); err != nil {
 		if errors.Is(err, fs.ErrExist) {
 			return refuse(ErrExists, "there is already an agent %q", r.Name)
 		}

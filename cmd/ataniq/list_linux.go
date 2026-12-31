@@ -78,6 +78,12 @@ func (a *app) state(e localagent.Entry, load func(string) (localagent.Agent, err
 	if err = e.Problem; err == nil {
 		ag, err = load(e.Name)
 	}
+	if errors.Is(err, localagent.ErrOutdated) {
+		if state, note = a.doing(ag, running); note == "" {
+			note = e.Name + " was made with another version of Ataniq. The next start brings it up to date."
+		}
+		return state, note
+	}
 	if err != nil {
 		note = e.Name + ": " + err.Error() + "."
 		if running {
@@ -85,6 +91,11 @@ func (a *app) state(e localagent.Entry, load func(string) (localagent.Agent, err
 		}
 		return stateDamaged, note
 	}
+	return a.doing(ag, running)
+}
+
+// doing is state for an agent that is not damaged.
+func (a *app) doing(ag localagent.Agent, running bool) (state, note string) {
 	if locked(path.Join(ag.State, lockFile)) {
 		return stateBusy, ""
 	}
@@ -98,13 +109,13 @@ func (a *app) state(e localagent.Entry, load func(string) (localagent.Agent, err
 				return stateRunning, ""
 			}
 		}
-		return stateSilent, e.Name + " runs but does not answer. Stop it with: ataniq stop " + e.Name
+		return stateSilent, ag.Name + " runs but does not answer. Stop it with: ataniq stop " + ag.Name
 	}
 	switch {
 	case errors.Is(err, holderctl.ErrNeverStarted), errors.Is(err, holderctl.ErrNoEpoch):
 		return stateNever, ""
 	case err != nil:
-		return stateDamaged, fmt.Sprintf("Ataniq's own notes on %s cannot be read (%v): make a new agent.", e.Name, err)
+		return stateDamaged, fmt.Sprintf("Ataniq's own notes on %s cannot be read (%v): make a new agent.", ag.Name, err)
 	}
 	return lastEnd(ag, epoch), ""
 }
