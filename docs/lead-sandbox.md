@@ -54,6 +54,8 @@ Built, each unqualified:
 - `plan`: the whole launch command, built from the profile, with the walk of
   every bind source Ataniq supplies, and `Verify`, which parses a plan back and
   compares it with the inputs. It starts nothing.
+- `seccompfilter`: Ataniq's own seccomp filter, for the sandbox
+  [without a network device](#a-sandbox-without-a-network-device).
 - `mountpoints` and `safefile`: the host-side checks and preparation of the
   folders a lead can write, and the checks of the bind sources, by handle and
   without following symbolic links (rule B1); `mountpoints.SourceWalks` and
@@ -105,7 +107,7 @@ build (see [the canary slice guide](canary-slice.md)):
   [the mailbox guide](lead-mailbox.md)).
 - The qualification record store. `assert` checks a record through an interface;
   no store exists.
-- A generated or reviewed seccomp filter (see
+- A review of the seccomp filter by anyone outside Ataniq (see
   [The seccomp hook](#the-seccomp-hook)).
 
 ## The launch plan
@@ -369,7 +371,8 @@ what bubblewrap, pasta or the kernel will do with it.
 supplies and none for anything else, so the walks match the table row for row:
 23 rows in the table today, 27 in the user mode, which supplies the passwd and
 the group file, the machine id and the empty folder at `/mnt` too, 29 in the user
-mode of claude, which adds the two empty covers, and one more for each extra tree placeholder. The
+mode of claude, which adds the two empty covers, one more for the render gate or
+the egress socket, and one more for each extra tree placeholder. The
 caller gives them as data (`plan.Options.SourceWalks`, from
 `mountpoints.PlanWalks`), because the plan reads no file system. `Build` refuses
 a row without a walk, a walk for a row of the host or for no row, two walks for
@@ -384,9 +387,9 @@ of 3 and 4, which the probe refuses as a target when its Go runtime holds them
 (see [The probe](#the-probe)). The step places at most 128 descriptors in all
 (the walks, the seccomp file and the report channel together). The cap is hard:
 the probe refuses more, and the plan refuses to emit one. The number has a
-reason: a plan needs one per supplied row (27 at most today), one per extra
-placeholder (the profile allows 64), the seccomp file and the report channel,
-which is 93 at most, and 128 leaves room for rows the table gains. `Plan.Walks`
+reason: a plan needs one per supplied row (30 at most today), one per extra
+placeholder (the profile allows 64), the seccomp file and the gate's two numbers,
+which is 97 at most, and 128 leaves room for rows the table gains. `Plan.Walks`
 lists the walks with their numbers and `Mount.FD` says which number a row is
 bound from.
 
@@ -507,13 +510,15 @@ aims at.
 
 ### The seccomp hook
 
-A reviewed BPF file can be named in the profile inputs, with its SHA-256. The plan
+A BPF file can be named in the profile inputs, with its SHA-256. The plan
 then has the pass-through step open that file read-only at a descriptor number the
 caller gives, and passes `--seccomp FD` to bubblewrap. That is all the hook does:
-the package neither reads the file, nor compares the digest with it, nor generates
-a filter. None is shipped and none has been reviewed. Without one, the plan says
-so in a note ("no seccomp filter: none has been reviewed"), and assertion 5 then
-accepts only the sysctl `dev.tty.legacy_tiocsti` reading 0 (see
+the package neither reads the file nor compares the digest with it. Ataniq has one
+filter of its own, which `internal/leadsandbox/seccompfilter` generates. Only the
+policy `provider-socket/1` requires it, by its digest, and nobody outside Ataniq has
+reviewed it. Under every other policy Ataniq chooses none. Without one, the plan
+says so in a note ("no seccomp filter: none has been reviewed"), and assertion 5
+then accepts only the sysctl `dev.tty.legacy_tiocsti` reading 0 (see
 [The start-up assertions](#the-start-up-assertions)). The digest of the named file
 is part of the profile digest.
 
@@ -1535,6 +1540,13 @@ lies outside the state root, and no other row shares it. `HTTPS_PROXY` is
 `http://127.0.0.1:21443`: a forwarder inside has to listen there and connect to
 the socket.
 
+The plan has no pasta part and starts with the pass-through step. `Build` and
+`Verify` refuse a pasta path in the options, a start without Ataniq's own seccomp
+filter (by its SHA-256, `plan.FilterSHA256`) and a start without a gate. `Verify`
+also refuses any pasta word and `--share-net` under this policy, and a plan
+without pasta under every other. The plan does not show the forwarder, and it does
+not read the filter's file. Both are left to the start, which is not built.
+
 ## The probe
 
 `ataniq-probe` is a static program, built without cgo, with two modes. It exits
@@ -2054,9 +2066,10 @@ For the owner (O) and for qualification (Q). Each is stated in the package named
 10. **Device numbers across namespaces (Q).** Assertion 1 compares device and
     inode numbers read outside and inside. Whether they match on a given host, a
     btrfs subvolume layout in particular, is not shown by anything here.
-11. **The seccomp filter (O, Q).** None is shipped or reviewed. Whether one is
-    wanted, and what it holds, is open (case S6); without one, assertion 5 rests
-    on the sysctl.
+11. **The seccomp filter (O, Q).** Ataniq's own is for the sandbox without a
+    network device only, and nobody outside has reviewed it. Whether the starts
+    with pasta get one is open (case S6); without one, assertion 5 rests on the
+    sysctl.
 12. **Policy that outranks the managed-settings file (Q).** Case S18 looks for a
     policy source, server-delivered for example, that outranks the file.
 13. **The lead's `.git`, instruction file, skills and placeholders (O).** A lead
