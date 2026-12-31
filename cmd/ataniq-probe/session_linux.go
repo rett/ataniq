@@ -38,28 +38,37 @@ func execProgram(what string, argv, env []string, stderr io.Writer, exec execFun
 // TIOCSCTTY are done by the runtime before its execve) and the probe waits.
 // When descriptor 0 is not a terminal it says so and starts the agent as it is.
 func launchAgent(agent, env []string, reportFD int, stderr io.Writer) int {
+	return inSession(stderr, func() int {
+		return execProgram("agent", agent, env, stderr, unix.Exec, func() error { return hostCloseOnExecAbove2(nil) })
+	}, func() int {
+		return runInNewSession(agent, env, reportFD, stderr)
+	})
+}
+
+// inSession calls run in a new session with descriptor 0 as its controlling
+// terminal. When descriptor 0 is not a terminal it says so and calls run as the
+// process is. When setsid is refused because the process leads a process group
+// it calls leader and not run.
+func inSession(stderr io.Writer, run, leader func() int) int {
 	tty, err := stdinIsTerminal()
 	if err != nil {
 		return fail(stderr, exitSetup, "cannot tell whether descriptor 0 is a terminal: %v", err)
 	}
-	exec := func() int {
-		return execProgram("agent", agent, env, stderr, unix.Exec, func() error { return hostCloseOnExecAbove2(nil) })
-	}
 	if !tty {
 		say(stderr, "descriptor 0 is not a terminal: the agent gets no new session and no controlling terminal")
-		return exec()
+		return run()
 	}
 	if _, err := unix.Setsid(); err != nil {
 		if err != unix.EPERM {
 			return fail(stderr, exitSetup, "cannot start a new session: %v", err)
 		}
 		// EPERM: the probe leads a process group, so it cannot lead a session.
-		return runInNewSession(agent, env, reportFD, stderr)
+		return leader()
 	}
 	if err := unix.IoctlSetInt(0, unix.TIOCSCTTY, 0); err != nil {
 		return fail(stderr, exitSetup, "cannot make descriptor 0 the controlling terminal of the new session: %v", err)
 	}
-	return exec()
+	return run()
 }
 
 // stdinIsTerminal asks the kernel whether descriptor 0 is a terminal. A closed

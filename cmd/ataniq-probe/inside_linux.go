@@ -35,6 +35,7 @@ type insideDeps struct {
 	system      func(assert.Spec) assert.System
 	environ     func() []string
 	launch      launchFunc
+	forward     func(port int, socket string, agent []string, stderr io.Writer) int
 	serveStrict func(context.Context, syscall.Conn, string, []byte) error
 }
 
@@ -43,6 +44,7 @@ func hostInsideDeps() insideDeps {
 		system:      func(s assert.Spec) assert.System { return newSystem(s) },
 		environ:     os.Environ,
 		launch:      launchAgent,
+		forward:     launchForwarded,
 		serveStrict: deliverywire.ServeStrictGateV2,
 	}
 }
@@ -55,10 +57,11 @@ func hostInsideDeps() insideDeps {
 // in full; decide from the report; serve strict delivery if selected;
 // with a release descriptor, close the report descriptor, wait for one
 // release frame and close the release descriptor;
-// give the agent its session; close the other descriptors; execute the agent.
-// It never issues TIOCSTI, never creates or writes a file, and never adds,
-// removes or changes an environment variable (what it passes on is os.Environ,
-// see doc.go).
+// give the agent its session; close the other descriptors; execute the agent,
+// under a policy without a network device as the child of the forwarder.
+// It issues TIOCSTI only in the checks of such a policy and only on descriptor
+// -1, never creates or writes a file, and never adds, removes or changes an
+// environment variable (what it passes on is os.Environ, see doc.go).
 func runInside(args []string, stderr io.Writer, d insideDeps) int {
 	a, err := parseInside(args)
 	if err != nil {
@@ -114,6 +117,9 @@ func checkAndReport(a insideArgs, stderr io.Writer, d insideDeps) (assert.Spec, 
 	// Only a comparison: the frame never takes a value from the spec.
 	if a.Expect != nil && spec.Digest != a.Expect.Digest {
 		return assert.Spec{}, nil, fail(stderr, exitSetup, "the spec's digest is not the one %s names; no report is written", optReleaseExpect)
+	}
+	if _, _, ok := forwardPlace(spec); ok && a.ReleaseFD == 0 {
+		return assert.Spec{}, nil, fail(stderr, exitSetup, "the network policy %s needs %s; no report is written", spec.NetworkPolicy, optReleaseFD)
 	}
 	rep := assert.RunInside(spec, d.system(spec))
 	line := assert.EncodeLine(rep)
