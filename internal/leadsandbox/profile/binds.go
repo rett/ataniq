@@ -195,12 +195,17 @@ func (in Inputs) table(treeInside, mirrorInside string) []Bind {
 		// of a single file keeps the file it was made from when the holder
 		// replaces the file by rename.
 		ro(GitIdentityDirInside, in.GitIdentityDir, RoleGitIdentity, true),
-		rw(treeInside, l.Tree(), RoleTree),
+		rw(treeInside, in.TreeDir(), RoleTree),
 	)
 	// The three protected git paths keep their targets in the tree, but their
 	// sources are Ataniq's copies, in a folder the lead cannot write. The
-	// info folder comes from GitInfoDir when the inputs name one.
-	for _, rel := range GitReadOnlyRel() {
+	// info folder comes from GitInfoDir when the inputs name one. A plain
+	// folder without a .git has none of the three.
+	var gitRel []string
+	if in.HasGitRows() {
+		gitRel = GitReadOnlyRel()
+	}
+	for _, rel := range gitRel {
 		src, role := GitMetaSource(in.GitMeta, rel), RoleGitMeta
 		if rel == gitInfoRel && in.GitInfoDir != "" {
 			src, role = in.GitInfoDir, RoleGitInfo

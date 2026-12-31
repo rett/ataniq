@@ -554,7 +554,7 @@ in the user mode `/var/tmp` and `/run/lock` too.
 | the `skills` folder in that config folder | the lead skills folder Ataniq owns; in the user mode of claude the empty folder the start made | read-only |
 | the instruction file in that config folder (`CLAUDE.md` or `AGENTS.md`) | the instruction file Ataniq owns; in the user mode of claude the empty file the start made | read-only |
 | `/ataniq/git` | the folder Ataniq owns that holds the git identity file, `config` | read-only |
-| `/work/<project>` | `<state>/leads/<role>/tree`, the lead's own clone | read-write |
+| `/work/<project>` | `<state>/leads/<role>/tree`, the lead's own clone, or [a plain folder of the user](#a-plain-folder-as-the-workspace) | read-write |
 | `/work/<project>/.git/config`, `.git/hooks`, `.git/info` | Ataniq's copy, `<state>/leads/<role>/gitmeta`; in the user mode `.git/info` may come from root's folder in `sources.git_info_dir` | read-only |
 | extra placeholders in the tree, if the inputs name any | a host path Ataniq owns | read-only |
 | `/ataniq/mirror/<project>.git` | `<state>/mirrors/<project>.git` | read-only |
@@ -1119,6 +1119,38 @@ The covers whose mount point is on the read-only root (`/etc/passwd`,
 the user mode of claude the instruction file and the skills folder) cannot be
 removed this way. The requests folder, the folder of the outgoing mail and the
 Qargi records are read-write by design, below `/ataniq` too.
+
+## A plain folder as the workspace
+
+`profile.Inputs.Workspace` names the kind of the work tree. Empty or `clone` is
+the lead's own clone, as described above. `plain-folder` is an ordinary folder of
+the user at a place the user chose, outside the state root, with or without a
+`.git`. Only this input chooses the kind: a clone that has lost its `.git` is
+still a clone, and is refused. **No program selects the plain kind yet.** It is
+library code and its tests.
+
+`profile.Inputs.Folder` gives the folder, the user's home folder and Ataniq's
+runtime and settings folders. `profile.PlainFolder.CheckPlace` refuses:
+
+- the home folder and every folder above it;
+- a folder whose path below the home has a component that starts with a dot;
+- Ataniq's state root, runtime folder and settings folder, and every folder in
+  or above one of them;
+- a system folder (`/etc`, `/usr`, `/var`, `/run`, `/opt` and the like) and
+  every folder in one, unless the user's home lies there and the folder is in it;
+- `/` and a folder directly on it.
+
+The never-mounted paths and rule G1 apply as to every other row: the folder may
+not touch a never-mounted path, and no other source may lie in it or above it.
+Extra placeholders are refused, because each would be a file that Ataniq makes in
+the user's own folder.
+
+The folder is bound read-write at `/work/<project>`. When it has a `.git` folder,
+the caller names the git metadata folder and the table has the same three
+read-only `.git` rows as for a clone. When it has none, the caller names none and
+the table has no `.git` row. The rest of the table is the clone's. The profile
+digest names the kind, so the two kinds never share a digest. It does not name
+the place.
 
 ## The environment allowlist
 
@@ -1908,7 +1940,8 @@ managed-settings file, as the caller gives them; and the network policy: its
 pasta arguments, its name, its deny and allow lists, its fixed `resolv.conf` and
 its sentinels with their port. The host's own addresses, which the launcher adds
 to the deny list at a start where the policy leaves them open, are not in the
-digest.
+digest. A plain folder as the workspace adds the name of its kind. A clone adds
+nothing, so its digest is what it was before there were two kinds.
 
 The digest includes the managed `QARGI_LEAD` naming rule. The concrete lead
 name is supplied at launch. Recompute existing profile digest pins before

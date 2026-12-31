@@ -74,7 +74,8 @@ func (l Layout) ConfigDir(rt Runtime) (string, error) {
 	return path.Join(l.ConfigRoot(), string(rt)), nil
 }
 
-// Tree is the lead's own clone on the host.
+// Tree is the lead's own clone on the host. A plain workspace lies elsewhere:
+// Inputs.TreeDir is the folder that is bound.
 func (l Layout) Tree() string { return path.Join(l.LeadDir(), "tree") }
 
 // MirrorsDir is the folder that holds the exchange mirrors.

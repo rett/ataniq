@@ -82,6 +82,10 @@ type definition struct {
 	// for IdentityUser only, like the two files. The id itself is not here: it
 	// differs by host and by workspace, and the digest is the same for both.
 	MachineIDRule string
+	// Workspace is the kind of the work tree, empty for a clone. It is encoded
+	// last and for WorkspacePlain only, so the encoding for a clone is what it
+	// was before the kind existed.
+	Workspace WorkspaceKind
 }
 
 // addrText is the address as text, and "" for the zero Addr, which prints as
@@ -128,6 +132,10 @@ func (in Inputs) definition() definition {
 	if in.Identity.UserPlaces() {
 		idRule = MachineIDRule
 	}
+	workspace := WorkspaceKind("")
+	if in.PlainWorkspace() {
+		workspace = in.Workspace
+	}
 	return definition{
 		Version:         Version,
 		Runtime:         in.Runtime,
@@ -152,6 +160,7 @@ func (in Inputs) definition() definition {
 		Passwd:          passwd,
 		Group:           group,
 		MachineIDRule:   idRule,
+		Workspace:       workspace,
 	}
 }
 
@@ -224,6 +233,9 @@ func (d definition) encode() []byte {
 		str(d.Group)
 		str(d.MachineIDRule)
 	}
+	if d.Workspace != "" {
+		str(string(d.Workspace))
+	}
 	return b
 }
 
@@ -255,7 +267,8 @@ func (d definition) digest() string {
 // only) or the owner's ids, so the same profile on two hosts, for two roles
 // or for two projects gives the same digest, and a changed flag, bind, name,
 // profile-defined value or seccomp digest changes it. QARGI_LEAD is encoded
-// by its naming rule and a declared QARGI_ACTOR by its input label.
+// by its naming rule and a declared QARGI_ACTOR by its input label. A plain
+// folder as the workspace is in it by its kind, not by its place.
 func (in Inputs) Digest() (string, error) {
 	if err := in.Validate(); err != nil {
 		return "", err
