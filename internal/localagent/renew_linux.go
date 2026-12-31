@@ -9,6 +9,8 @@ import (
 	"slices"
 
 	"golang.org/x/sys/unix"
+
+	"ataniq/internal/leadsandbox/mountpoints"
 )
 
 // revision counts the versions of what this package writes for an agent. Raise
@@ -88,6 +90,61 @@ func (s *Store) Renew(name string, tools Tools) (Agent, error) {
 		return Agent{}, err
 	}
 	return s.Load(name)
+}
+
+// RenewGit fits the agent to a .git that came into its folder or went from it.
+// For one that came it makes Ataniq's protected copy of the repository's
+// settings, by the rules of a first start, and refuses what they refuse. The copy
+// of one that is gone is set aside and never used again. The caller knows that
+// the agent does not run, and keeps it from being started.
+//
+// It can be ended at any point: the record changes in one step, and a copy that
+// the record does not know is never used.
+func (s *Store) RenewGit(name string) (Agent, error) {
+	t, unlock, err := s.change(name)
+	if err != nil {
+		return Agent{}, err
+	}
+	defer unlock()
+	old, err := s.Load(name)
+	if err != nil || !old.GitChanged() {
+		return old, err
+	}
+	git := !old.Profile.HasGitRows()
+	tools := Tools{Bwrap: old.Inputs.Executables.Bwrap, Probe: old.Inputs.Executables.Probe}
+	a, r, _, err := s.compose(name, old.Folder, git, tools)
+	if err != nil {
+		return Agent{}, placeErr(old.Folder, err)
+	}
+	// A folder that is gone as a whole has no .git either.
+	if err := a.CheckFolder(); err != nil {
+		return Agent{}, err
+	}
+	if git {
+		if err := mountpoints.AddGitMeta(a.Profile); err != nil {
+			return Agent{}, a.gitErr(err)
+		}
+		if err := s.step("git"); err != nil {
+			return Agent{}, err
+		}
+	}
+	if err := s.replace(t, recordFile(name), r.bytes()); err != nil {
+		return Agent{}, err
+	}
+	if !git {
+		if err := mountpoints.SetGitMetaAside(a.Profile); err != nil {
+			return Agent{}, a.gitErr(err)
+		}
+	}
+	return a, nil
+}
+
+func (a Agent) gitErr(err error) error {
+	var p *mountpoints.Problem
+	if errors.As(err, &p) {
+		return a.words(p)
+	}
+	return placeErr(a.Folder, err)
 }
 
 // change opens the state root for a change of an agent, and keeps every other

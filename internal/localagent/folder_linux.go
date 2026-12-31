@@ -3,6 +3,7 @@ package localagent
 import (
 	"errors"
 	"os"
+	"strings"
 
 	"ataniq/internal/leadsandbox/mountpoints"
 	"ataniq/internal/leadsandbox/profile"
@@ -28,11 +29,25 @@ func (a Agent) words(p *mountpoints.Problem) error {
 		info, err := os.Lstat(git)
 		switch {
 		case err != nil:
-			return refuse(p, "%s was there when the agent %q was made and is gone: put it back, or make a new agent for the folder", git, a.Name)
+			return refuse(p, "%s was there when the agent %q was made and is gone: open the agent again without it, or put it back", git, a.Name)
 		case !info.IsDir():
-			return refuse(p, "%s is a file, so the folder is a worktree or a submodule and its repository lies elsewhere, out of the agent's reach: name the folder of the whole repository", git)
+			return refuse(p, "%s is a file, so the folder is a worktree or a submodule and its repository lies elsewhere, out of the agent's reach: name the folder of the whole repository, or move .git away", git)
 		}
-		return refuse(p, "%s was not there when the agent %q was made. Ataniq keeps a repository's own settings read-only, and must do so from an agent's first start on: make a new agent for the folder, or move .git away", git, a.Name)
+		return refuse(p, "%s was not there when the agent %q was made. Ataniq has made no protected copy of its settings yet: open the agent again, or move .git away", git, a.Name)
+	}
+	if p.Path == git || strings.HasPrefix(p.Path, git+"/") {
+		what, do := "cannot be used ("+p.Detail+")", "Mend it"
+		switch p.Kind {
+		case mountpoints.ErrSymlink:
+			what, do = "is a symbolic link or lies behind one, and Ataniq follows none there", "Put the thing itself in its place"
+		case mountpoints.ErrInclude:
+			what, do = "has an include section, with which git reads settings from another file that Ataniq does not protect", "Remove that section"
+		case mountpoints.ErrPlainFolder:
+			what, do = "sends git to another folder for its settings, which Ataniq does not protect", "Name the folder of the whole repository"
+		case mountpoints.ErrMissing:
+			return refuse(p, "%s was not there when the agent %q was made, and it is not a whole repository: %s does not exist. Move .git away, or make a new agent for another folder", git, a.Name, p.Path)
+		}
+		return refuse(p, "%s %s. %s, move .git away, or make a new agent for another folder", p.Path, what, do)
 	}
 	switch p.Kind {
 	case mountpoints.ErrMissing:
@@ -65,6 +80,10 @@ func placeErr(folder string, err error) error {
 	}
 	return refuse(err, "the folder %s cannot be used: %v", folder, err)
 }
+
+// GitChanged says that a .git came into the folder or went from it since the
+// record was written. [Store.RenewGit] helps.
+func (a Agent) GitChanged() bool { return hasGit(a.Folder) != a.Profile.HasGitRows() }
 
 // hasGit says that the folder has an entry .git of any kind.
 func hasGit(folder string) bool {

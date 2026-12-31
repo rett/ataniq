@@ -212,6 +212,20 @@ func (a *app) renew(ag localagent.Agent) (localagent.Agent, error) {
 	return ag, err
 }
 
+// renewGit fits the agent to a .git that came or went, as renew does to an
+// update.
+func (a *app) renewGit(ag localagent.Agent) (localagent.Agent, error) {
+	ag, err := a.store.RenewGit(ag.Name)
+	switch {
+	case err != nil:
+	case ag.Profile.HasGitRows():
+		fmt.Fprintln(a.out, "There is a new Git repository in the folder. Its settings may come from the agent, and a git command that you run in it can then run the agent's commands. From now on the agent cannot change them.")
+	default:
+		fmt.Fprintln(a.out, "The Git repository in the folder is gone, so Ataniq protects none there any more.")
+	}
+	return ag, err
+}
+
 // start starts the two units and waits for the holder. When it fails it leaves
 // neither behind. An agent that does not fit this Ataniq is renewed first.
 func (a *app) start(ctx context.Context, ag localagent.Agent, outdated bool, progs map[string]string, cols, rows int) (uint64, error) {
@@ -224,6 +238,11 @@ func (a *app) start(ctx context.Context, ag localagent.Agent, outdated bool, pro
 	}
 	if outdated {
 		if ag, err = a.renew(ag); err != nil {
+			return 0, err
+		}
+	}
+	if ag.GitChanged() {
+		if ag, err = a.renewGit(ag); err != nil {
 			return 0, err
 		}
 	}
