@@ -1,0 +1,94 @@
+package localagent
+
+import (
+	"bytes"
+	"errors"
+	"io/fs"
+	"path"
+	"strings"
+
+	"ataniq/internal/leadholder/sandboxstart"
+)
+
+// Load reads an agent and checks all that Ataniq wrote for it, with every byte of
+// the client's copy. It does not look at the user's folder: [Agent.CheckFolder]
+// does.
+func (s *Store) Load(name string) (Agent, error) {
+	if err := CheckName(name); err != nil {
+		return Agent{}, err
+	}
+	t, err := s.openState(openTree)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Agent{}, refuse(ErrNoAgent, "there is no agent %q", name)
+	}
+	if err != nil {
+		return Agent{}, err
+	}
+	defer t.Close()
+	r, err := s.readRecord(t, name)
+	if err != nil {
+		return Agent{}, err
+	}
+	if (pin{r.ClientVersion, r.ClientSHA256}) != s.pin {
+		return Agent{}, refuse(nil, "the agent %q was made for version %s of the client, and this Ataniq works with version %s only: make a new agent", name, r.ClientVersion, s.pin.version)
+	}
+	files, err := s.given(r)
+	if err != nil {
+		return Agent{}, err
+	}
+	// Only inputs.json knows the paths of the tools. checkInputs compares the
+	// rest of it.
+	in, err := sandboxstart.ReadInputs(path.Join(s.state, "agents", name, inputsFile))
+	if err != nil {
+		return Agent{}, refuse(err, "the start inputs of the agent %q cannot be used: %v", name, err)
+	}
+	a, err := s.agent(r, files, Tools{Bwrap: in.Executables.Bwrap, Probe: in.Executables.Probe})
+	if err != nil {
+		return Agent{}, refuse(err, "the agent %q cannot be used: %v", name, placeErr(r.Folder, err))
+	}
+	if err := a.checkInputs(); err != nil {
+		return Agent{}, err
+	}
+	if a.ProfileDigest != r.ProfileDigest {
+		return Agent{}, refuse(nil, "the agent %q was made for another sandbox than the one this Ataniq builds: make a new agent", name)
+	}
+	for rel, want := range files {
+		p := path.Join("agents", name, rel)
+		got, err := t.readOwn(p, int64(len(want)))
+		if err == nil && !bytes.Equal(got, want) {
+			err = errors.New("it is not what Ataniq wrote")
+		}
+		if err != nil {
+			return Agent{}, refuse(err, "the file %s of the agent %q cannot be used: %v", t.abs(p), name, err)
+		}
+	}
+	if err := s.client.check(t, s.pin); err != nil {
+		return Agent{}, err
+	}
+	return a, nil
+}
+
+// MakeRuntimeFolders makes the folders of the sockets, which are gone after a
+// reboot. Call it before every start.
+func (a Agent) MakeRuntimeFolders() error {
+	ataniq := a.Profile.Folder.RuntimeDir
+	base := path.Dir(ataniq)
+	t, err := openTree(base)
+	if err != nil {
+		return err
+	}
+	defer t.Close()
+	if err := t.private("."); err != nil {
+		return err
+	}
+	for _, leaf := range []string{a.Runtime, a.Egress} {
+		rel := ""
+		for _, n := range strings.Split(strings.TrimPrefix(leaf, base+"/"), "/") {
+			rel = path.Join(rel, n)
+			if err := t.mkdir(rel); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
