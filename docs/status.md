@@ -3,12 +3,15 @@
 A persistent agent for any kind of work, on your own machine, locked in by
 default, that asks you on your own phone.
 
-That is the aim. Ataniq is still being built, and no release can start an agent
-yet.
+That is the aim. Today a release runs an agent on [one Linux
+computer](one-machine.md), under the user's own account. The rest is still being
+built.
 
 ## Today
 
-Works: the provisional [console](terminal-console.md) with sample cards
+Works: [an agent on one computer](one-machine.md), locked into one folder by a
+sandbox that every start checks and nobody outside the project has audited; the
+provisional [console](terminal-console.md) with sample cards
 (`--demo`), built from source; a release's provisional [daemon](lead-daemon.md),
 which serves read-only `hello` and `status` requests by default; and, only in
 the development build on a machine set aside for it, unqualified managed leads
@@ -16,9 +19,9 @@ in a sandbox, approved on the phone.
 
 Does not: the release build refuses `run --managed` and has no scratch owner
 channel. Production orchestration, authenticated durable admission, provider
-execution and a released CLI and console remain pending. Qargi, a Git repository
-and code checks belong to software projects and are not to be a condition for
-running an agent. Today they still are.
+execution and a released console for real projects remain pending. Qargi, a Git
+repository and code checks belong to software projects. The agent on one computer
+needs none of them; managed leads still do.
 
 Read on in the [front page](../README.md), [the maturity table](maturity.md) and
 the detail below.

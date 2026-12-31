@@ -57,7 +57,8 @@
 // record when the copy is made, and every start compares the copy with it.
 //
 // The version is the file's name, as the provider's installer makes it. A file
-// with another name is run once with --version, in a sandbox of its own that is
-// thrown away. Its answer is not proof of anything: the version decides what is
+// with another name is run with --version, for each new agent and after each change
+// of the file, in a sandbox of its own that is thrown away. A file that an agent
+// could have changed is neither read nor run. The answer is not proof of anything: the version decides what is
 // compared and what is written into the settings, and never what the agent may do.
 package localagent

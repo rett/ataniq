@@ -102,25 +102,44 @@ func (c client) dir() string { return "clients/" + c.Program }
 // can still be at one of its usual places.
 var errElsewhere = errors.New("the client itself is not in the PATH")
 
-// clash refuses the user's client when an agent stands against it. An agent could
-// have put a program of its own into its folder. And there is one place for the
-// copy of a version, so two agents cannot have two programs of the same one.
+// errBarred is behind the refusal of a client that an agent could have changed.
+var errBarred = errors.New("an agent could have changed the client")
+
+// barred is a folder that no client is taken from, because an agent can write in
+// it, or change what its links lead to.
+type barred struct{ dir, words string }
+
+// barred gives the folder of every agent, and Ataniq's own ones, which hold the
+// homes of the agents.
+func (s *Store) barred(t *tree) ([]barred, error) {
+	all, err := s.list(t)
+	if err != nil {
+		return nil, err
+	}
+	const own = "among Ataniq's own files, where the agents have their homes"
+	out := []barred{{path.Dir(s.state), own}, {s.runtime, own}}
+	for _, e := range all {
+		if e.Problem != nil {
+			return nil, refuse(errors.Join(errBarred, e.Problem), "Ataniq cannot tell which folder the agent %q works in, and so not whether that agent could have changed your client: %v", e.Name, e.Problem)
+		}
+		out = append(out, barred{e.Folder, fmt.Sprintf("in the folder of the agent %q, which could have changed it", e.Name)})
+	}
+	return out, nil
+}
+
+// clash refuses the user's client when an agent has another program of the same
+// version: there is one place for the copy of a version.
 func (s *Store) clash(t *tree, own *found) error {
 	all, err := s.list(t)
 	if err != nil {
 		return err
 	}
-	at, err := realPath(path.Dir(own.path))
-	if err != nil {
-		return wrap(own.path, err)
-	}
 	for _, e := range all {
 		r, err := s.readRecord(t, e.Name)
-		switch {
-		case err != nil: // nothing is known of it
-		case strings.HasPrefix(at+"/", r.Folder+"/"), strings.HasPrefix(own.file.Name(), r.Folder+"/"):
-			return refuse(nil, "your client %s lies in the folder of the agent %q, which could have changed it. Put it into another folder, put that one first in your PATH, and try again", own.name, e.Name)
-		case r.ClientVersion == own.version && r.ClientSHA256 != own.sha256:
+		if err != nil {
+			return err
+		}
+		if r.ClientVersion == own.version && r.ClientSHA256 != own.sha256 {
 			return refuse(nil, "your client %s is version %s, and so is that of the agent %q, but they are two different programs, so one of them was changed. The SHA-256 of yours is %s, and that of the agent's is %s. Install a newer version from the provider and try again", own.name, own.version, e.Name, own.sha256, r.ClientSHA256)
 		}
 	}
@@ -135,16 +154,15 @@ var errChanged = errors.New("the client changed")
 type found struct {
 	pin
 	file *os.File
-	path string // where it was looked for: file can be behind a link
 	name string // the file in words for the user
 }
 
 // findClient opens the client for an agent, and refuses all that no agent may run.
 // It looks at the one that the user's shell would start. When that is a script,
 // or when there is none, it looks at the client's usual places. It does not read a
-// script to learn what it starts.
-func (s *Store) findClient(tools Tools, m *memory) (*found, error) {
-	own, err := s.openClient(s.client.onPath(s.pathList), tools, m)
+// script to learn what it starts. Nothing in one of the folders no is read or run.
+func (s *Store) findClient(no []barred, tools Tools, m *memory) (*found, error) {
+	own, err := s.openClient(s.client.onPath(s.pathList), no, tools, m)
 	if !errors.Is(err, errElsewhere) {
 		return own, err
 	}
@@ -153,7 +171,7 @@ func (s *Store) findClient(tools Tools, m *memory) (*found, error) {
 		if !isProgram(p) {
 			continue
 		}
-		if own, err := s.openClient(p, tools, m); err == nil {
+		if own, err := s.openClient(p, no, tools, m); err == nil {
 			return own, nil
 		}
 		others = append(others, p)
@@ -208,7 +226,7 @@ func isProgram(p string) bool {
 }
 
 // openClient opens the program p, or refuses it when no agent may run it.
-func (s *Store) openClient(p string, tools Tools, m *memory) (*found, error) {
+func (s *Store) openClient(p string, no []barred, tools Tools, m *memory) (*found, error) {
 	if p == "" {
 		return nil, refuse(errElsewhere, "there is no program %q in your PATH: install version %s or newer of it from its provider and try again", s.client.Program, oldestVersion)
 	}
@@ -220,6 +238,15 @@ func (s *Store) openClient(p string, tools Tools, m *memory) (*found, error) {
 	if real != p {
 		name += " (a link to " + real + ")"
 	}
+	at, err := realPath(path.Dir(p))
+	if err != nil {
+		return nil, wrap(p, err)
+	}
+	for _, b := range no {
+		if strings.HasPrefix(at+"/", b.dir+"/") || strings.HasPrefix(real, b.dir+"/") {
+			return nil, refuse(errBarred, "your client %s lies %s. Put it into another folder, put that one first in your PATH, and try again", name, b.words)
+		}
+	}
 	f, err := os.OpenFile(real, os.O_RDONLY|unix.O_NOFOLLOW|unix.O_NONBLOCK, 0)
 	if err != nil {
 		return nil, refuse(err, "%s cannot be read: %v", name, err)
@@ -229,13 +256,14 @@ func (s *Store) openClient(p string, tools Tools, m *memory) (*found, error) {
 		f.Close()
 		return nil, err
 	}
-	return &found{is, f, p, name}, nil
+	return &found{is, f, name}, nil
 }
 
 // CheckClient refuses when it is clear that New will not take the user's client.
-// It runs nothing, so it can miss one that does not say its version.
+// It runs nothing and looks at no agent, so it can miss one that does not say its
+// version, or that an agent could have changed.
 func (s *Store) CheckClient() error {
-	own, err := s.findClient(Tools{}, &memory{})
+	own, err := s.findClient(nil, Tools{}, &memory{})
 	if errors.Is(err, errNotAsked) {
 		return nil
 	}
@@ -266,7 +294,7 @@ func (s *Store) judge(f *os.File, name, real string, tools Tools, m *memory) (pi
 	if !bytes.HasPrefix(line, []byte("\x7fELF")) {
 		return pin{}, refuse(nil, "%s is not a program for Linux, so it is not the client itself. %s", name, todo)
 	}
-	silent := noAnswer("did not say it before")
+	silent := noAnswer{"it did not say it before", true}
 	is, err := m.learn(f, real, func() (pin, error) {
 		sum, err := digest(f)
 		if err != nil {
@@ -277,18 +305,18 @@ func (s *Store) judge(f *os.File, name, real string, tools Tools, m *memory) (pi
 			return is, nil
 		}
 		is.version, err = s.ask(f, tools)
-		if errors.As(err, &silent) {
+		if errors.As(err, &silent) && silent.sure {
 			err = nil
 		}
 		return is, err
 	})
 	switch {
+	case errors.As(err, &silent), err == nil && is.version == "":
+		return pin{}, refuse(err, "%s does not say which version of the client it is, so it may be another program: asked with --version in a closed sandbox, %v. %s", name, silent, todo)
 	case errors.Is(err, errNotAsked):
 		return pin{}, refuse(err, "%s does not say in its name which version of the client it is, and there is no bubblewrap to ask it in", name)
 	case err != nil:
 		return pin{}, err
-	case is.version == "":
-		return pin{}, refuse(nil, "%s does not say which version of the client it is, so it may be another program: asked with --version in a closed sandbox, it %v. %s", name, silent, todo)
 	}
 	is = s.known(is)
 	if compareVersions(is.version, oldestVersion) < 0 {

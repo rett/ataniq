@@ -69,7 +69,11 @@ func (s *Store) New(name, folder string, tools Tools) (Agent, error) {
 		return Agent{}, err
 	}
 	m := &memory{}
-	own, err := s.findClient(tools, m)
+	no, err := s.barred(t)
+	if err != nil {
+		return Agent{}, err
+	}
+	own, err := s.findClient(no, tools, m)
 	if err != nil {
 		return Agent{}, err
 	}

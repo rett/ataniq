@@ -36,7 +36,7 @@ const (
 	// checksLine says what a holder that answers has passed: it gives the agent
 	// free only when every check but the tenth is good, and the tenth asks for
 	// an audit that nobody has made.
-	checksLine = "11 checks passed; 1 not made: nobody outside the project has audited this sandbox"
+	checksLine = "All 11 checks of the sandbox passed, but nobody outside the project has audited it"
 )
 
 var (
@@ -226,7 +226,7 @@ func (a *app) renew(ag localagent.Agent, outdated bool) (localagent.Agent, error
 		fmt.Fprintf(a.out, "%q uses version %s of the client now, as you do. Before, it was %s.\n", ag.Name, ag.ClientVersion, had)
 		a.untested(ag)
 	} else if why := a.store.ClientProblem(); why != nil {
-		fmt.Fprintf(a.out, "%q keeps version %s of its client: %s.\n", ag.Name, had, why)
+		fmt.Fprintf(a.out, "%q keeps version %s of its client: %s.\n", ag.Name, had, visible(why.Error(), ""))
 	}
 	return ag, nil
 }
@@ -235,7 +235,7 @@ func (a *app) renew(ag localagent.Agent, outdated bool) (localagent.Agent, error
 // the moment when the agent gets the client.
 func (a *app) untested(ag localagent.Agent) {
 	if !a.store.Tested(ag) {
-		fmt.Fprintf(a.out, "Ataniq was not tested with version %s of the client. Its sandbox is checked at every start, as always.\n", ag.ClientVersion)
+		fmt.Fprintf(a.out, "Ataniq was not tested with version %s of the client. Its sandbox is checked at every start, as always, so you can go on.\n", ag.ClientVersion)
 	}
 }
 
@@ -287,11 +287,11 @@ func (a *app) start(ctx context.Context, ag localagent.Agent, outdated bool, pro
 		}
 		return 0, fmt.Errorf("the agent %q did not start, because %w; %s. Try again with: ataniq open %s", ag.Name, err, left, ag.Name)
 	}
-	until, linger := "", ""
+	until, linger := " or you", ""
 	if !a.host.Lingers() {
-		until, linger = "log out or ", " To let it go on after a logout: loginctl enable-linger"
+		until, linger = ", you log out, or you", " To let it go on after a logout: loginctl enable-linger"
 	}
-	fmt.Fprintf(a.out, "%s.\n%q runs until you %stype: ataniq stop %s.%s\n", checksLine, ag.Name, until, ag.Name, linger)
+	fmt.Fprintf(a.out, "%s.\n%q runs until the computer restarts%s type: ataniq stop %s.%s\n", checksLine, ag.Name, until, ag.Name, linger)
 	if epoch == 1 {
 		fmt.Fprintln(a.out, "The first time, sign in on the client's own screen.")
 	}

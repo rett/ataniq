@@ -133,7 +133,7 @@ func (s *Store) lock(t *tree) (*os.File, error) {
 		}
 		if time.Now().After(end) {
 			f.Close()
-			return nil, refuse(err, "another command is still making an agent: try again when it is done")
+			return nil, refuse(err, "another ataniq command is still at work on the agents: try again when it is done")
 		}
 	}
 }

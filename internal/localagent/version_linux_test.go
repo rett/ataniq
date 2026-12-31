@@ -211,14 +211,18 @@ func TestAskIsLockedIn(t *testing.T) {
 		has(flag)
 	}
 	has("--cap-drop", "ALL")
-	root := has("--ro-bind", "/", "/")
-	exe := f.home + "/client/" + theClient().Program
+	root := has("--ro-bind", "/usr", "/usr")
+	exe := "/ask/client/" + theClient().Program
 	bound := has("--ro-bind-fd", "3", exe)
 	has("--seccomp", "4")
-	has("--setenv", "HOME", f.home+"/home")
-	for _, hidden := range []string{"/tmp", "/run", f.base + "/r", f.home, f.state(), filepath.Dir(f.usualPlaces()[0])} {
-		if at := has("--tmpfs", hidden); at < root || at > bound {
-			t.Errorf("%s is hidden at the wrong time", hidden)
+	has("--setenv", "HOME", "/ask/home")
+	if bound < root {
+		t.Error("the program comes before the system")
+	}
+	// Nothing else of the computer: a socket there would work.
+	for i, a := range args {
+		if strings.HasPrefix(a, "--ro-bind") && i != root && i != bound || strings.Contains(a, f.base) {
+			t.Errorf("bubblewrap gets %q too:\n%q", a, args)
 		}
 	}
 	if want := []string{"--", exe, "--version"}; !slices.Equal(args[len(args)-3:], want) {
@@ -238,6 +242,20 @@ func TestAskIsLockedIn(t *testing.T) {
 	}
 	if got := read(".env"); strings.Contains(got, "SECRET") || strings.Contains(got, "XDG_") {
 		t.Errorf("bubblewrap has the variables %q", got)
+	}
+}
+
+// The client's usual place in the system is empty for the program.
+func TestAskHidesTheUsualPlaces(t *testing.T) {
+	s := newFixture(t).open()
+	s.client.Places = []string{"/usr/lib/x", "/usr/nothing-there/x", "/etc/x", "~/x"}
+	args := strings.Join(s.askArgs(), " ")
+	real, err := filepath.EvalSymlinks("/usr/lib")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(args, "--tmpfs") != 1 || !strings.Contains(args, "--tmpfs "+real+" ") {
+		t.Errorf("bubblewrap gets %q", args)
 	}
 }
 
@@ -439,7 +457,7 @@ func TestTheClientCannotBeUsed(t *testing.T) {
 		words []string // none: nothing is told
 	}{
 		{"a changed file", testVersion, otherClient, []string{"is not version " + testVersion}},
-		{"no answer", noVersion, otherClient, []string{"does not say which version"}},
+		{"another answer", noVersion, otherClient, []string{"does not say which version"}},
 		{"too old", "2.1.350", otherClient, []string{"needs version 2.1.351"}},
 		{"a script", noVersion, "#!/bin/sh\n", nil},
 	} {
@@ -447,6 +465,7 @@ func TestTheClientCannotBeUsed(t *testing.T) {
 			f := newFixture(t)
 			f.new("notes", "")
 			f.installAs(c.file, c.data)
+			f.answers("echo hello")
 			_, updated, why := f.update("notes")
 			if updated {
 				t.Error("the agent has another client")
@@ -464,6 +483,26 @@ func TestTheClientCannotBeUsed(t *testing.T) {
 			}
 			f.wantCopies(c.name, "9.9.9")
 		})
+	}
+}
+
+// A question that failed is asked again, because bubblewrap can have failed and not
+// the program.
+func TestFailedQuestionIsAskedAgain(t *testing.T) {
+	f := newFixture(t)
+	f.new("notes", "")
+	f.installAs(noVersion, otherClient)
+	f.answers("echo setting up uid map: Permission denied >&2; exit 1")
+	for range 2 {
+		_, updated, why := f.update("notes")
+		if updated {
+			t.Error("the agent has another client")
+		}
+		refused(t, why, "bubblewrap", "Permission denied")
+	}
+	f.answers("echo 9.9.10")
+	if got, updated, why := f.update("notes"); !updated || why != nil {
+		t.Errorf("the agent has %v (%v)", got.client(), why)
 	}
 }
 
@@ -529,7 +568,64 @@ func TestClientInAnAgentsFolder(t *testing.T) {
 			refused(t, why, `lies in the folder of the agent "notes"`)
 			_, err := f.open().New("other", "", f.tools)
 			refused(t, err, `lies in the folder of the agent "notes"`)
+			if got := f.asked(); got != 0 {
+				t.Errorf("the program was run %d times", got)
+			}
 		})
+	}
+}
+
+// An agent's home is among Ataniq's own files, and a link in the agent's folder can
+// lead there.
+func TestClientInAnAgentsHome(t *testing.T) {
+	program := theClient().Program
+	for name, file := range map[string]string{"a version for its name": "9.9.10", "another name": program} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.new("notes", f.home+"/notes")
+			f.new("two", "")
+			home := layout(f.state(), "notes").Home()
+			f.write(home+"/bin/"+file, otherClient, 0o755)
+			if file != program {
+				f.link(file, home+"/bin/"+program)
+			}
+			f.answers("echo 9.9.10")
+			f.link(home+"/bin", f.base+"/x")
+			f.env["PATH"] = f.base + "/x"
+			_, updated, why := f.update("two")
+			if updated {
+				t.Error("an agent has changed the client of another")
+			}
+			refused(t, why, "lies among Ataniq's own files")
+			_, err := f.open().New("other", "", f.tools)
+			refused(t, err, "lies among Ataniq's own files")
+			if got := f.asked(); got != 0 {
+				t.Errorf("the program was run %d times", got)
+			}
+		})
+	}
+}
+
+// Of an agent with a broken record nobody knows the folder.
+func TestNoNewClientBesideABrokenRecord(t *testing.T) {
+	f := newFixture(t)
+	f.new("notes", f.home+"/notes")
+	f.new("two", "")
+	f.write(f.home+"/notes/bin/9.9.10", otherClient, 0o755)
+	f.link("9.9.10", f.home+"/notes/bin/"+theClient().Program)
+	f.env["PATH"] = f.home + "/notes/bin"
+	record := f.state() + "/agents/notes.json"
+	b, err := os.ReadFile(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.write(record, string(b)+" ", 0o600)
+	for range 2 { // as long as it is so
+		_, updated, why := f.update("two")
+		if updated {
+			t.Error("the agent has the client of another agent's folder")
+		}
+		refused(t, why, `which folder the agent "notes" works in`)
 	}
 }
 

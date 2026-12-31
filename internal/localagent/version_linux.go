@@ -103,10 +103,15 @@ const (
 // there is no bubblewrap to run it in.
 var errNotAsked = errors.New("the program was not asked for its version")
 
-// noAnswer says in words why a program did not give its version.
-type noAnswer string
+// noAnswer says in words why a program did not give its version. It is sure when
+// the program ran to its end and said something else. A failure can be one of
+// bubblewrap or of a busy computer, so the next look asks again.
+type noAnswer struct {
+	words string
+	sure  bool
+}
 
-func (n noAnswer) Error() string { return string(n) }
+func (n noAnswer) Error() string { return n.words }
 
 // ask runs the program f with --version in a sandbox that is thrown away, and
 // returns the version that its answer begins with. This is the only place where
@@ -135,43 +140,40 @@ func (s *Store) ask(f *os.File, tools Tools) (string, error) {
 	err = cmd.Run()
 	switch {
 	case ctx.Err() != nil:
-		return "", noAnswer(fmt.Sprintf("did not answer within %v", s.askLimit))
+		return "", noAnswer{fmt.Sprintf("it did not answer within %v", s.askLimit), false}
 	case err != nil:
-		return "", noAnswer(fmt.Sprintf("failed (%v, %q)", err, errout.line()))
+		return "", noAnswer{fmt.Sprintf("it failed, or bubblewrap did (%v, %q)", err, errout.line()), false}
 	}
 	first, _, _ := strings.Cut(out.line(), " ")
 	if !versionName.MatchString(first) {
-		return "", noAnswer(fmt.Sprintf("answered %q, which does not begin with a version", out.line()))
+		return "", noAnswer{fmt.Sprintf("it answered %q, which does not begin with a version", out.line()), true}
 	}
 	return first, nil
 }
 
-// askArgs is the sandbox of ask: the system read-only, no network, no variables,
-// Ataniq's system call filter, and an empty home. The file f is the descriptor 3
-// and the filter 4.
+// askArgs is the sandbox of ask: the system's programs read-only, as an agent sees
+// them, no network, no variables, Ataniq's system call filter, and an empty home.
+// Nothing else of the computer is there, because a program could reach a socket in
+// a folder that is read-only too. The file f is the descriptor 3 and the filter 4.
 //
-// A socket works on a read-only file system too, so an empty folder is put over
-// the folders where the user's programs have theirs. The same is done to Ataniq's
-// own folder, with the logins of the agents, and to the client's usual places: a
-// program that only starts the client from there must not pass for it.
+// The client's usual places are hidden: a program that only starts the client from
+// there must not pass for it.
 func (s *Store) askArgs() []string {
 	args := []string{
 		"--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--clearenv",
-		"--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev",
+		"--ro-bind", "/usr", "/usr",
+		"--symlink", "usr/bin", "/bin", "--symlink", "usr/lib", "/lib",
+		"--symlink", "usr/lib64", "/lib64", "--symlink", "usr/sbin", "/sbin",
+		"--proc", "/proc", "--dev", "/dev",
 	}
-	hide := []string{"/tmp", "/var/tmp", "/run", path.Dir(s.runtime), s.home, s.state}
 	for _, p := range s.client.Places {
-		if path.IsAbs(p) {
-			hide = append(hide, path.Dir(p))
-		}
-	}
-	for _, p := range hide {
 		// A mount point has to be there, and may not be a link.
-		if real, err := filepath.EvalSymlinks(p); err == nil {
+		if real, err := filepath.EvalSymlinks(path.Dir(p)); err == nil && strings.HasPrefix(real, "/usr/") {
 			args = append(args, "--tmpfs", real)
 		}
 	}
-	home, exe := s.home+"/home", s.home+"/client/"+s.client.Program
+	const home = "/ask/home"
+	exe := "/ask/client/" + s.client.Program
 	return append(args,
 		"--dir", home, "--ro-bind-fd", "3", exe, "--seccomp", "4",
 		"--setenv", "HOME", home, "--setenv", "PATH", "/usr/bin:/bin", "--chdir", home,

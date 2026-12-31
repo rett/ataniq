@@ -262,17 +262,23 @@ func (s *Store) HasNewerClient(a Agent, tools Tools) bool {
 
 // ClientProblem says why the agent of the last HasNewerClient or Renew kept its
 // client although the user's own may be newer, or is nil. A file that cannot be
-// used is told once, and again only after it has changed.
+// used is told once, and again only after it has changed. What can pass without a
+// change of the file is told each time.
 func (s *Store) ClientProblem() error { return s.clientProblem }
 
 // newer opens the user's client if it is newer than have and no other agent stands
 // against it. Otherwise it says why not. The caller holds the lock.
 func (s *Store) newer(t *tree, have pin, tools Tools) (*found, error) {
+	no, err := s.barred(t)
+	if err != nil {
+		s.clientProblem = err
+		return nil, err
+	}
 	m := s.recall(t)
-	own, err := s.findClient(tools, m)
+	own, err := s.findClient(no, tools, m)
 	s.keep(t, m)
 	if err != nil {
-		if m.news {
+		if m.news || errors.Is(err, errBarred) {
 			s.clientProblem = err
 		}
 		return nil, err

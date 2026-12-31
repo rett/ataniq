@@ -59,7 +59,7 @@ func (a *app) list() error {
 	}
 	w.Flush()
 	if checked {
-		fmt.Fprintf(a.out, "\nThe sandbox of each running agent, when it started: %s.\n", checksLine)
+		fmt.Fprintf(a.out, "\nAt the start of each running agent: %s.\n", checksLine)
 	}
 	for _, n := range notes {
 		fmt.Fprintf(a.out, "\n%s\n", n)

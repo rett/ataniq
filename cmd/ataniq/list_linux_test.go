@@ -51,7 +51,7 @@ func TestListStates(t *testing.T) {
 
 	m.crash()
 	want("after a crash", stateCrashed)
-	if s := m.ok("list"); strings.Contains(s.out, "checks passed") {
+	if s := m.ok("list"); strings.Contains(s.out, "audited") {
 		t.Error("the list speaks of checks, and nothing runs")
 	}
 
