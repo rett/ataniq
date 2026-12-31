@@ -86,7 +86,7 @@ gets what the agent reads, so put nothing in the folder that it must not see.
 A misled agent can send your files to another account at the provider, or
 have the provider pass them on. Ataniq cannot see that.
 
-Keep no socket file in the folder: the agent could talk to the program behind it.
+Keep no socket file in the folder: the agent could talk to its program.
 
 ## What nobody promises
 
@@ -119,7 +119,7 @@ Ataniq cannot use the agents of a newer one.
 
 ## When Ataniq refuses
 
-Most refusals say what to do. Below, … stands for a part that differs.
+Most refusals say what to do. Below, … stands for varying words.
 
 > this computer is not ready for an agent yet, and nothing was made. What is
 > missing:
