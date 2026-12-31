@@ -8,9 +8,10 @@
 // as a static program, and imports only the standard library,
 // golang.org/x/sys/unix and, of this module, the lead sandbox packages assert,
 // profile and safefile in every mode (it uses assert, and safefile for the
-// walks of the pass-through mode and the dial of the managed modes), the
-// leaves sockpin and startwire in the pass-through mode and the managed modes
-// (for the gate connection and the start connection), deliverywire in the
+// walks of the pass-through mode and the dial of the managed modes),
+// sandboxforward in the inside mode for a policy without a network device
+// only, the leaves sockpin and startwire in the pass-through mode and the
+// managed modes (for the gate connection and the start connection), deliverywire in the
 // inside mode for strict delivery only, and sandboxstart in the managed modes
 // only. The design is the lead-hosting design, sections 1.1, 3.6
 // and 3.8, and for the managed modes the managed launch note.
@@ -61,13 +62,18 @@
 //     --release-expect, a spec whose digest is not DIGEST is exit 98 as well
 //     ("the spec's digest is not the one --release-expect names; no report is
 //     written"); the digest is compared and nothing more is taken from the
-//     spec.
+//     spec. A spec whose network policy has no network device
+//     (provider-socket/1) is exit 98 without --release-fd ("the network policy
+//     POLICY needs --release-fd; no report is written").
 //  5. Runs assert.RunInside against the real system (assert.HostSystem) and
 //     writes the one report line (assert.EncodeLine) to descriptor N, in full,
 //     on success and on failure: exactly one line, once, and no other byte,
-//     here or later (see "The report channel"). A write that fails, or that
-//     makes no progress, is exit 98; a partial write is continued until the
-//     line is whole.
+//     here or later (see "The report channel"). Under a policy without a
+//     network device assertion 1 also fails for every open descriptor above 2
+//     that the spec does not list. So the probe closes and marks none but N
+//     and M before the checks: a leaked one must still be seen. A write that
+//     fails, or that makes no progress, is exit 98; a partial write is
+//     continued until the line is whole.
 //  6. Judges the report with assert.Failed. When it says the report does not
 //     allow a start the probe exits 97 and executes nothing, after listing the
 //     problems on standard error (display only: the holder reads the
@@ -101,14 +107,39 @@
 //     non-executable or non-regular file), but not all: a file that the
 //     kernel does not accept as a program, or one replaced since the check,
 //     fails here, after a good report. A holder cannot tell that exit 98 from
-//     an agent that started and exited 98.
+//     an agent that started and exited 98. Under a policy without a network
+//     device the agent runs under the forwarder instead (see "The forwarder").
 //
-// The probe never issues TIOCSTI, never creates or writes a file, never adds,
-// removes or changes an environment variable, and starts no program but the
-// agent. The environment it passes on is what Go reads from the process
-// (os.Environ), and that is not always the block it was given: a name that
-// appears twice is passed on once, with its first value, and an entry without
-// "=" is passed on as it is. Both modes do the same.
+// The probe issues TIOCSTI only in assertion 5 of a policy without a network
+// device, and only on descriptor -1, which is no terminal: the seccomp filter
+// must refuse the call. It never creates or writes a file, never adds, removes
+// or changes an environment variable, and starts no program but the agent. The
+// environment it passes on is what Go reads from the process (os.Environ), and
+// that is not always the block it was given: a name that appears twice is
+// passed on once, with its first value, and an entry without "=" is passed on
+// as it is. Both modes do the same.
+//
+// # The forwarder
+//
+// Under a policy without a network device the probe does not become the agent.
+// After the release, and never before it, it runs sandboxforward.Run: that
+// listens on 127.0.0.1 at the policy's port, then starts AGENT as its child and
+// carries each connection to the socket of the egress proxy. The port and the
+// socket's path are the values of the policy that the spec names. No option and
+// no environment variable changes them.
+//
+// The agent has descriptors 0 to 2 and nothing else, the same environment, and
+// the rights of the probe, as when it is executed in place. The session of
+// step 8 is the probe's own, and the agent runs in the probe's process group:
+// what the terminal sends reaches it directly, and the probe passes on the
+// signals that only the probe gets (see sandboxforward.Run). It passes on no
+// SIGINT, SIGQUIT or SIGWINCH while its group is the terminal's foreground
+// group, because it cannot tell one that another process sent to the probe
+// alone from the terminal's, which the agent has already. The probe exits
+// with the agent's status, or 128 plus the signal number when a signal ended
+// it. When the forwarder cannot listen, or AGENT cannot be started, it is exit
+// 98 with one line and there is no agent. So it is when setsid is refused at
+// step 8: there is no waiting parent under this policy.
 //
 // # The report channel
 //
@@ -477,8 +508,9 @@
 // # Exit statuses and standard error
 //
 //   - 0 is never returned by the inside and pass-through modes: a successful
-//     execve replaces them. The start mode returns the child's status, 0
-//     included.
+//     execve replaces them. A probe that is the agent's parent, as a waiting
+//     parent or as the forwarder, returns the agent's status, and the start
+//     mode the child's, 0 included.
 //   - 95: the inside mode was given a release descriptor, and it reached
 //     end-of-file, broke off or did not match before a complete release
 //     frame (the bound one, with --release-expect), or could not be read. Standard error holds one line,
