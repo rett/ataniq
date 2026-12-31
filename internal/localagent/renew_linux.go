@@ -14,23 +14,29 @@ import (
 )
 
 // revision counts the versions of what this package writes for an agent. Raise
-// it with every change of the client's pin, the settings, the filter, the
-// profile, the inputs or another file: TestRevision fails until that is done. It
-// tells an older agent from one of a newer Ataniq.
-const revision = 1
+// it with every change of the settings, the filter, the profile, the inputs or
+// another file: TestRevision fails until that is done. It tells an older agent
+// from one of a newer Ataniq. The revision 2 writes the same files as 1, but for
+// any version of the client, and an Ataniq of revision 1 must not take such an
+// agent back to the one that it knows.
+//
+// It is a variable for the tests of the command.
+var revision = 2
 
 // maxOwnFile bounds a file that Ataniq wrote for an agent.
 const maxOwnFile = 1 << 20
 
 // Renew writes Ataniq's own files of an agent anew when another version of
-// Ataniq wrote them ([ErrOutdated]), or when they name the programs of a start at
-// other places than tools ([Agent.Moved]). The name, the folder, the epoch and the
-// agent's own folders, with its login, stay as they are. The caller knows that
+// Ataniq wrote them ([ErrOutdated]), when they name the programs of a start at
+// other places than tools ([Agent.Moved]), or when the user's own client is newer
+// than the agent's ([Store.HasNewerClient]). The name, the folder, the epoch and
+// the agent's own folders, with its login, stay as they are. The caller knows that
 // the agent does not run, and keeps it from being started.
 //
 // It works only on an agent whose files are byte for byte those that the record
-// names, and mends no other. The client is found as in New, unless Ataniq has a
-// copy of the right one.
+// names, and mends no other. The agent never gets an older client than it has. It
+// keeps its copy when the user's client cannot be used: see
+// [Store.ClientProblem].
 //
 // It can be ended at any point. Until the first file changes, the record is the
 // old one. From then on the record names the old and the new digest of each
@@ -43,26 +49,34 @@ func (s *Store) Renew(name string, tools Tools) (Agent, error) {
 	}
 	defer unlock()
 	a, err := s.Load(name)
-	if err != nil && !errors.Is(err, ErrOutdated) || err == nil && !a.Moved(tools) {
+	outdated := errors.Is(err, ErrOutdated)
+	if err != nil && !outdated {
 		return a, err
 	}
 	old, err := s.readRecord(t, name)
 	if err != nil {
 		return Agent{}, err
 	}
-	if err := s.untouched(t, old); err != nil {
-		return Agent{}, refuse(err, "the agent %q was made with another version of Ataniq and cannot be brought up to date: %v. Ataniq mends no such file: make a new agent", name, err)
+	if outdated { // Load has read the files of every other agent
+		if err := s.untouched(t, old); err != nil {
+			return Agent{}, refuse(err, "the agent %q was made with another version of Ataniq and cannot be brought up to date: %v. Ataniq mends no such file: make a new agent", name, err)
+		}
 	}
-	_, r, files, err := s.compose(name, old.Folder, old.Git, tools)
+	client, why := s.bring(t, old.client(), tools)
+	if !outdated && !a.Moved(tools) && client == old.client() {
+		return a, nil
+	}
+	if err := s.unfit(client); err != nil {
+		return Agent{}, refuse(err, "the agent %q can no longer use its copy of the client, because %v, and your own client cannot take its place: %v", name, err, why)
+	}
+	_, r, files, err := s.compose(name, old.Folder, old.Git, client, tools)
 	if err != nil {
+		s.dropClients(t) // one that was copied just now
 		return Agent{}, refuse(err, "the agent %q cannot be brought up to date: %v", name, placeErr(old.Folder, err))
 	}
 	// Ataniq's protected copy is still of the .git that the old record knows.
 	r.GitID = old.GitID
 	r = r.sealed()
-	if err := s.haveClient(t); err != nil {
-		return Agent{}, err
-	}
 	if err := s.step("client"); err != nil {
 		return Agent{}, err
 	}
@@ -129,7 +143,7 @@ func (s *Store) RenewGit(name string) (Agent, error) {
 	}
 	git := hasGit(old.Folder)
 	tools := old.tools()
-	a, r, _, err := s.compose(name, old.Folder, git, tools)
+	a, r, _, err := s.compose(name, old.Folder, git, old.client(), tools)
 	if err != nil {
 		return Agent{}, placeErr(old.Folder, err)
 	}
@@ -143,7 +157,7 @@ func (s *Store) RenewGit(name string) (Agent, error) {
 		}
 		// First the record forgets the old one. It would else fit again if the
 		// user put that one back after an interruption, with the new one's copy.
-		_, without, _, err := s.compose(name, old.Folder, false, tools)
+		_, without, _, err := s.compose(name, old.Folder, false, old.client(), tools)
 		if err != nil {
 			return Agent{}, placeErr(old.Folder, err)
 		}
@@ -225,23 +239,73 @@ func (s *Store) untouched(t *tree, r record) error {
 		}
 		return fmt.Errorf("%s is not what Ataniq wrote", t.abs(p))
 	}
-	return s.client.checkCopy(t, s.client.dir()+"/"+r.ClientVersion, pin{r.ClientVersion, r.ClientSHA256})
+	return s.client.checkCopy(t, s.client.dir()+"/"+r.ClientVersion, r.client())
 }
 
-// haveClient makes the copy of the pinned client unless it is there.
-func (s *Store) haveClient(t *tree) error {
-	switch _, err := t.Lstat(s.client.dir() + "/" + s.pin.version); {
-	case err == nil:
-		return s.checkCopy(t)
-	case !errors.Is(err, fs.ErrNotExist):
-		return wrap(t.abs(s.client.dir()), err)
-	}
-	src, err := s.findClient()
+// HasNewerClient says that the user's own client is newer than that of the agent,
+// and good for it: [Store.Renew] then brings the agent to its version. It reads
+// the user's client only when that is not the file that it was at the last look.
+func (s *Store) HasNewerClient(a Agent, tools Tools) bool {
+	t, unlock, err := s.change(a.Name)
 	if err != nil {
-		return err
+		s.clientProblem = err
+		return false
 	}
-	defer src.Close()
-	return s.client.install(t, src, s.pin)
+	defer unlock()
+	own, _ := s.newer(t, a.client(), tools)
+	if own == nil {
+		return false
+	}
+	own.file.Close()
+	return true
+}
+
+// ClientProblem says why the agent of the last HasNewerClient or Renew kept its
+// client although the user's own may be newer, or is nil. A file that cannot be
+// used is told once, and again only after it has changed.
+func (s *Store) ClientProblem() error { return s.clientProblem }
+
+// newer opens the user's client if it is newer than have and no other agent stands
+// against it. Otherwise it says why not. The caller holds the lock.
+func (s *Store) newer(t *tree, have pin, tools Tools) (*found, error) {
+	m := s.recall(t)
+	own, err := s.findClient(tools, m)
+	s.keep(t, m)
+	if err != nil {
+		if m.news {
+			s.clientProblem = err
+		}
+		return nil, err
+	}
+	if compareVersions(own.version, have.version) <= 0 {
+		err = refuse(nil, "it is version %s, which is not newer than the agent's. Install a newer version from the provider and try again", own.version)
+	} else if err = s.clash(t, own); err != nil {
+		s.clientProblem = err
+	}
+	if err != nil {
+		own.file.Close()
+		return nil, err
+	}
+	return own, nil
+}
+
+// bring makes the copy of the user's client if it is newer than have, and returns
+// the client that the agent is to have. When that is still have, the error says
+// why.
+func (s *Store) bring(t *tree, have pin, tools Tools) (pin, error) {
+	own, err := s.newer(t, have, tools)
+	if err != nil {
+		return have, err
+	}
+	defer own.file.Close()
+	if err := s.client.install(t, own); err != nil {
+		if errors.Is(err, errChanged) {
+			s.forget(t)
+		}
+		s.clientProblem = err
+		return have, err
+	}
+	return own.pin, nil
 }
 
 // replace puts data in the place of the file rel, in one step that is seen whole

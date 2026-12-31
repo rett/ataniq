@@ -36,8 +36,8 @@ const (
 	clientData    = "\x7fELF a stand-in for the client\n"
 )
 
-// The client that the store takes for the right one. The linker sets another in
-// a test build; a test of this package sets it here.
+// The client that Ataniq was tested with. The linker sets another in a test build;
+// a test of this package sets it here.
 //
 //go:linkname pinVersion ataniq/internal/localagent.pinVersion
 var pinVersion string
@@ -45,9 +45,21 @@ var pinVersion string
 //go:linkname pinSHA256 ataniq/internal/localagent.pinSHA256
 var pinSHA256 string
 
+// clientJSON names places of the client that can be there on the machine that runs
+// the test.
+//
+//go:linkname clientJSON ataniq/internal/localagent.clientJSON
+var clientJSON []byte
+
+// revision is that of the files that Ataniq writes.
+//
+//go:linkname revision ataniq/internal/localagent.revision
+var revision int
+
 func TestMain(m *testing.M) {
 	sum := sha256.Sum256([]byte(clientData))
 	pinVersion, pinSHA256 = clientVersion, hex.EncodeToString(sum[:])
+	clientJSON = bytes.ReplaceAll(clientJSON, []byte(`"/usr/`), []byte(`"/nonexistent/`))
 	os.Exit(m.Run())
 }
 
@@ -128,12 +140,13 @@ func newMachine(t *testing.T) *machine {
 		},
 	}
 	m.env = map[string]string{"HOME": base + "/h", "XDG_RUNTIME_DIR": base + "/r", "PATH": base + "/bin"}
-	for _, d := range []string{"h/notes", "r", "bin"} {
+	for _, d := range []string{"h/notes", "r", "bin", "tools"} {
 		if err := os.MkdirAll(base+"/"+d, 0o700); err != nil {
 			t.Fatal(err)
 		}
 	}
 	m.installClient(clientData)
+	m.clientSays(clientVersion)
 	t.Cleanup(func() {
 		m.crash()
 		filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
@@ -167,6 +180,15 @@ func program(t *testing.T) string {
 func (m *machine) installClient(data string) {
 	m.t.Helper()
 	if err := os.WriteFile(m.base+"/bin/"+program(m.t), []byte(data), 0o755); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+// clientSays makes the stand-in for bubblewrap, which answers for the program that
+// it gets.
+func (m *machine) clientSays(version string) {
+	m.t.Helper()
+	if err := os.WriteFile(m.base+"/tools/bwrap", []byte("#!/bin/sh\necho '"+version+"'\n"), 0o755); err != nil {
 		m.t.Fatal(err)
 	}
 }
@@ -510,7 +532,7 @@ func (m *machine) Bwrap() (string, error) {
 	if m.bwrapErr != nil {
 		return "", m.bwrapErr
 	}
-	return "/usr/bin/bwrap", nil
+	return m.base + "/tools/bwrap", nil
 }
 
 func (m *machine) TrySandbox(string) error    { return m.sandboxErr }

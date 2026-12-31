@@ -33,7 +33,7 @@ on the network, so web tools, downloads and package installs do not work.
 
 // Tools are the two programs of a start, by their real paths.
 type Tools struct {
-	Bwrap string // bubblewrap
+	Bwrap string // bubblewrap, which a client is asked for its version in too
 	Probe string // Ataniq's probe
 }
 
@@ -209,10 +209,10 @@ func (s *Store) profile(a Agent, git bool) (profile.Inputs, error) {
 
 // compose is all that this version of Ataniq writes for an agent: the record, and
 // the files by their path below the agent's State.
-func (s *Store) compose(name, folder string, git bool, tools Tools) (Agent, record, map[string][]byte, error) {
+func (s *Store) compose(name, folder string, git bool, client pin, tools Tools) (Agent, record, map[string][]byte, error) {
 	r := record{
 		Version: recordVersion, Name: name, Folder: folder, Git: git,
-		ClientVersion: s.pin.version, ClientSHA256: s.pin.sha256,
+		ClientVersion: client.version, ClientSHA256: client.sha256,
 		Revision: s.revision, Files: map[string][]string{},
 	}
 	if git {

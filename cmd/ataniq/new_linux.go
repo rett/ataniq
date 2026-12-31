@@ -22,7 +22,8 @@ func (a *app) newAgent(name, folder string) error {
 	}
 	tools, missing := a.prerequisites()
 	if len(missing) > 0 {
-		// When nothing else is missing, New finds the client itself.
+		// When nothing else is missing, New finds the client itself. It can ask the
+		// program for its version, and this cannot.
 		if err := a.store.CheckClient(); err != nil {
 			missing = append(missing, "the client that the agent runs, which you install yourself.\n   "+err.Error())
 		}
@@ -58,10 +59,10 @@ Before you start it:
 - The sandbox keeps the agent away from your other files. An agent that broke
   out of it would reach all that your own account can reach.
 - Nobody outside the project has audited the sandbox.
-
-Start it with:  ataniq open %s
 `, ag.Name, printable(ag.Folder), ag.Inputs.Runtime, ag.ClientVersion,
-		printable(ag.Inputs.Sources.AgentInstall), printable(a.store.ClientFrom()), ag.ClientSHA256, ag.Name)
+		printable(ag.Inputs.Sources.AgentInstall), printable(a.store.ClientFrom()), ag.ClientSHA256)
+	a.untested(ag)
+	fmt.Fprintf(a.out, "\nStart it with:  ataniq open %s\n", ag.Name)
 	return nil
 }
 

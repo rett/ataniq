@@ -1,21 +1,17 @@
 # An agent on your own computer
 
-With the command `ataniq` you run an AI agent on your computer, locked into one
-folder. It works on the files there, such as notes or a program, and goes on when
-you close its window.
-
-The [README](../README.md) says which parts of Ataniq work today and how to get
-them.
+The command `ataniq` runs an AI agent on your computer, locked into one folder.
+The agent goes on when you close its window. The [README](../README.md) says how
+to get Ataniq.
 
 ## What you need
 
 - Linux on a 64-bit Intel or AMD processor, and an ordinary login of your own,
   not root.
 - systemd 254 or later, and the package `bubblewrap`, which builds the sandbox.
-- The agent's client: Claude Code, in version 2.1.351. You install it yourself
-  from its provider, which did not make Ataniq, and need an account there.
-
-The first command names every program that is missing.
+- The agent's client: Claude Code, in version 2.1.351 or newer. You install it
+  yourself from its provider, which did not make Ataniq, and need an account
+  there.
 
 ## Make an agent and open it
 
@@ -24,16 +20,15 @@ ataniq new notes
 ataniq open notes
 ```
 
-The agent `notes` works in the new folder `~/ataniq/notes`. To use a folder that
-you already have, name it:
+The agent `notes` works in the new folder `~/ataniq/notes`. To use a folder of
+yours, name it:
 
 ```sh
 ataniq new thesis ~/Documents/thesis
 ```
 
 Each start checks the sandbox first, which can take a minute. Then the agent has
-the whole window and your keys, and the last line says what you can do. Press
-`Ctrl+\`, and then one of these:
+your keys. Press `Ctrl+\`, and then one of these:
 
 | Key | What it does |
 | --- | --- |
@@ -100,13 +95,23 @@ Keep no socket file in the folder: the agent could talk to its program.
   `git clone --no-local`, and work there. A shell prompt or an editor that shows
   git's state runs git too.
 
-## When you update Ataniq
+## Updates
 
-An update leaves your agents as they are. The next start brings each one up to
-date:
+An agent runs a copy of the client. When yours is newer, the next start brings
+the agent to your version. It never goes back to an older one, and keeps its copy
+when yours cannot be used.
 
-> "notes" was made with another version of Ataniq and is up to date now. Its
-> folder and its sign-in are as they were.
+> "notes" uses version … of the client now, as you do.
+
+> Ataniq was not tested with version … of the client.
+
+Ataniq can tell a false client only for the versions that it was tested with.
+For all others it trusts your installation: install the client from its provider
+only.
+
+After an update of Ataniq the next start brings each agent up to date:
+
+> "notes" was made with another version of Ataniq and is up to date now.
 
 An agent that runs during the update goes on as before, but you may have to stop
 it before you can see it again:
@@ -114,8 +119,7 @@ it before you can see it again:
 > the agent "notes" still runs with another version of Ataniq …: stop it with:
 > ataniq stop notes, and open it again
 
-A new Ataniq can need a new version of the client, and then names it. An older
-Ataniq cannot use the agents of a newer one.
+An older Ataniq cannot use the agents of a newer one.
 
 ## When Ataniq refuses
 
@@ -124,25 +128,23 @@ Most refusals say what to do. Below, … stands for varying words.
 > this computer is not ready for an agent yet, and nothing was made. What is
 > missing:
 
-A list follows, with a remedy for each item.
+> there is no program "claude" in your PATH: install version 2.1.351 or newer of
+> it from its provider and try again
 
-> there is no program "claude" in your PATH: install version 2.1.351 of it from
-> its provider and try again
+> … is version … of the client, and Ataniq needs version 2.1.351 or newer.
 
-> … is version … of the client, and this Ataniq works with version 2.1.351 only.
+Install a newer one and put its folder first in your `PATH`.
 
-The client can update itself, so yours may be too new. Install the named version
-and put its folder first in your `PATH`. Ataniq makes a copy, so you can update
-your own client afterwards.
+> … is not version … of the client, although it says so.
+
+> … does not say which version of the client it is, so it may be another program
+
+Install the client again from its provider.
 
 > the folder … is the home folder itself: choose a folder in it
 
-Folders whose names begin with a dot are refused too.
-
 > …/.git is a file, so the folder is a worktree or a submodule and its repository
 > lies elsewhere
-
-Give the agent the folder of the whole repository.
 
 > There is a new Git repository in the folder.
 
@@ -181,5 +183,4 @@ ataniq remove notes
 
 This deletes what Ataniq keeps for the agent, with its sign-in and its
 conversations, once you have typed its name. It also works for an agent that
-`cannot be used`. If it is interrupted, run it again. The folder that the agent
-worked in stays until you remove it yourself.
+`cannot be used`. The folder that the agent worked in stays until you remove it.

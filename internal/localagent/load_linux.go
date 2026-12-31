@@ -18,26 +18,25 @@ import (
 // with the places of the agent, and [Store.Renew] helps, and [ErrNewer] with
 // nothing.
 func (s *Store) Load(name string) (Agent, error) {
-	return s.load(name, s.checkCopy)
+	return s.load(name, s.client.check)
 }
 
-// Loader returns a Load for a command that looks at many agents. It reads the
-// client's copy, which they share, only once.
+// Loader returns a Load for a command that looks at many agents. It reads each
+// copy of the client, which they share, only once.
 func (s *Store) Loader() func(name string) (Agent, error) {
-	var done bool
-	var result error
-	once := func(t *tree) error {
+	results := map[pin]error{}
+	once := func(t *tree, want pin) error {
+		result, done := results[want]
 		if !done {
-			done, result = true, s.checkCopy(t)
+			result = s.client.check(t, want)
+			results[want] = result
 		}
 		return result
 	}
 	return func(name string) (Agent, error) { return s.load(name, once) }
 }
 
-func (s *Store) checkCopy(t *tree) error { return s.client.check(t, s.pin) }
-
-func (s *Store) load(name string, checkCopy func(*tree) error) (Agent, error) {
+func (s *Store) load(name string, checkCopy func(*tree, pin) error) (Agent, error) {
 	if err := CheckName(name); err != nil {
 		return Agent{}, err
 	}
@@ -54,11 +53,11 @@ func (s *Store) load(name string, checkCopy func(*tree) error) (Agent, error) {
 		return Agent{}, err
 	}
 	const renews = "it is brought up to date when it is opened"
-	if (pin{r.ClientVersion, r.ClientSHA256}) != s.pin {
-		return s.places(r), refuse(ErrOutdated, "the agent %q was made for version %s of the client, and this Ataniq works with version %s only: %s", name, r.ClientVersion, s.pin.version, renews)
-	}
 	if r.Revision < s.revision || r.unfinished() {
 		return s.places(r), refuse(ErrOutdated, "the agent %q was made with another version of Ataniq: %s", name, renews)
+	}
+	if err := s.unfit(r.client()); err != nil {
+		return s.places(r), refuse(ErrOutdated, "the agent %q can no longer use its copy of the client, because %v: %s", name, err, renews)
 	}
 	files, err := s.given(r)
 	if err != nil {
@@ -93,7 +92,7 @@ func (s *Store) load(name string, checkCopy func(*tree) error) (Agent, error) {
 	if r.sealed().Seal != r.Seal {
 		return Agent{}, refuse(nil, "the record %s of the agent %q cannot be used: it is not what Ataniq wrote", t.abs(recordFile(name)), name)
 	}
-	if err := checkCopy(t); err != nil {
+	if err := checkCopy(t, r.client()); err != nil {
 		return Agent{}, err
 	}
 	return a, nil

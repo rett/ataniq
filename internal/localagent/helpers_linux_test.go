@@ -22,7 +22,7 @@ type fixture struct {
 	env   map[string]string
 	exe   string // the client's file
 	pin   pin
-	tools Tools
+	tools Tools // Bwrap is a stand-in: see answers
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -50,13 +50,30 @@ func newFixture(t *testing.T) *fixture {
 	f := &fixture{
 		t: t, base: base, home: base + "/h", exe: base + "/opt/versions/" + testVersion,
 		pin:   pin{testVersion, sum([]byte(data))},
-		tools: Tools{Bwrap: "/usr/bin/bwrap", Probe: "/usr/lib/ataniq/ataniq-probe"},
+		tools: Tools{Bwrap: base + "/tools/bwrap", Probe: "/usr/lib/ataniq/ataniq-probe"},
 	}
+	f.answers("echo no version was expected here; exit 1")
 	f.env = map[string]string{"HOME": f.home, "XDG_RUNTIME_DIR": base + "/r", "PATH": "bin:" + f.home + "/bin:/nonexistent"}
 	f.mkdir(f.home, base+"/r", f.home+"/notes")
 	f.write(f.exe, data, 0o755)
 	f.link(f.exe, f.home+"/bin/"+theClient().Program)
 	return f
+}
+
+// answers makes the stand-in for bubblewrap. It notes its arguments and variables,
+// and the bytes of its descriptors 3 and 4. Then it does what the script says in
+// place of the program.
+func (f *fixture) answers(script string) {
+	f.t.Helper()
+	at := f.tools.Bwrap
+	f.write(at, "#!/bin/sh\necho run >>"+at+".runs\nprintf '%s\\n' \"$@\" >"+at+".args\n"+
+		"cat /proc/self/environ >"+at+".env\ncat <&3 >"+at+".client\ncat <&4 >"+at+".filter\n"+script+"\n", 0o755)
+}
+
+// asked is how often the stand-in for bubblewrap has run.
+func (f *fixture) asked() int {
+	b, _ := os.ReadFile(f.tools.Bwrap + ".runs")
+	return strings.Count(string(b), "\n")
 }
 
 func (f *fixture) mkdir(dirs ...string) {
@@ -123,7 +140,7 @@ func (f *fixture) open() *Store {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	s.pin = f.pin
+	s.tested = []pin{f.pin}
 	for i, p := range s.client.Places { // none of the machine that runs the test
 		if strings.HasPrefix(p, "/") {
 			s.client.Places[i] = f.base + p
