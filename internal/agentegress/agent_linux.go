@@ -15,9 +15,6 @@ import (
 )
 
 const (
-	// Signature is the Ataniq-Egress value of every answer.
-	Signature = "ataniq-agent-egress/1"
-
 	port     = 443
 	dialTime = 10 * time.Second
 )
@@ -30,6 +27,10 @@ type Config struct {
 	// Hosts are the exact names the agent may reach, as in
 	// egressproxy.Config.
 	Hosts []string
+	// Signature is the Ataniq-Egress value of every answer, as in
+	// egressproxy.Config: the EgressSignature of the network policy that Hosts
+	// come from. It has no default.
+	Signature string
 	// Log takes the agent's journal lines, one at a time.
 	Log func(line string)
 }
@@ -56,7 +57,7 @@ func listen(c Config, d egressproxy.Dialer, peer func(net.Conn) (uint32, error))
 	server, err := egressproxy.New(egressproxy.Config{
 		Hosts:     c.Hosts,
 		Port:      port,
-		Signature: Signature,
+		Signature: c.Signature,
 		Dialer:    d,
 		DialTime:  dialTime,
 		Log:       c.Log,
