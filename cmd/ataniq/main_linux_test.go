@@ -5,7 +5,9 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 )
 
 func TestHelpFitsOneScreen(t *testing.T) {
@@ -115,10 +117,20 @@ func TestMissingPrerequisites(t *testing.T) {
 			[]string{"1. user namespaces", "user.max_user_namespaces=15000", "/etc/sysctl.d", "Permission denied"}},
 		"namespaces for root": {func(m *machine) { m.sandboxErr = denied; m.settings["kernel.unprivileged_userns_clone"] = "0" },
 			[]string{"1. user namespaces", "kernel.unprivileged_userns_clone=1"}},
-		"AppArmor": {func(m *machine) {
+		"AppArmor, its profile lost": {func(m *machine) {
 			m.sandboxErr = denied
 			m.settings["kernel.apparmor_restrict_unprivileged_userns"] = "1"
-		}, []string{"1. user namespaces", "AppArmor", "apparmor-profiles", "Permission denied"}},
+		}, []string{"1. user namespaces", "AppArmor", "\n   sudo apt install --reinstall -o Dpkg::Options::=--force-confmiss apparmor\n   sudo systemctl reload apparmor\n", "Permission denied"}},
+		"AppArmor, its profile is an extra": {func(m *machine) {
+			m.sandboxErr = denied
+			m.settings["kernel.apparmor_restrict_unprivileged_userns"] = "1"
+			m.files = map[string]bool{"/usr/share/apparmor/extra-profiles/bwrap-userns-restrict": true}
+		}, []string{"1. user namespaces", "\n   sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/\n   sudo systemctl reload apparmor\n"}},
+		"AppArmor, its profile not loaded": {func(m *machine) {
+			m.sandboxErr = denied
+			m.settings["kernel.apparmor_restrict_unprivileged_userns"] = "1"
+			m.files = map[string]bool{"/etc/apparmor.d/bwrap-userns-restrict": true}
+		}, []string{"1. user namespaces", "its AppArmor profile:\n   sudo systemctl reload apparmor\n"}},
 		"namespaces, no reason": {func(m *machine) { m.sandboxErr = denied }, []string{"1. user namespaces", "container", "Permission denied"}},
 		"systemd":               {func(m *machine) { m.systemdErr = errors.New("no bus") }, []string{"1. a systemd of your own login", "dbus-user-session", "no bus"}},
 		"old systemd":           {func(m *machine) { m.systemdVersion = 252 }, []string{"1. a newer systemd", "252", "254"}},
@@ -200,4 +212,16 @@ func TestNewWithAnUntestedClient(t *testing.T) {
 		}
 		m.ok("stop", "notes")
 	}
+}
+
+// The key of the window's commands does nothing before the window is there. Without
+// ignoreQuit this ends the test program.
+func TestQuitKeyBeforeTheWindow(t *testing.T) {
+	ignoreQuit()
+	for range 3 {
+		if err := syscall.Kill(os.Getpid(), syscall.SIGQUIT); err != nil {
+			t.Fatal(err)
+		}
+	}
+	time.Sleep(50 * time.Millisecond)
 }

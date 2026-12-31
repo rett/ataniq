@@ -117,15 +117,31 @@ func (a *app) userNamespaces(bwrap string, lack func(string, ...any)) {
 		// Without bubblewrap there is no trial, and no setting forbids it.
 	case a.host.Setting("kernel.apparmor_restrict_unprivileged_userns") == "1":
 		lack(what+`The AppArmor of your system keeps
-   bubblewrap from using them. Give bubblewrap its AppArmor profile:
-   sudo apt install apparmor-profiles
-   sudo cp /usr/share/apparmor/extra-profiles/bwrap-userns-restrict /etc/apparmor.d/
-   sudo systemctl reload apparmor%s`, why)
+   bubblewrap from using them. Give bubblewrap its AppArmor profile:%s
+   sudo systemctl reload apparmor%s`, a.appArmorProfile(), why)
 	default:
 		lack(what+`A trial sandbox failed.
    A container or a hardened kernel can forbid them: use an ordinary Linux
    system, or ask who runs this one to allow user namespaces.%s`, why)
 	}
+}
+
+// appArmorProfile is what brings the profile that lets bubblewrap make user
+// namespaces to its place. Systems have it in place, as an extra, or have lost
+// the file that came with AppArmor.
+func (a *app) appArmorProfile() string {
+	const (
+		name  = "bwrap-userns-restrict"
+		place = "/etc/apparmor.d/"
+		extra = "/usr/share/apparmor/extra-profiles/"
+	)
+	switch {
+	case a.host.Exists(place + name):
+		return ""
+	case a.host.Exists(extra + name):
+		return "\n   sudo cp " + extra + name + " " + place
+	}
+	return "\n   sudo apt install --reinstall -o Dpkg::Options::=--force-confmiss apparmor"
 }
 
 func (a *app) userSystemd(lack func(string, ...any)) {

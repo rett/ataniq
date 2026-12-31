@@ -81,7 +81,7 @@
 // every rule about a folder the lead can write applies to it: no source of the
 // table may lie in it. When it has a .git folder the caller names
 // [Inputs.GitMeta], and the three .git rows are those of a clone; when it has
-// none the table has no .git row. No program selects this kind yet.
+// none the table has no .git row. Only the one-machine mode selects this kind.
 //
 // # The records, requests, mailbox, mail and coordinator rows
 //

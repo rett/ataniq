@@ -24,6 +24,8 @@ type host interface {
 	TrySandbox(bwrap string) error
 	// Setting is a setting of the kernel by its sysctl name, or "".
 	Setting(name string) string
+	// Exists says that there is an ordinary file at the path.
+	Exists(file string) bool
 	// Terminal is the size of the window, and whether there is one.
 	Terminal() (cols, rows int, ok bool)
 	// Lingers says that the user's units go on after a logout.
@@ -85,6 +87,11 @@ func (realHost) Setting(name string) string {
 		return ""
 	}
 	return strings.TrimSpace(string(b))
+}
+
+func (realHost) Exists(file string) bool {
+	st, err := os.Stat(file)
+	return err == nil && st.Mode().IsRegular()
 }
 
 func (realHost) Terminal() (cols, rows int, ok bool) {

@@ -62,14 +62,14 @@ func (in Inputs) TreeDir() string {
 func (in Inputs) HasGitRows() bool { return !in.PlainWorkspace() || in.GitMeta != "" }
 
 // CheckPlace refuses a folder at a place no workspace may have: the home folder
-// or one above it, one whose path below the home has a component that starts
-// with a dot, one in or above a folder of Ataniq's, a system folder or one in
+// or one above it, one whose path has a component that starts with a dot (below
+// the home, for a folder in it), one in or above a folder of Ataniq's, a system folder or one in
 // it, the root of the file system and a folder directly on it. It is lexical,
 // so the mountpoints package calls it again with the real path of every
 // argument.
 func (f PlainFolder) CheckPlace(stateRoot string) error {
 	own := []struct{ field, p string }{
-		{"state root", stateRoot},
+		{"folder of Ataniq's own files, the state root", stateRoot},
 		{"Ataniq runtime folder", f.RuntimeDir},
 		{"Ataniq settings folder", f.SettingsDir},
 	}

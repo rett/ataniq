@@ -64,14 +64,15 @@ loginctl enable-linger
 
 What to do about some states in the list:
 
-- `ended by a restart or a logout`, `stopped unexpectedly`: open it again.
+- `stopped`, `ended by a restart or a logout`, `stopped unexpectedly`: open it
+  again.
 - `did not start the last time`: open it again and read the reason.
 - `running, but does not answer`: stop it, then open it.
 - `cannot be used`: the line below the list says why.
 
 ## What the agent can reach
 
-It can read and change everything in its folder. It sees the programs of your
+It can read and change everything in its folder, so keep secrets out. It sees the programs of your
 system, but none of your other files, and not your keys or your desktop. It may
 use half of the computer's memory.
 
@@ -160,11 +161,9 @@ agent never ran. Try once more, then report the whole message to the project.
 > "notes" is already open in another window. This one shows it, and you cannot
 > type here.
 
-Close the other window first.
-
 > the systemd of your login does not answer …
 
-Log in to the computer in the ordinary way, not with `su` or `sudo`.
+Log in to the computer, not with `su` or `sudo`.
 
 > … it is not what Ataniq wrote
 
@@ -184,3 +183,5 @@ ataniq remove notes
 This deletes what Ataniq keeps for the agent, with its sign-in and its
 conversations, once you have typed its name. It also works for an agent that
 `cannot be used`. The folder that the agent worked in stays until you remove it.
+
+Remove your agents before you uninstall Ataniq.
