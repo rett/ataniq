@@ -1,0 +1,549 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+	_ "unsafe" // for go:linkname
+
+	"ataniq/internal/leadholder/buildid"
+	"ataniq/internal/leadholder/session"
+	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/localagent"
+)
+
+// No test starts a unit, bubblewrap or a client. The machine below stands for
+// all of them. The store of the agents is the real one, in a made-up home.
+
+const (
+	clientVersion = "9.9.9"
+	clientData    = "\x7fELF a stand-in for the client\n"
+)
+
+// The client that the store takes for the right one. The linker sets another in
+// a test build; a test of this package sets it here.
+//
+//go:linkname pinVersion ataniq/internal/localagent.pinVersion
+var pinVersion string
+
+//go:linkname pinSHA256 ataniq/internal/localagent.pinSHA256
+var pinSHA256 string
+
+func TestMain(m *testing.M) {
+	sum := sha256.Sum256([]byte(clientData))
+	pinVersion, pinSHA256 = clientVersion, hex.EncodeToString(sum[:])
+	os.Exit(m.Run())
+}
+
+var testBuild = buildid.Identity{Module: "ataniq", Version: "v0.0.1", Revision: strings.Repeat("2", 40)}
+
+// How the holder of a fake start behaves.
+const (
+	holderAnswers = ""
+	holderEnds    = "ends"
+	holderSilent  = "silent"
+	holderRefuses = "refuses"
+)
+
+// machine is a user's computer: the home, the user's systemd and the programs.
+type machine struct {
+	t    *testing.T
+	base string
+	env  map[string]string
+	lim  limits
+
+	// What the machine lacks, or does wrong.
+	systemdVersion int
+	systemdErr     error
+	startErr       map[string]error // by the unit's name
+	stopErr        error
+	bwrapErr       error
+	sandboxErr     error
+	settings       map[string]string
+	noProgram      string
+	noTerminal     bool
+	noSocket       bool
+	lingers        bool
+	uid            int
+	holder         string
+	holderLog      string
+	holderBuild    buildid.Identity
+	deafToStop     bool
+	handoverErr    error
+
+	mu      sync.Mutex
+	units   map[string]*process
+	started []unit
+	stopped []string
+	windows [][]string
+	secrets []string
+}
+
+// process is a unit that runs.
+type process struct {
+	m       *machine
+	u       unit
+	ag      localagent.Agent // the holder's
+	ln      net.Listener
+	epoch   uint64
+	tickets map[wire.Role]string
+	present map[wire.Role]bool
+}
+
+func newMachine(t *testing.T) *machine {
+	t.Helper()
+	// Not t.TempDir: its long names leave no room for a socket's path.
+	base, err := os.MkdirTemp("", "at")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if base, err = filepath.EvalSymlinks(base); err != nil {
+		t.Fatal(err)
+	}
+	m := &machine{
+		t: t, base: base, uid: 1000, systemdVersion: 257, holderBuild: testBuild,
+		startErr: map[string]error{}, settings: map[string]string{}, units: map[string]*process{},
+		lim: limits{
+			lock: 20 * time.Second, egress: 20 * time.Second, start: 20 * time.Second,
+			answer: 20 * time.Second, stop: 20 * time.Second, poll: 2 * time.Millisecond,
+		},
+	}
+	m.env = map[string]string{"HOME": base + "/h", "XDG_RUNTIME_DIR": base + "/r", "PATH": base + "/bin"}
+	for _, d := range []string{"h/notes", "r", "bin"} {
+		if err := os.MkdirAll(base+"/"+d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m.installClient(clientData)
+	t.Cleanup(func() {
+		m.crash()
+		filepath.WalkDir(base, func(p string, d fs.DirEntry, err error) error {
+			if err == nil && d.IsDir() {
+				os.Chmod(p, 0o700)
+			}
+			return nil
+		})
+		if err := os.RemoveAll(base); err != nil {
+			t.Error(err)
+		}
+	})
+	return m
+}
+
+// program is the name of the client's program, which only the provider's data
+// says.
+func program(t *testing.T) string {
+	t.Helper()
+	b, err := os.ReadFile("../../internal/localagent/client.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c struct{ Program string }
+	if err := json.Unmarshal(b, &c); err != nil || c.Program == "" {
+		t.Fatal("the client's program is not known: ", err)
+	}
+	return c.Program
+}
+
+func (m *machine) installClient(data string) {
+	m.t.Helper()
+	if err := os.WriteFile(m.base+"/bin/"+program(m.t), []byte(data), 0o755); err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+// said is what one command did.
+type said struct {
+	code        int
+	out, errout string
+}
+
+func (m *machine) app(out, errout *bytes.Buffer) *app {
+	return &app{
+		out: out, errout: errout, getenv: func(n string) string { return m.env[n] }, uid: m.uid,
+		units: m, host: m, lim: m.lim,
+		build: func() (*buildid.Checker, error) {
+			return &buildid.Checker{
+				Expected:   testBuild,
+				Executable: func(string) (buildid.Identity, error) { return m.holderBuild, nil },
+				Record:     func(dir string, _ uint64) (buildid.Record, error) { return buildid.ReadRecord(dir) },
+			}, nil
+		},
+	}
+}
+
+func (m *machine) runCtx(ctx context.Context, args ...string) said {
+	var out, errout bytes.Buffer
+	code := m.app(&out, &errout).run(ctx, args)
+	s := said{code, out.String(), errout.String()}
+	m.noSecret(s)
+	return s
+}
+
+var loginPath = regexp.MustCompile(`-lead/(home|config)|credentials|` + profile.HomeInside)
+
+// noSecret holds for every output of every test.
+func (m *machine) noSecret(s said) {
+	all := s.out + s.errout
+	if p := loginPath.FindString(all); p != "" {
+		m.t.Errorf("the output names %q, where the login is:\n%s", p, all)
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, secret := range m.secrets {
+		if strings.Contains(all, secret) {
+			m.t.Errorf("the output has a ticket in it:\n%s", all)
+		}
+	}
+}
+
+// ok runs a command that must succeed.
+func (m *machine) ok(args ...string) said {
+	m.t.Helper()
+	s := m.runCtx(context.Background(), args...)
+	if s.code != exitOK {
+		m.t.Fatalf("ataniq %v: status %d\n%s%s", args, s.code, s.out, s.errout)
+	}
+	return s
+}
+
+// refused runs a command that must fail and say every one of the words.
+func (m *machine) refused(args []string, words ...string) said {
+	m.t.Helper()
+	s := m.runCtx(context.Background(), args...)
+	m.isRefusal(s, words...)
+	return s
+}
+
+func (m *machine) isRefusal(s said, words ...string) {
+	m.t.Helper()
+	if s.code != exitFail {
+		m.t.Fatalf("status %d, want %d\n%s%s", s.code, exitFail, s.out, s.errout)
+	}
+	has(m.t, s.errout, words...)
+}
+
+func has(t *testing.T, text string, words ...string) {
+	t.Helper()
+	for _, w := range words {
+		if !strings.Contains(text, w) {
+			t.Errorf("the output does not say %q:\n%s", w, text)
+		}
+	}
+}
+
+// agent loads the agent as the command does.
+func (m *machine) agent(name string) localagent.Agent {
+	m.t.Helper()
+	ag, err := load(func(n string) string { return m.env[n] }, name)
+	if err != nil {
+		m.t.Fatal(err)
+	}
+	return ag
+}
+
+func load(getenv func(string) string, name string) (localagent.Agent, error) {
+	s, err := localagent.Open(getenv)
+	if err != nil {
+		return localagent.Agent{}, err
+	}
+	return s.Load(name)
+}
+
+// ---- the user's systemd ----
+
+func (m *machine) Version() (int, error) { return m.systemdVersion, m.systemdErr }
+
+func (m *machine) Running(name string) (bool, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.units[name] != nil, m.systemdErr
+}
+
+func flagOf(argv []string, name string) string {
+	if i := slices.Index(argv, name); i >= 0 && i+1 < len(argv) {
+		return argv[i+1]
+	}
+	return ""
+}
+
+func (m *machine) Start(u unit) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.units[u.Name] != nil {
+		return errors.New("the unit is there already")
+	}
+	if err := m.startErr[u.Name]; err != nil {
+		return err
+	}
+	m.started = append(m.started, u)
+	p := &process{m: m, u: u, tickets: map[wire.Role]string{}, present: map[wire.Role]bool{}}
+	m.units[u.Name] = p
+	if strings.HasPrefix(u.Name, "ataniq-egress-") {
+		if m.noSocket {
+			return nil
+		}
+		runtime := strings.TrimPrefix(u.Env[0], "XDG_RUNTIME_DIR=")
+		return p.listen(runtime+"/ataniq/egress/"+u.Argv[1]+"/egress.sock", func(c net.Conn) {})
+	}
+	for _, prop := range u.Properties {
+		if file, ok := strings.CutPrefix(prop, "StandardError=truncate:"); ok {
+			if err := os.WriteFile(file, []byte(m.holderLog), 0o600); err != nil {
+				return err
+			}
+		}
+	}
+	var err error
+	if p.epoch, err = strconv.ParseUint(flagOf(u.Argv, "--epoch"), 10, 64); err != nil {
+		return err
+	}
+	if p.ag, err = load(p.getenv, flagOf(u.Argv, "--local")); err != nil {
+		return err
+	}
+	switch m.holder {
+	case holderEnds:
+		p.end()
+		return nil
+	case holderSilent:
+		return nil
+	}
+	state, _ := json.Marshal(map[string]any{"epoch": p.epoch, "launch_intent": flagOf(u.Argv, "--launch-intent"), "build": m.holderBuild})
+	if err := os.WriteFile(p.ag.HolderState+"/"+buildid.RecordFileName, state, 0o600); err != nil {
+		return err
+	}
+	return p.listen(p.ag.Runtime+"/control.sock", p.serve)
+}
+
+// getenv is the environment of the unit, and nothing of the shell's.
+func (p *process) getenv(name string) string {
+	for _, e := range p.u.Env {
+		if v, ok := strings.CutPrefix(e, name+"="); ok {
+			return v
+		}
+	}
+	return ""
+}
+
+func (p *process) listen(sock string, serve func(net.Conn)) error {
+	os.Remove(sock)
+	ln, err := net.Listen("unix", sock)
+	if err != nil {
+		return err
+	}
+	ln.(*net.UnixListener).SetUnlinkOnClose(false)
+	p.ln = ln
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			serve(c)
+			c.Close()
+		}
+	}()
+	return nil
+}
+
+// serve answers one request as a holder does.
+func (p *process) serve(c net.Conn) {
+	c.SetDeadline(time.Now().Add(20 * time.Second))
+	fr, err := wire.NewReader(c, wire.ControlRequests).Next()
+	if err != nil {
+		return
+	}
+	req, err := wire.DecodeRequest(fr.Payload)
+	if err != nil {
+		return
+	}
+	payload, err := wire.EncodeResponse(p.answer(req))
+	if err != nil {
+		return
+	}
+	wire.NewWriter(c, wire.ControlResponses).WriteFrame(wire.TypeResponse, payload)
+}
+
+func (p *process) answer(req wire.Request) wire.Response {
+	p.m.mu.Lock()
+	defer p.m.mu.Unlock()
+	if req.Epoch != p.epoch {
+		return wire.Response{Code: wire.CodeWrongEpoch, Text: "another epoch"}
+	}
+	switch req.Op {
+	case wire.OpStatus:
+		st := wire.Status{
+			Lead: p.ag.Name + "/lead", Epoch: p.epoch, Runtime: "x", Idle: wire.IdleUnknown,
+			Size: wire.Size{Columns: 100, Rows: 30}, Caps: wire.DefaultCaps(), Counters: map[string]uint64{},
+			WriterPresent: p.present[wire.RoleWriter], ViewerPresent: p.present[wire.RoleViewer],
+			Facts: wire.Facts{StreamEnded: wire.FactNo, TUIExited: wire.FactNo, TreeGone: wire.FactUnknown},
+		}
+		if p.m.holder == holderRefuses {
+			st.Start = &wire.StartStatus{Phase: wire.StartRefused, Reason: wire.StartInsideFailed}
+		}
+		return wire.Response{OK: true, Status: &st}
+	case wire.OpTicket:
+		if p.present[req.Role] || p.tickets[req.Role] != "" {
+			return wire.Response{Code: wire.CodeBusy, Text: "taken"}
+		}
+		p.tickets[req.Role] = req.Ticket
+		p.m.secrets = append(p.m.secrets, req.Ticket)
+		return wire.Response{OK: true}
+	case wire.OpStop:
+		if !p.m.deafToStop {
+			p.end()
+		}
+		return wire.Response{OK: true}
+	}
+	return wire.Response{Code: wire.CodeDisabled, Text: "not in this fake"}
+}
+
+// end ends a unit in good order. The lock is held.
+func (p *process) end() {
+	if p.ln != nil {
+		p.ln.Close()
+	}
+	delete(p.m.units, p.u.Name)
+	name, ok := strings.CutPrefix(p.u.Name, "ataniq-agent-")
+	if !ok {
+		return
+	}
+	if p.ln != nil {
+		rec, _ := json.Marshal(session.FinalRecord{Epoch: strconv.FormatUint(p.epoch, 10)})
+		if err := os.WriteFile(p.ag.HolderState+"/"+session.FinalName, rec, 0o600); err != nil {
+			p.m.t.Error(err)
+		}
+	}
+	if helper := p.m.units["ataniq-egress-"+name]; helper != nil { // its ExecStopPost
+		helper.end()
+	}
+}
+
+func (m *machine) Stop(names ...string) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.stopErr != nil {
+		return m.stopErr
+	}
+	for _, n := range names {
+		m.stopped = append(m.stopped, n)
+		if p := m.units[n]; p != nil {
+			p.end()
+		}
+	}
+	return nil
+}
+
+// crash ends every unit at once, with no word to anyone.
+func (m *machine) crash() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for name, p := range m.units {
+		if p.ln != nil {
+			p.ln.Close()
+		}
+		delete(m.units, name)
+	}
+}
+
+func (m *machine) running() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	for n := range m.units {
+		out = append(out, n)
+	}
+	slices.Sort(out)
+	return out
+}
+
+func (m *machine) startedNames() []string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	var out []string
+	for _, u := range m.started {
+		out = append(out, u.Name)
+	}
+	return out
+}
+
+// ---- the rest of the machine ----
+
+func (m *machine) Program(name string) (string, error) {
+	if name == m.noProgram {
+		return "", errors.New("not found")
+	}
+	return "/usr/lib/ataniq/" + name, nil
+}
+
+func (m *machine) Bwrap() (string, error) {
+	if m.bwrapErr != nil {
+		return "", m.bwrapErr
+	}
+	return "/usr/bin/bwrap", nil
+}
+
+func (m *machine) TrySandbox(string) error    { return m.sandboxErr }
+func (m *machine) Setting(name string) string { return m.settings[name] }
+func (m *machine) Terminal() (int, int, bool) { return 120, 40, !m.noTerminal }
+func (m *machine) Lingers() bool              { return m.lingers }
+
+// Handover is a console that attaches at once: it takes the ticket out of its
+// file, and the holder has a window for it.
+func (m *machine) Handover(argv []string) error {
+	if m.handoverErr != nil {
+		return m.handoverErr
+	}
+	file := flagOf(argv, "--ticket-file")
+	st, err := os.Lstat(file)
+	if err != nil {
+		return err
+	}
+	if st.Mode() != 0o600 {
+		m.t.Errorf("the ticket file has the mode %v", st.Mode())
+	}
+	ticket, err := os.ReadFile(file)
+	if err != nil {
+		return err
+	}
+	if err := os.Truncate(file, 0); err != nil {
+		return err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	role := wire.RoleWriter
+	if slices.Contains(argv, "--viewer") {
+		role = wire.RoleViewer
+	}
+	for _, p := range m.units {
+		if p.tickets[role] != "" && p.tickets[role] == string(ticket) {
+			p.present[role], p.tickets[role] = true, ""
+			m.windows = append(m.windows, argv)
+			return nil
+		}
+	}
+	return errors.New("no holder knows the ticket")
+}
+
+// closeWindows ends every console.
+func (m *machine) closeWindows() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, p := range m.units {
+		clear(p.present)
+	}
+}
