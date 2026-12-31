@@ -8,7 +8,8 @@ everything it shows is fictional fixture data, the terminal pane replays a
 recording, it is not a live session, and nothing you type reaches a process.
 With `--attach` it shows a live scratch session that a holder keeps, for a
 scratch agent only (see
-[Attaching to a holder](#attaching-to-a-holder)). With `--daemon` it shows the
+[Attaching to a holder](#attaching-to-a-holder)). With `--agent` as well it is
+[the window](#the-agent-window) of `ataniq open`. With `--daemon` it shows the
 daemon's leads, read-only (see [The daemon view](#the-daemon-view)), and, only
 when the daemon is a tagged one that serves lead control, a leads view that
 drives scratch leads (see [Lead control](#lead-control-scratch-daemon-only)).
@@ -848,7 +849,7 @@ See `internal/terminalconsole/pairview`.
 
 ```
 ataniq-console --demo [--theme dark|light] [--return-key ctrl+KEY] [--recording NAME] [--linger DURATION] [--no-bell]
-ataniq-console --attach DIR --ticket-file FILE [--viewer] [--shift-enter esc-cr|lf|csi-u|backslash-cr] [--theme dark|light] [--return-key ctrl+KEY]
+ataniq-console --attach DIR --ticket-file FILE [--viewer] [--shift-enter esc-cr|lf|csi-u|backslash-cr] [--theme dark|light] [--return-key ctrl+KEY] [--agent NAME]
 ataniq-console --daemon DIR [--scratch-writer] [--theme dark|light] [--no-bell]
 ```
 
@@ -861,6 +862,9 @@ ataniq-console --daemon DIR [--scratch-writer] [--theme dark|light] [--no-bell]
 - `--ticket-file FILE` names a file, mode 0600, from which the console reads a
   single-use attach ticket each time it needs one. `ataniq-scratch ticket NAME`
   writes it.
+- `--agent NAME` needs `--attach`. It shows only the agent NAME, in place of the
+  cockpit. `ataniq open` uses it. NAME follows the rule of `ataniq new`. See
+  [The agent window](#the-agent-window).
 - `--viewer` requires a viewer ticket. Without the flag, attach requires a
   writer ticket. See [Writer and viewer](#writer-and-viewer).
 - `--shift-enter esc-cr|lf|csi-u|backslash-cr` chooses what Shift+Enter sends
@@ -1090,6 +1094,50 @@ ends the holder. With `ataniq-scratch start --direct` the holder is a child of
 terminal. The holder refuses to start in some cases, such as a kernel that
 allows `TIOCSTI`, and the steps, the files and what is not built are in
 [the lead holder guide](lead-holder.md).
+
+## The agent window
+
+`ataniq open NAME` starts the console with `--attach` and `--agent NAME`. The
+window then shows one agent and nothing of the cockpit. The agent's screen has
+every row but the last, at 80x24 so 80 by 23, and it has the keys from the
+start: every key goes to it, F12 included, except the return key. The last row
+says how the agent is and which keys matter.
+
+The return key, Ctrl+\ by default, gives the keys to the last row, which then
+lists them. Any key that is not listed gives them back to the agent and is not
+sent to it.
+
+- `q` closes the window. The agent goes on running. It takes two keys, because
+  the agent needs every single one, and because the first shows what the second
+  can be.
+- `?` opens the help.
+- PgUp and PgDn page through earlier output, at most 64 lines from the time the
+  window was opened.
+
+A window opened with `--viewer` says that you can only watch, and sends nothing.
+A window under 20 columns or 6 rows says that it is too small, and sends no keys
+until it is larger.
+
+The mouse stays the terminal's own, so that you can mark and copy text with it,
+such as the address of a first sign-in. Nothing is drawn beside the agent's
+screen. An agent that asks for the mouse gets it, and then Shift while you drag
+marks text in most terminals. The agent's requests to write to your clipboard
+(OSC 52) are blocked as everywhere in the console. The first one makes the last
+row say so.
+
+When the connection breaks, the last row says so. The window closes when it is
+not back after three seconds, and when the agent has ended. It puts the terminal
+back in order and prints what happened and what to type next:
+
+| What happened | Exit status |
+| --- | --- |
+| You closed the window | 0 |
+| The agent ended by itself (status 0, or 130 for Ctrl+C) or was stopped (143) | 0 |
+| The agent ended with another status, or nothing says how | 1 |
+| The connection was lost for good, or there never was one | 1 |
+
+The console cannot tell whether an agent still runs after its connection was
+lost. `ataniq open NAME` shows it again or starts it, and `ataniq list` tells.
 
 ## Fixture recordings
 

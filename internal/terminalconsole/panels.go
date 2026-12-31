@@ -329,24 +329,7 @@ func (m *Model) drawPane(p *painter, area uv.Rectangle) {
 	}
 	m.rep.pane.Draw(p.buf, area)
 	ended, status, known := m.paneEnded()
-	dim := ended || (m.live.on() && m.liveDown())
-	for y := area.Min.Y; y < area.Max.Y; y++ {
-		for x := area.Min.X; x < area.Max.X; x++ {
-			c := p.buf.CellAt(x, y)
-			if c == nil {
-				continue
-			}
-			if c.Style.Fg == nil {
-				c.Style.Fg = p.pal.fg
-			}
-			if c.Style.Bg == nil {
-				c.Style.Bg = p.pal.bg
-			}
-			if dim {
-				c.Style.Attrs |= uv.AttrFaint
-			}
-		}
-	}
+	p.settle(area, ended || (m.live.on() && m.liveDown()))
 	m.drawSelection(p, area)
 	if m.live.on() {
 		if title, ls, ok := m.liveBanner(ended); ok {

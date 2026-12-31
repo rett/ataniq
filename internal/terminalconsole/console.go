@@ -352,6 +352,9 @@ type Options struct {
 	// goes to the sink the source returns, and nothing of the fixture is
 	// shown as if it were live data. See LiveSource.
 	Live LiveSource
+	// Agent, with Live, shows only the live session, as the agent of this name,
+	// in the whole window but one line: see agentwindow.go.
+	Agent string
 	// Refresh is how often the source is asked again. Zero means
 	// DefaultRefresh for a source that is a Refresher and never for any
 	// other, so the fixture is asked once; a negative value means never.
@@ -412,6 +415,9 @@ type Options struct {
 func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	if m.live.begun {
 		m.refreshLive()
+	}
+	if m.agentOn() {
+		return m, m.agentUpdate(msg)
 	}
 	switch v := msg.(type) {
 	case tea.WindowSizeMsg:
@@ -700,6 +706,9 @@ func (m *Model) View() tea.View {
 func (m *Model) view() tea.View {
 	if m.width <= 0 || m.height <= 0 {
 		return m.newView("")
+	}
+	if m.agentOn() {
+		return m.agentView()
 	}
 	if m.pairOpen() {
 		return m.pairView()
