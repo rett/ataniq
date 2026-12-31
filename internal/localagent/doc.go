@@ -1,0 +1,39 @@
+// Package localagent keeps the agents of one user on one machine: what
+// "ataniq new" writes, and what it refuses. It has no command and starts
+// nothing.
+//
+// An agent has a name and one folder of the user's to work in. [Open] finds the
+// user's places, [Store.New] makes an agent, [Store.Load] reads one back and
+// checks it, and [Store.List] names them all. The state root is ataniq/local in
+// the user's state folder. Below it:
+//
+//	lock                         held while an agent is made
+//	agents/NAME.json             the agent's record; without it there is no agent
+//	agents/NAME/                 what Ataniq gives the sandbox, and inputs.json
+//	leads/NAME-lead/             the agent's own folders; home and config hold its login
+//	clients/PROGRAM/VERSION/     the client's copy, with no write permission
+//	mirrors, mailbox, pub        empty folders that the sandbox profile asks for
+//
+// Everything is made without following a link. The record is written last and
+// never replaces one, so an interrupted New leaves no agent, and the next New
+// with the name goes on from there. It refuses to go on over a folder that holds
+// anything but Ataniq's own files.
+//
+// The checks here find a mistake or a damaged file. They do not hold off the
+// user's other programs, which can write all of this.
+//
+// # Every start
+//
+// The starter calls [Store.Load], which reads the client's copy again and
+// compares it with the pin, and [Agent.MakeRuntimeFolders]. It calls
+// [Agent.CheckFolder] before the mount points are prepared and before every
+// start, because the user can change the folder in between.
+//
+// # The client
+//
+// client.json holds what is the provider's: the name of the program and its
+// managed settings. No Go file of core may name a provider. The settings turn
+// off web tools, connectors, remote control, updates and telemetry. They
+// restrict none of the client's ways to sign in, because the provider's terms
+// forbid that. Ataniq copies the client unchanged and does not run it here.
+package localagent
