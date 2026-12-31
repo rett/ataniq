@@ -98,6 +98,7 @@ type machine struct {
 type process struct {
 	m       *machine
 	u       unit
+	ag      localagent.Agent // the holder's
 	ln      net.Listener
 	epoch   uint64
 	tickets map[wire.Role]string
@@ -249,15 +250,19 @@ func has(t *testing.T, text string, words ...string) {
 // agent loads the agent as the command does.
 func (m *machine) agent(name string) localagent.Agent {
 	m.t.Helper()
-	s, err := localagent.Open(func(n string) string { return m.env[n] })
-	if err != nil {
-		m.t.Fatal(err)
-	}
-	ag, err := s.Load(name)
+	ag, err := load(func(n string) string { return m.env[n] }, name)
 	if err != nil {
 		m.t.Fatal(err)
 	}
 	return ag
+}
+
+func load(getenv func(string) string, name string) (localagent.Agent, error) {
+	s, err := localagent.Open(getenv)
+	if err != nil {
+		return localagent.Agent{}, err
+	}
+	return s.Load(name)
 }
 
 // ---- the user's systemd ----
@@ -307,6 +312,9 @@ func (m *machine) Start(u unit) error {
 	if p.epoch, err = strconv.ParseUint(flagOf(u.Argv, "--epoch"), 10, 64); err != nil {
 		return err
 	}
+	if p.ag, err = load(p.getenv, flagOf(u.Argv, "--local")); err != nil {
+		return err
+	}
 	switch m.holder {
 	case holderEnds:
 		p.end()
@@ -315,10 +323,20 @@ func (m *machine) Start(u unit) error {
 		return nil
 	}
 	state, _ := json.Marshal(map[string]any{"epoch": p.epoch, "launch_intent": flagOf(u.Argv, "--launch-intent"), "build": m.holderBuild})
-	if err := os.WriteFile(flagOf(u.Argv, "--state-dir")+"/"+buildid.RecordFileName, state, 0o600); err != nil {
+	if err := os.WriteFile(p.ag.HolderState+"/"+buildid.RecordFileName, state, 0o600); err != nil {
 		return err
 	}
-	return p.listen(flagOf(u.Argv, "--runtime-dir")+"/control.sock", p.serve)
+	return p.listen(p.ag.Runtime+"/control.sock", p.serve)
+}
+
+// getenv is the environment of the unit, and nothing of the shell's.
+func (p *process) getenv(name string) string {
+	for _, e := range p.u.Env {
+		if v, ok := strings.CutPrefix(e, name+"="); ok {
+			return v
+		}
+	}
+	return ""
 }
 
 func (p *process) listen(sock string, serve func(net.Conn)) error {
@@ -369,7 +387,7 @@ func (p *process) answer(req wire.Request) wire.Response {
 	switch req.Op {
 	case wire.OpStatus:
 		st := wire.Status{
-			Lead: flagOf(p.u.Argv, "--role"), Epoch: p.epoch, Runtime: "x", Idle: wire.IdleUnknown,
+			Lead: p.ag.Name + "/lead", Epoch: p.epoch, Runtime: "x", Idle: wire.IdleUnknown,
 			Size: wire.Size{Columns: 100, Rows: 30}, Caps: wire.DefaultCaps(), Counters: map[string]uint64{},
 			WriterPresent: p.present[wire.RoleWriter], ViewerPresent: p.present[wire.RoleViewer],
 			Facts: wire.Facts{StreamEnded: wire.FactNo, TUIExited: wire.FactNo, TreeGone: wire.FactUnknown},
@@ -406,7 +424,7 @@ func (p *process) end() {
 	}
 	if p.ln != nil {
 		rec, _ := json.Marshal(session.FinalRecord{Epoch: strconv.FormatUint(p.epoch, 10)})
-		if err := os.WriteFile(flagOf(p.u.Argv, "--state-dir")+"/"+session.FinalName, rec, 0o600); err != nil {
+		if err := os.WriteFile(p.ag.HolderState+"/"+session.FinalName, rec, 0o600); err != nil {
 			p.m.t.Error(err)
 		}
 	}

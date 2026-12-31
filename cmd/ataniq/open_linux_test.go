@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -27,7 +28,7 @@ func made(t *testing.T) *machine {
 func TestOpen(t *testing.T) {
 	m := made(t)
 	s := m.ok("open", "notes")
-	has(t, s.out, checksLine, "ataniq stop notes", "loginctl enable-linger", "sign in")
+	has(t, s.out, "11 checks passed; 1 not made: nobody outside the project has audited this sandbox", "ataniq stop notes", "loginctl enable-linger", "sign in")
 	if got := m.startedNames(); !slices.Equal(got, []string{both[1], both[0]}) {
 		t.Fatalf("started %v, want the network helper and then the agent", got)
 	}
@@ -41,21 +42,14 @@ func TestOpen(t *testing.T) {
 	}
 
 	argv := m.started[1].Argv
-	want := []string{
-		"/usr/lib/ataniq/ataniq-holder", "--local",
-		"--sandbox-inputs", ag.State + "/inputs.json",
-		"--egress-dir", m.base + "/r/ataniq/egress/notes",
-		"--role", "notes/lead", "--epoch", "1", "--launch-intent", flagOf(argv, "--launch-intent"),
-		"--runtime", program(t), "--runtime-version", clientVersion, "--profile-digest", ag.ProfileDigest,
-		"--tree", m.base + "/h/notes", "--state-dir", ag.HolderState, "--runtime-dir", ag.Runtime,
-		"--role-lock", ag.State + "/role.lock", "--daemon-lock", ag.State + "/daemon.lock",
+	intent := flagOf(argv, "--launch-intent")
+	if !regexp.MustCompile(`^[0-9a-f]{32}$`).MatchString(intent) {
+		t.Errorf("the launch intent is %q", intent)
+	}
+	if want := []string{
+		"/usr/lib/ataniq/ataniq-holder", "--local", "notes", "--epoch", "1", "--launch-intent", intent,
 		"--cols", "120", "--rows", "40",
-	}
-	for _, e := range ag.Env {
-		want = append(want, "--env", e.Name+"="+e.Value)
-	}
-	want = append(append(want, "--"), ag.Argv...)
-	if !slices.Equal(argv, want) {
+	}; !slices.Equal(argv, want) {
 		t.Errorf("the holder gets\n%q, want\n%q", argv, want)
 	}
 	for _, p := range []string{
@@ -70,6 +64,28 @@ func TestOpen(t *testing.T) {
 	window := []string{"/usr/lib/ataniq/ataniq-console", "--attach", ag.Runtime, "--ticket-file", ag.Runtime + "/ticket-writer"}
 	if len(m.windows) != 1 || !slices.Equal(m.windows[0], window) {
 		t.Errorf("the windows are %q, want %q", m.windows, window)
+	}
+}
+
+// The shell can name other folders than the user's systemd does. The holder of
+// this machine knows only its unit's environment.
+func TestOpenWithTheShellsFolders(t *testing.T) {
+	m := newMachine(t)
+	m.env["XDG_STATE_HOME"], m.env["XDG_CONFIG_HOME"] = m.base+"/state", m.base+"/config"
+	m.ok("new", "notes", m.base+"/h/notes")
+	m.ok("open", "notes")
+	if got := m.stateOf("notes"); got != stateOpen {
+		t.Errorf("the state is %q", got)
+	}
+}
+
+func TestHolderArgsKeepTheWindowInBounds(t *testing.T) {
+	for size, want := range map[[2]int]string{
+		{0, 0}: "--cols 100 --rows 30", {1, 1}: "--cols 20 --rows 5", {9999, 9999}: "--cols 500 --rows 200",
+	} {
+		if got := strings.Join(holderArgs("notes", 1, "x", size[0], size[1]), " "); !strings.HasSuffix(got, want) {
+			t.Errorf("%v gives %q", size, got)
+		}
 	}
 }
 

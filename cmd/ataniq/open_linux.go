@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -33,7 +35,7 @@ const (
 	// checksLine says what a holder that answers has passed: it gives the agent
 	// free only when every check but the tenth is good, and the tenth asks for
 	// an audit that nobody has made.
-	checksLine = "11 checks passed; 1 not audited: nobody outside has reviewed this sandbox"
+	checksLine = "11 checks passed; 1 not made: nobody outside the project has audited this sandbox"
 )
 
 var (
@@ -251,11 +253,10 @@ func (a *app) launch(ctx context.Context, ag localagent.Agent, ch *buildid.Check
 		return 0, fmt.Errorf("its starts cannot be counted: %w", err)
 	}
 	defer hold.Release()
-	intent, err := holderctl.NewCommandID("open")
-	if err != nil {
-		return 0, errors.Join(err, hold.Undo())
-	}
-	if err := a.units.Start(agentService(ag, progs[holderProgram], hold.N, intent, cols, rows)); err != nil {
+	var random [16]byte
+	rand.Read(random[:]) // which never fails
+	intent := hex.EncodeToString(random[:])
+	if err := a.units.Start(a.agentService(ag, progs[holderProgram], hold.N, intent, cols, rows)); err != nil {
 		return 0, errors.Join(fmt.Errorf("systemd cannot run it: %w", err), hold.Undo())
 	}
 	err = a.await(ctx, ag, hold.N, a.lim.start)
@@ -307,8 +308,14 @@ func egressService(ag localagent.Agent, program string) unit {
 
 // agentService is the holder's unit. The time to stop leaves the holder room to
 // end the agent and to write its last record: without that record the end looks
-// like a crash.
-func agentService(ag localagent.Agent, program string, epoch uint64, intent string, cols, rows int) unit {
+// like a crash. The holder looks for the agent by the same variables as this
+// command, and the user's systemd can have other values of them than the shell.
+// An empty one counts as unset.
+func (a *app) agentService(ag localagent.Agent, program string, epoch uint64, intent string, cols, rows int) unit {
+	var env []string
+	for _, name := range []string{"HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME"} {
+		env = append(env, name+"="+a.getenv(name))
+	}
 	return unit{
 		Name: agentUnit(ag.Name), Description: "Ataniq agent " + ag.Name,
 		Properties: []string{
@@ -317,42 +324,27 @@ func agentService(ag localagent.Agent, program string, epoch uint64, intent stri
 			"StandardError=truncate:" + path.Join(ag.State, logFile),
 			"ExecStopPost=/usr/bin/systemctl --user --no-block stop " + egressUnit(ag.Name),
 		},
-		Argv: append([]string{program}, holderArgs(ag, epoch, intent, cols, rows)...),
+		Env:  env,
+		Argv: append([]string{program}, holderArgs(ag.Name, epoch, intent, cols, rows)...),
 	}
 }
 
-// holderArgs is the holder's command line in this mode: the flags that every
-// mode has, and the two that inputs.json and the folder of the proxy need. The
-// holder adds argv and environment to the inputs.
-func holderArgs(ag localagent.Agent, epoch uint64, intent string, cols, rows int) []string {
+// holderArgs is the holder's whole command line in this mode. The holder loads
+// the agent by its name and takes everything else from it.
+func holderArgs(name string, epoch uint64, intent string, cols, rows int) []string {
 	within := func(n, unset, least, most int) string {
 		if n == 0 {
 			n = unset
 		}
 		return strconv.Itoa(max(least, min(n, most)))
 	}
-	args := []string{
-		"--local",
-		"--sandbox-inputs", path.Join(ag.State, "inputs.json"),
-		"--egress-dir", ag.Egress,
-		"--role", ag.Name + "/lead",
+	return []string{
+		"--local", name,
 		"--epoch", strconv.FormatUint(epoch, 10),
 		"--launch-intent", intent,
-		"--runtime", ag.Inputs.Runtime,
-		"--runtime-version", ag.ClientVersion,
-		"--profile-digest", ag.ProfileDigest,
-		"--tree", ag.Folder,
-		"--state-dir", ag.HolderState,
-		"--runtime-dir", ag.Runtime,
-		"--role-lock", path.Join(ag.State, "role.lock"),
-		"--daemon-lock", path.Join(ag.State, "daemon.lock"),
 		"--cols", within(cols, 100, session.MinCols, session.MaxCols),
 		"--rows", within(rows, 30, session.MinRows, session.MaxRows),
 	}
-	for _, e := range ag.Env {
-		args = append(args, "--env", e.Name+"="+e.Value)
-	}
-	return append(append(args, "--"), ag.Argv...)
 }
 
 // show gives the terminal to the console. The first window writes to the agent
