@@ -140,7 +140,7 @@ func TestFolders(t *testing.T) {
 			return f.home + "/notes"
 		}, nil},
 		{"open to others", func(f *fixture) string { f.chmod(f.home+"/notes", 0o755); return f.home + "/notes" }, nil},
-		{"a repository", func(f *fixture) string { f.mkdir(f.home + "/notes/.git"); return f.home + "/notes" }, nil},
+		{"a repository", func(f *fixture) string { f.repository("a = 1"); return f.home + "/notes" }, nil},
 		{"by a home that is a link", func(f *fixture) string {
 			f.link(f.home, f.base+"/linked")
 			f.env["HOME"] = f.base + "/linked"
@@ -252,7 +252,7 @@ func TestCheckFolderLater(t *testing.T) {
 			f := newFixture(t)
 			dir := f.home + "/notes"
 			if c.git {
-				f.mkdir(dir + "/.git")
+				f.repository("a = 1")
 			}
 			a := f.new("notes", dir)
 			c.change(f, dir)

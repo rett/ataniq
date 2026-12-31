@@ -39,6 +39,20 @@ func (s *Store) New(name, folder string, tools Tools) (Agent, error) {
 	if err := s.place(folder).CheckPlace(path.Dir(s.state)); err != nil {
 		return Agent{}, placeErr(folder, err)
 	}
+	a, r, files, err := s.compose(name, folder, hasGit(folder), tools)
+	if err != nil {
+		return Agent{}, err
+	}
+	for _, p := range []string{a.Runtime + "/control.sock", a.Egress + "/egress.sock"} {
+		if len(p) > maxSocketPath {
+			return Agent{}, refuse(nil, "the path %s is too long for a socket (%d bytes, at most %d): choose a shorter name for the agent, or a shorter XDG_RUNTIME_DIR", p, len(p), maxSocketPath)
+		}
+	}
+	if !makeFolder {
+		if err := a.lookFolder(); err != nil {
+			return Agent{}, err
+		}
+	}
 	t, err := s.openState(makeTree)
 	if err != nil {
 		return Agent{}, err
@@ -60,16 +74,6 @@ func (s *Store) New(name, folder string, tools Tools) (Agent, error) {
 	if makeFolder {
 		if err := makeEmpty(folder); err != nil {
 			return Agent{}, err
-		}
-	}
-
-	a, r, files, err := s.compose(name, folder, hasGit(folder), tools)
-	if err != nil {
-		return Agent{}, err
-	}
-	for _, p := range []string{a.Runtime + "/control.sock", a.Egress + "/egress.sock"} {
-		if len(p) > maxSocketPath {
-			return Agent{}, refuse(nil, "the path %s is too long for a socket (%d bytes, at most %d): choose a shorter name for the agent, or a shorter XDG_RUNTIME_DIR", p, len(p), maxSocketPath)
 		}
 	}
 

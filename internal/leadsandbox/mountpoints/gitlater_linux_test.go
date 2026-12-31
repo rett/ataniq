@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"golang.org/x/sys/unix"
+
+	"ataniq/internal/leadsandbox/profile"
 )
 
 // newLaterFixture is an agent that was made and started without a .git, and has
@@ -127,9 +129,24 @@ func TestAddGitMetaRefusals(t *testing.T) {
 			c.setup(f, f.tree+"/.git")
 			before := listing(t, f.base)
 			wantKind(t, AddGitMeta(f.in), c.kind)
+			wantKind(t, LookPlainFolder(f.in), c.kind)
 			sameListing(t, before, listing(t, f.base))
 		})
 	}
+}
+
+// The look comes before Ataniq's own folders are made.
+func TestLookPlainFolder(t *testing.T) {
+	for _, git := range []bool{false, true} {
+		f := newPlainFixture(t, git)
+		f.remove(f.state)
+		if err := LookPlainFolder(f.in); err != nil {
+			t.Errorf("git %v: %v", git, err)
+		}
+		f.remove(f.tree)
+		wantKind(t, LookPlainFolder(f.in), ErrMissing)
+	}
+	wantKind(t, LookPlainFolder(newFixture(t, profile.Runtimes()[0]).in), ErrInvalid)
 }
 
 func TestAddGitMetaWantsAPlainFolderWithGit(t *testing.T) {

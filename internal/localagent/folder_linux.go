@@ -22,6 +22,20 @@ func (a Agent) CheckFolder() error {
 	return a.words(rep.Problems[0])
 }
 
+// lookFolder refuses what a first start would refuse in the user's folder. It
+// needs nothing of the agent on the disk.
+func (a Agent) lookFolder() error {
+	err := mountpoints.LookPlainFolder(a.Profile)
+	var p *mountpoints.Problem
+	if errors.As(err, &p) && p.Kind == mountpoints.ErrMissing && strings.HasPrefix(p.Path, a.Folder+"/.git/") {
+		return refuse(p, "%s/.git is not a whole repository: %s does not exist. Move .git away, or name another folder", a.Folder, p.Path)
+	}
+	if err != nil {
+		return a.gitErr(err)
+	}
+	return nil
+}
+
 // words says what a problem means to the user.
 func (a Agent) words(p *mountpoints.Problem) error {
 	git := a.Folder + "/.git"

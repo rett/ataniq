@@ -219,7 +219,7 @@ func TestList(t *testing.T) {
 // The profile is the one the start makes of the inputs, but for the workspace.
 func TestProfileFollowsTheInputs(t *testing.T) {
 	f := newFixture(t)
-	f.mkdir(f.home + "/notes/.git")
+	f.repository("a = 1")
 	a := f.new("notes", f.home+"/notes")
 	in := a.Inputs
 	in.Network, in.AgentEnv = network, a.Env

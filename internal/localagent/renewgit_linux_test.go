@@ -169,6 +169,39 @@ func TestRenewGitRefusals(t *testing.T) {
 	}
 }
 
+// What a first start would refuse, New refuses with the same words, and it makes
+// nothing.
+func TestNewRefusesTheGit(t *testing.T) {
+	for _, c := range []struct {
+		name   string
+		change func(f *fixture, git string)
+		words  []string
+	}{
+		{"a file", func(f *fixture, git string) { f.remove(git); f.write(git, "gitdir: x\n", 0o644) },
+			[]string{"/.git is a file", "worktree or a submodule"}},
+		{"a link", func(f *fixture, git string) { f.remove(git); f.link(f.base, git) },
+			[]string{"/.git is a symbolic link", "move .git away"}},
+		{"an include", func(f *fixture, git string) { f.write(git+"/config", "[include]\n\tpath = ../x\n", 0o644) },
+			[]string{"/.git/config has an include section", "Remove that section"}},
+		{"a hooks link", func(f *fixture, git string) { f.remove(git + "/hooks"); f.link(f.base, git+"/hooks") },
+			[]string{"/.git/hooks is a symbolic link"}},
+		{"a commondir", func(f *fixture, git string) { f.write(git+"/commondir", "../x\n", 0o644) },
+			[]string{"/.git/commondir sends git to another folder"}},
+		{"half a repository", func(f *fixture, git string) { f.remove(git + "/info") },
+			[]string{"/.git is not a whole repository", "/.git/info does not exist", "Move .git away"}},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.repository("a = 1")
+			c.change(f, f.home+"/notes/.git")
+			before := f.everything(f.base)
+			_, err := f.open().New("notes", f.home+"/notes", f.tools)
+			refused(t, err, c.words...)
+			same(t, "after the refusal", f.everything(f.base), before)
+		})
+	}
+}
+
 // A RenewGit is ended at each of its steps in turn, and the folder can change
 // again before the next one. A copy of a repository that is gone is not used.
 func TestInterruptedRenewGit(t *testing.T) {
