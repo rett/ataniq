@@ -1,6 +1,6 @@
 # Maturity
 
-This table describes [release 0.0.22](../CHANGELOG.md#0022---2026-12-29).
+This table describes [release 0.0.23](../CHANGELOG.md#0023---2026-12-31).
 
 | Capability | Status | Source |
 | --- | --- | --- |
