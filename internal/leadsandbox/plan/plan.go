@@ -53,9 +53,9 @@ const (
 	// MaxPassFDs is the most descriptors the pass-through step places, of
 	// every kind together: the cap of the probe's pass-fds mode, which a test
 	// of the probe compares with this number. A plan needs one per bind row
-	// Ataniq supplies (29 at most in the bind table today), one per extra
-	// placeholder (the profile allows 64), the seccomp file and the report
-	// channel: 95 at most. 128 leaves room for rows the table gains. A plan above it is
+	// Ataniq supplies (30 at most in the bind table today), one per extra
+	// placeholder (the profile allows 64), the seccomp file and the gate's two
+	// numbers: 97 at most. 128 leaves room for rows the table gains. A plan above it is
 	// refused rather than left to fail in the step.
 	MaxPassFDs = 128
 )
@@ -90,10 +90,19 @@ const (
 	PurposeReport  = "report"
 )
 
-// The notes every plan carries. Verify checks that they are present.
+// FilterSHA256 is the SHA-256 of Ataniq's own seccomp filter, the bytes of
+// seccompfilter.Bytes: the only filter a plan without a network device accepts.
+// It is written out because that package exists for one platform only and this
+// one starts nothing; a test compares the two.
+const FilterSHA256 = "190a2a0197134b0076f840f115150d25848b705007a6501f0422291246c6b01a"
+
+// The notes of a plan. Verify checks that a plan has the ones its inputs and
+// options give.
 const (
-	// NoteShareNet explains --share-net.
+	// NoteShareNet explains --share-net, in a plan with pasta.
 	NoteShareNet = "--share-net is passed because bubblewrap runs inside the network namespace that pasta made; it does not share the host's network"
+	// NoteNoDevice takes its place in a plan without a network device.
+	NoteNoDevice = "no pasta runs and --share-net is not passed: --unshare-all makes a network namespace of the sandbox's own, which has loopback and no other device"
 	// NoteNestedUserns states owner decision R17.
 	NoteNestedUserns = "nested user namespaces stay available (owner decision R17): --disable-userns and --assert-userns-disabled are not passed, so code inside can create user namespaces and reach kernel code that is reachable only through them; this is a larger kernel surface than with them disabled"
 	// NoteBindSources states rule G1 of the sandbox plan.
@@ -101,7 +110,10 @@ const (
 	// NoteBindFDs states how the sources Ataniq supplies are bound (rule B1),
 	// and what nothing here shows.
 	NoteBindFDs = "bind sources by descriptor (rule B1): every bind source Ataniq supplies is bound from a descriptor (--bind-fd, --ro-bind-fd), never by path; the pass-fds step, the last host-side code before bubblewrap, opens the folder each walk starts from without following a symbolic link, walks the path beneath that handle in one openat2 lookup that follows none (RESOLVE_BENEATH, RESOLVE_NO_SYMLINKS), checks on the descriptor it got that the source is the folder or the regular file the row binds, and places that descriptor at the number bubblewrap is given; a source its walk refuses ends the step before bubblewrap starts; whether bubblewrap mounts the object behind the descriptor, and closes the descriptor before the command inside starts, are qualification items that nothing here shows [qualify]"
-	// NoteNoSeccomp is the note of a plan without a seccomp file.
+	// NoteNoSeccomp is the note of a plan without a seccomp file. It speaks of
+	// the policies with pasta, for which no filter is chosen: Ataniq's own
+	// (FilterSHA256) is for the sandbox without a network device. The words are
+	// part of those plans and stay as they are.
 	NoteNoSeccomp = "no seccomp filter: none has been reviewed"
 	// NoteSession explains why bubblewrap does not make the session.
 	NoteSession = "bubblewrap does not make the session (--new-session is never passed): the probe gives the agent its session and controlling terminal, so the launcher does not set a controlling terminal"
@@ -126,7 +138,8 @@ func refuse(field, format string, args ...any) error {
 type Options struct {
 	// PastaPath and BwrapPath are the absolute paths of the pasta and
 	// bubblewrap executables, as the caller found and checked them. The plan
-	// never looks a program up in PATH.
+	// never looks a program up in PATH. Under a network policy without a network
+	// device no pasta runs, and PastaPath must be empty.
 	PastaPath string
 	BwrapPath string
 
@@ -180,7 +193,9 @@ type Options struct {
 
 	// SeccompFD is the descriptor number the pass-through step will open the
 	// seccomp file at, from MinSeccompFD to MaxSeccompFD. It is required when
-	// the inputs name a seccomp file and must be zero when they do not.
+	// the inputs name a seccomp file and must be zero when they do not. Under a
+	// network policy without a network device the inputs must name one, with the
+	// digest FilterSHA256.
 	SeccompFD int
 
 	// ReportPath is the absolute host path the holder made for the report
@@ -207,7 +222,8 @@ type Options struct {
 	// plan carries no report path: ReportPath, ReportDir and ReportFD must be
 	// empty and zero, the pass-through step makes the connection with
 	// --connect, and the probe inside gets both descriptor numbers and the
-	// binding it expects of the release. Without one every rule above stands.
+	// binding it expects of the release. Without one every rule above stands. A
+	// network policy without a network device requires one.
 	Gate *Gate
 
 	// StrictDeliveryV2 requires a Gate and an independently pinned final
@@ -229,7 +245,8 @@ const (
 // File is a descriptor the pass-through step of the plan opens, at the number
 // FD, before it executes bubblewrap. The launcher opens nothing: pasta closes
 // every descriptor it inherits, so only a process that pasta starts can open
-// one for bubblewrap.
+// one for bubblewrap. Without pasta the step does the same, and closes every
+// other descriptor itself.
 type File struct {
 	FD int
 	// Path is the host path the step opens.
@@ -326,9 +343,11 @@ type Mount struct {
 // Plan is a launch plan. Argv is Pasta, PassFDs, Bwrap and Inner joined.
 type Plan struct {
 	// Argv is the whole command: pasta, its arguments, "--", the pass-through
-	// step, "--", bwrap, its arguments, "--", the probe command line.
+	// step, "--", bwrap, its arguments, "--", the probe command line. Without a
+	// network device it starts with the pass-through step.
 	Argv []string
-	// Pasta is the pasta executable and its arguments, ending in "--".
+	// Pasta is the pasta executable and its arguments, ending in "--". It is
+	// empty under a network policy without a network device, and only there.
 	Pasta []string
 	// PassFDs is the pass-through step: the host path of the probe binary,
 	// "pass-fds", one --read FD=PATH or --write FD=PATH per entry of Files,
@@ -438,12 +457,12 @@ func Build(in profile.Inputs, opt Options) (*Plan, error) {
 	}
 
 	files := wantFiles(in, opt)
-	network, err := in.NetworkPolicy()
-	if err != nil {
-		return nil, err
+	var pasta []string
+	if !f.network.NoDevice() {
+		pasta = append([]string{opt.PastaPath}, f.network.PastaArgs()...)
 	}
 	p := &Plan{
-		Pasta:   append([]string{opt.PastaPath}, network.PastaArgs()...),
+		Pasta:   pasta,
 		PassFDs: passFDs(in.ProbeBinary, files, walks, opt.Gate),
 		Bwrap:   append([]string{opt.BwrapPath}, e.args...),
 		Inner:   probeCommand(opt, digest),
@@ -584,10 +603,11 @@ func probeCommand(opt Options, digest string) []string {
 // facts are what the profile derives from the inputs: each call validates the
 // inputs, so the plan asks once.
 type facts struct {
-	table  []profile.Bind
-	flags  []string
-	env    []profile.EnvVar
-	digest string
+	table   []profile.Bind
+	flags   []string
+	env     []profile.EnvVar
+	digest  string
+	network sandboxnet.Policy
 }
 
 // derive validates the inputs and derives their facts. The error is the
@@ -607,6 +627,9 @@ func derive(in profile.Inputs) (*facts, error) {
 	if f.digest, err = in.Digest(); err != nil {
 		return nil, err
 	}
+	if f.network, err = in.NetworkPolicy(); err != nil {
+		return nil, err
+	}
 	return &f, nil
 }
 
@@ -618,7 +641,11 @@ func (o Options) check(in profile.Inputs, f *facts) (string, error) {
 	if err := o.applyHostSources(in, f); err != nil {
 		return "", err
 	}
-	if err := checkPath("pasta executable", o.PastaPath); err != nil {
+	if f.network.NoDevice() {
+		if err := o.checkNoDevice(in, f.network.Name()); err != nil {
+			return "", err
+		}
+	} else if err := checkPath("pasta executable", o.PastaPath); err != nil {
 		return "", err
 	}
 	if err := checkPath("bubblewrap executable", o.BwrapPath); err != nil {
@@ -660,6 +687,24 @@ func (o Options) check(in profile.Inputs, f *facts) (string, error) {
 		return "", refuse("working folder", "%s is outside the tree %s and the home %s", workDir, tree, profile.HomeInside)
 	}
 	return workDir, nil
+}
+
+// checkNoDevice holds the options to what a network policy without a network
+// device needs: no pasta, Ataniq's own seccomp filter and a gate. The filter is
+// needed because a network namespace does not hold every socket family (vsock),
+// and the gate so that no agent runs before the checks of the start are judged.
+func (o Options) checkNoDevice(in profile.Inputs, policy sandboxnet.PolicyName) error {
+	switch {
+	case o.PastaPath != "":
+		return refuse("pasta executable", "is given, and the network policy %s runs no pasta", policy)
+	case !in.SeccompEnabled():
+		return refuse("seccomp filter", "missing: the network policy %s needs Ataniq's own filter", policy)
+	case in.SeccompSHA256 != FilterSHA256:
+		return refuse("seccomp filter", "the digest is not the one of Ataniq's own filter, %s, which the network policy %s needs", FilterSHA256, policy)
+	case o.Gate == nil:
+		return refuse("gate", "missing: the network policy %s needs one", policy)
+	}
+	return nil
 }
 
 // isHostRow says a row of the table is a bind of the host's own path.
@@ -1106,8 +1151,13 @@ func noteReport(fd int) string {
 }
 
 func notes(in profile.Inputs, opt Options, workDir string, left []string) []string {
+	// The error is Validate's to report: Build and Verify refuse such inputs.
+	network, _ := in.NetworkPolicy()
 	n := []string{NoteShareNet, NoteNestedUserns, NoteBindSources, NoteBindFDs}
-	if in.SeccompEnabled() {
+	if network.NoDevice() {
+		n[0] = NoteNoDevice
+		n = append(n, fmt.Sprintf("seccomp filter: Ataniq's own, by the digest the caller gives (sha256 %s), opened read-only as descriptor %d by the pass-fds step and passed to bubblewrap with --seccomp; this package compares the digest and does not read the file; nobody outside Ataniq has reviewed the filter", in.SeccompSHA256, opt.SeccompFD))
+	} else if in.SeccompEnabled() {
 		n = append(n, fmt.Sprintf("seccomp file named by the caller (sha256 %s), opened read-only as descriptor %d by the pass-fds step after pasta and passed to bubblewrap with --seccomp: this package neither reads nor generates a filter", in.SeccompSHA256, opt.SeccompFD))
 	} else {
 		n = append(n, NoteNoSeccomp)
@@ -1128,14 +1178,15 @@ func notes(in profile.Inputs, opt Options, workDir string, left []string) []stri
 	} else {
 		n = append(n, noteReport(opt.ReportFD), NotePWD(workDir))
 	}
-	n = append(n, noteNetwork(in), NoteSession)
+	n = append(n, noteNetwork(network), NoteSession)
 	return append(n, left...)
 }
 
 // noteNetwork is the note about the network policy.
-func noteNetwork(in profile.Inputs) string {
-	// The error is Validate's to report: Build and Verify refuse such inputs.
-	p, _ := in.NetworkPolicy()
+func noteNetwork(p sandboxnet.Policy) string {
+	if p.NoDevice() {
+		return fmt.Sprintf("network: policy %s: no network device, no route and no DNS; the one way out is the egress proxy's socket, %s in %s, a folder bound read-only; HTTPS_PROXY names 127.0.0.1:%d inside, where a forwarder has to listen and connect to that socket; this plan names no forwarder and does not show one", p.Name(), p.ProxySocketName(), p.ProxySocketDir(), p.ProxyNSPort())
+	}
 	if p.Name() == sandboxnet.PolicyOpen {
 		return "network: pasta arguments of sandboxnet.PastaArgs (outbound NAT, no port forwarding); outbound traffic is not narrowed"
 	}
