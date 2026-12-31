@@ -3,9 +3,9 @@
 A persistent agent for any kind of work, on your own machine, locked in by
 default, that asks you on your own phone.
 
-That is the aim. Ataniq is still being built, and **it is not ready for everyday
-use: no release can start an agent yet.** Today you can try the console with
-sample data, read the design, or help build it.
+That is the aim. Today Ataniq runs an agent on one Linux computer, locked into
+one folder, and you talk to it in your terminal. **It is new, and nobody outside
+the project has audited the sandbox.** Approval on the phone is still to come.
 
 The agents are meant for many kinds of longer work: software, but also writing,
 research and other projects. Software is the first kind being built and tried.
@@ -16,9 +16,32 @@ checks their work before it reaches your branch. It works without Ataniq. Later,
 Ataniq is meant to run the agent that leads a Qargi project. Work that isn't
 software won't need Qargi.
 
+## Run an agent
+
+You need Linux on a 64-bit Intel or AMD processor, and an account with the
+agent's provider. On Debian 13 or Ubuntu 26.04, download the file
+`ataniq_VERSION_amd64.deb` of the
+[latest release](https://github.com/rett/ataniq/releases/latest), and in the
+folder where it is:
+
+```sh
+sudo apt install ./ataniq_VERSION_amd64.deb
+ataniq new notes
+ataniq open notes
+```
+
+The agent `notes` works in the new folder `~/ataniq/notes`. It sees none of your
+other files, and reaches only its provider on the network. You install its
+client, Claude Code, yourself. The [guide](docs/one-machine.md) says what else
+you need, what the sandbox does not promise, and how to stop and remove an agent.
+
+On another distribution with systemd 254 and bubblewrap, build it as described
+below, but with `make local-package` as the last step. The command is then
+`build/local/ataniq`.
+
 ## Try the console
 
-You need Linux on a 64-bit Intel or AMD processor, Git, Make, Python 3, `flock`,
+This shows Ataniq's larger design with sample data. You need Linux on a 64-bit Intel or AMD processor, Git, Make, Python 3, `flock`,
 Go 1.21 or newer, and about 1 GB of free space. With a fast connection it takes
 about a minute.
 
@@ -47,9 +70,9 @@ approvals, `?` for help and `q` to quit. The
 | | Today |
 | --- | --- |
 | Console with sample data | Yes, with the steps above |
-| Agents in a sandbox, with approval on the phone | Only in a development build, on a machine set aside for it |
-| Starting an agent with a release | No |
-| Work other than software | Planned. The guided project setup on the phone already asks about writing, podcasts and books, but only a software plan can be handed on |
+| An agent in a sandbox on your own computer, under your own account | Yes, with the steps above. New, and not audited |
+| Agents under accounts of their own, with approval on the phone | Only in a development build, on a machine set aside for it |
+| Work other than software | Yes, with files in the agent's folder. The guided project setup on the phone can hand on only software plans |
 | Web access and outside services, allowed for each agent separately | Planned. Off for every agent today |
 | Several machines working together | Planned |
 | Other AI providers | Planned. The development build has run one provider's agent |
@@ -59,10 +82,9 @@ approvals, `?` for help and `q` to quit. The
 
 What comes next, in the planned order:
 
-1. One agent on one machine, without a second machine, a domain or Git.
-2. Web access for each agent.
-3. Approval on the phone without a domain of your own.
-4. The console with your real projects: start, watch, write, stop, approve.
+1. Web access for each agent.
+2. Approval on the phone without a domain of your own.
+3. The console with your real projects: start, watch, write, stop, approve.
 
 ## How it is meant to work
 
@@ -81,8 +103,8 @@ The [architecture brief](docs/architecture.md) and the
 
 ## Help build it
 
-Three things help most now: try the console and report what confuses you, build it
-on your distribution and report what fails, and read the
+Three things help most now: run an agent and report what confuses you, build
+Ataniq on your distribution and report what fails, and read the
 [sandbox design](docs/lead-sandbox.md) and say what it misses. Please use
 [issues](https://github.com/rett/ataniq/issues).
 

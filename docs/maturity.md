@@ -13,7 +13,7 @@ This table describes [release 0.0.22](../CHANGELOG.md#0022---2026-12-29).
 | Controller-handoff model and independent verifier; bounded synthetic results only | Library | [Controller qualification](../qualification/controllerhandoff/README.md) |
 | Codex mock tests; live attachment unqualified | Library | [Codex qualification](qualification-codex.md) |
 | Production orchestration service, runner, authenticated durable admission and provider execution | Proposed | [Status in detail](status.md#today) |
-| Released CLI | Proposed | [Status in detail](status.md#today) |
+| An agent on one computer under the user's own account: `ataniq` and its Debian package; the sandbox is checked at every start and not audited | Release | [Guide](one-machine.md) |
 | Released console | Proposed | [Console guide](terminal-console.md) |
 | Console `--demo`, `--attach` live scratch holder, and `--daemon DIR` read-only daemon view | Scratch only, untagged, provisional | [Console guide](terminal-console.md) |
 | Scratch lead control in the console with an `ataniq_canary` daemon | Scratch only | [Console guide](terminal-console.md#lead-control-scratch-daemon-only) |
