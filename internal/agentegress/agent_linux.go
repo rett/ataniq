@@ -59,6 +59,8 @@ func listen(c Config, d egressproxy.Dialer, peer func(net.Conn) (uint32, error))
 		// Below the time that the start check waits for an answer.
 		DialTime: sandboxnet.ProxyDialTimeout,
 		Log:      c.Log,
+		// The agent's text must not get into the journal as a host.
+		HostsOnly: true,
 		// One user has every connection, so the limits are the agent's.
 		Caller: func(conn net.Conn) (uint32, error) {
 			uid, err := peer(conn)

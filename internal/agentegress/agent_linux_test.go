@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -280,6 +281,38 @@ func TestDialEndsBeforeTheStartCheck(t *testing.T) {
 	}
 	if got >= sandboxnet.ProxyCheckTimeout || sandboxnet.ProxyDialTimeout >= sandboxnet.ProxyCheckTimeout {
 		t.Errorf("a dial has %v (the policy's limit is %v), and the start check waits only %v", got, sandboxnet.ProxyDialTimeout, sandboxnet.ProxyCheckTimeout)
+	}
+}
+
+// TestLogsHostsOnly: the journal has the hosts that the agent asked for and no
+// other text of the agent's.
+func TestLogsHostsOnly(t *testing.T) {
+	u, log := newUpstream(t), &journal{}
+	a, _ := start(t, u, privateFolder(t), log, hostA)
+	const word = "(not a host name)"
+	long := strings.Repeat("sub.", 40) + hostB
+	var want []string
+	for _, c := range []struct{ host, logged string }{
+		{hostB, hostB},
+		{"[2606:4700:4700::1111]", "[2606:4700:4700::1111]"},
+		{long, long[:64]},
+		{hostB + "/home/marked", word},
+		{"marked\x01" + hostB, word},
+		{strings.Repeat("m", 3000), word},
+		{"[fe80::1%/home/marked]", word},
+	} {
+		if status, _ := connect(t, a.Path(), c.host+":443"); status != "403 Forbidden" {
+			t.Errorf("%q: %q", c.host, status)
+		}
+		want = append(want, c.logged)
+	}
+	var got []string
+	for _, line := range strings.Split(log.text(), "\n") {
+		_, host, _ := strings.Cut(line, " host=")
+		got = append(got, host)
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("logged %q, want %q", got, want)
 	}
 }
 

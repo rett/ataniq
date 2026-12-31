@@ -13,6 +13,7 @@ import (
 	"io"
 	"math/big"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -454,6 +455,51 @@ func TestJournalHoldsNoContent(t *testing.T) {
 				t.Fatalf("the journal line %q holds %q", l, m)
 			}
 		}
+	}
+}
+
+// TestHostsOnlyLogsNoOtherText: with HostsOnly a refusal line has a host name or
+// an address, cut to 64 bytes, and nothing else that the client wrote.
+func TestHostsOnlyLogsNoOtherText(t *testing.T) {
+	label := strings.Repeat("a", 60)
+	long := strings.Join([]string{label, label, label, "example.test"}, ".")
+	const word = "(not a host name)"
+	h := start(t, func(c *Config) {
+		c.HostsOnly = true
+		c.RefusalLinesPerMinute = 100
+	})
+	for _, tc := range []struct{ host, reason, want string }{
+		{"unlisted.example.test", "not-listed", "unlisted.example.test"},
+		{"192.0.2.1", "literal", "192.0.2.1"},
+		{"[2001:db8::1]", "literal", "[2001:db8::1]"},
+		{"2001:db8::1", "literal", "2001:db8::1"},
+		{long, "not-listed", long[:64]},
+		{"/home/marked/file", "not-listed", word},
+		{"unlisted.example.test/marked", "not-listed", word},
+		{"unlisted.example.test?q=marked", "not-listed", word},
+		{"marked@unlisted.example.test", "not-listed", word},
+		{"marked\x01.example.test", "not-listed", word},
+		{"marked\tuid=0", "not-listed", word},
+		{"marked\x7f.example.test", "not-listed", word},
+		{"mark\xc3\xa9d.example.test", "not-listed", word},
+		{"marked", "not-listed", word},
+		{strings.Repeat("marked.", 40) + "test", "not-listed", word},
+		{strings.Repeat("m", 1500), "not-listed", word},
+		{"[/home/marked]", "literal", word},
+		{"[fe80::1%/home/marked]", "literal", word},
+		{"fe80::1%marked", "literal", word},
+	} {
+		before := len(h.log.all())
+		if _, _, answer := h.connect(tc.host, nil); answer != refusal(403, "Forbidden") {
+			t.Fatalf("%q: answer %q", tc.host, answer)
+		}
+		want := "refused reason=" + tc.reason + byTest + " host=" + tc.want
+		if got := h.log.all()[before:]; !slices.Equal(got, []string{want}) {
+			t.Errorf("%q: journal %q, want %q", tc.host, got, want)
+		}
+	}
+	if n := h.dialer.calls.Load(); n != 0 {
+		t.Errorf("%d dials", n)
 	}
 }
 
