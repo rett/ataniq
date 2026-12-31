@@ -88,6 +88,7 @@ type machine struct {
 	bwrapErr       error
 	sandboxErr     error
 	settings       map[string]string
+	files          map[string]bool
 	noProgram      string
 	programs       string // the folder of Ataniq's programs, when they have moved
 	noTerminal     bool
@@ -537,6 +538,7 @@ func (m *machine) Bwrap() (string, error) {
 
 func (m *machine) TrySandbox(string) error    { return m.sandboxErr }
 func (m *machine) Setting(name string) string { return m.settings[name] }
+func (m *machine) Exists(file string) bool    { return m.files[file] }
 func (m *machine) Terminal() (int, int, bool) { return 120, 40, !m.noTerminal }
 func (m *machine) Lingers() bool              { return m.lingers }
 
