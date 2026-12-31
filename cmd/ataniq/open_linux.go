@@ -50,7 +50,8 @@ func client(ag localagent.Agent) holderctl.Client {
 
 func (a *app) open(ctx context.Context, name string) error {
 	ag, err := a.load(name)
-	if err != nil {
+	outdated := errors.Is(err, localagent.ErrOutdated)
+	if err != nil && !outdated {
 		return err
 	}
 	cols, rows, ok := a.host.Terminal()
@@ -75,7 +76,7 @@ func (a *app) open(ctx context.Context, name string) error {
 		return err
 	}
 	if epoch == 0 {
-		if epoch, err = a.start(ctx, ag, progs, cols, rows); err != nil {
+		if epoch, err = a.start(ctx, ag, outdated, progs, cols, rows); err != nil {
 			return err
 		}
 	}
@@ -193,18 +194,60 @@ func (a *app) await(ctx context.Context, ag localagent.Agent, epoch uint64, limi
 	}
 }
 
-// start starts the two units and waits for the holder. When it fails it leaves
-// neither behind.
-func (a *app) start(ctx context.Context, ag localagent.Agent, progs map[string]string, cols, rows int) (uint64, error) {
-	if err := ag.CheckFolder(); err != nil {
-		return 0, err
+// renew brings an agent of another version of Ataniq up to date. The caller has
+// the agent's lock, and no holder runs.
+func (a *app) renew(ag localagent.Agent) (localagent.Agent, error) {
+	bwrap, err := a.host.Bwrap()
+	if err != nil {
+		return ag, errors.New("bubblewrap, the program that makes the sandbox, is missing: install the package \"bubblewrap\" of your system again")
 	}
+	probe, err := a.host.Program(probeProgram)
+	if err != nil {
+		return ag, fmt.Errorf("%s, a part of Ataniq itself, is missing: install the package of Ataniq again", probeProgram)
+	}
+	ag, err = a.store.Renew(ag.Name, localagent.Tools{Bwrap: bwrap, Probe: probe})
+	if err == nil {
+		fmt.Fprintf(a.out, "%q was made with another version of Ataniq and is up to date now. Its folder and its sign-in are as they were.\n", ag.Name)
+	}
+	return ag, err
+}
+
+// renewGit fits the agent to a .git that came or went, as renew does to an
+// update.
+func (a *app) renewGit(ag localagent.Agent) (localagent.Agent, error) {
+	ag, err := a.store.RenewGit(ag.Name)
+	switch {
+	case err != nil:
+	case ag.Profile.HasGitRows():
+		fmt.Fprintln(a.out, "There is a new Git repository in the folder. Its settings may come from the agent, and a git command that you run in it can then run the agent's commands. From now on the agent cannot change them.")
+	default:
+		fmt.Fprintln(a.out, "The Git repository in the folder is gone, so Ataniq protects none there any more.")
+	}
+	return ag, err
+}
+
+// start starts the two units and waits for the holder. When it fails it leaves
+// neither behind. An agent that does not fit this Ataniq is renewed first.
+func (a *app) start(ctx context.Context, ag localagent.Agent, outdated bool, progs map[string]string, cols, rows int) (uint64, error) {
 	ch, err := a.build()
 	if err == nil {
 		err = ch.BeforeLaunch(progs[holderProgram])
 	}
 	if err != nil {
 		return 0, fmt.Errorf("the parts of Ataniq on this computer do not belong together (%w): install the package of Ataniq again", err)
+	}
+	if outdated {
+		if ag, err = a.renew(ag); err != nil {
+			return 0, err
+		}
+	}
+	if ag.GitChanged() {
+		if ag, err = a.renewGit(ag); err != nil {
+			return 0, err
+		}
+	}
+	if err := ag.CheckFolder(); err != nil {
+		return 0, err
 	}
 	if err := ag.MakeRuntimeFolders(); err != nil {
 		return 0, err
@@ -426,6 +469,9 @@ func (a *app) stop(ctx context.Context, name string) error {
 	ag, loadErr := a.load(name)
 	if errors.Is(loadErr, localagent.ErrNoAgent) || localagent.CheckName(name) != nil {
 		return loadErr
+	}
+	if errors.Is(loadErr, localagent.ErrOutdated) {
+		loadErr = nil // all that a stop needs is known
 	}
 	if loadErr == nil {
 		lock, err := a.lock(ctx, ag)

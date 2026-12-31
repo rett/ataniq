@@ -14,10 +14,18 @@
 //	clients/PROGRAM/VERSION/     the client's copy, with no write permission
 //	mirrors, mailbox, pub        empty folders that the sandbox profile asks for
 //
-// Everything is made without following a link. The record is written last and
+// Everything is made without following a link. New writes the record last and
 // never replaces one, so an interrupted New leaves no agent, and the next New
 // with the name goes on from there. It refuses to go on over a folder that holds
 // anything but Ataniq's own files.
+//
+// The record names the SHA-256 of every file that Ataniq wrote for the agent, and
+// has one of itself. With them [Store.Renew] brings an agent of an older Ataniq up
+// to date, and tells its files from changed ones, which it leaves alone. An agent
+// of a newer Ataniq is refused.
+//
+// The record also says whether the folder had a .git. [Store.RenewGit] fits an
+// agent to one that came or went.
 //
 // The checks here find a mistake or a damaged file. They do not hold off the
 // user's other programs, which can write all of this.

@@ -163,6 +163,30 @@ func TestNewRefusesAChangedCopy(t *testing.T) {
 	}
 }
 
+// One command reads the copy once for all agents, and the next one reads it again.
+func TestLoaderReadsTheCopyOnce(t *testing.T) {
+	f := newFixture(t)
+	f.new("one", "")
+	a := f.new("two", "")
+	exe := a.Inputs.Sources.AgentInstall + "/bin/" + theClient().Program
+	s := f.open()
+	load := s.Loader()
+	if _, err := load("one"); err != nil {
+		t.Fatal(err)
+	}
+	f.change(exe, "stand-in", "stand-on")
+	if got, err := load("two"); err != nil || !reflect.DeepEqual(got, a) {
+		t.Errorf("the copy was read again: %+v (%v)", got, err)
+	}
+	load = s.Loader()
+	for _, name := range []string{"one", "two"} {
+		_, err := load(name)
+		refused(t, err, "copy of the client")
+	}
+	_, err := s.Load("two")
+	refused(t, err, "copy of the client")
+}
+
 func TestList(t *testing.T) {
 	f := newFixture(t)
 	if all, err := f.open().List(); err != nil || all != nil {

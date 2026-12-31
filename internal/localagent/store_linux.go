@@ -19,6 +19,7 @@ import (
 
 const (
 	recordVersion  = 1
+	newFile        = "record.new" // in agents: a file that is not in its place yet
 	maxRecordBytes = 16 << 10
 	maxNameLen     = 31
 	// lockWait is how long a New waits for another one, which may be copying
@@ -36,8 +37,9 @@ type Store struct {
 	pathList string
 	client   client
 	pin      pin
-	// step is called after each step of a New, and an error ends it there. Only
-	// a test sets it.
+	revision int
+	// step is called after each step of a change, and an error ends it there.
+	// Only a test sets it.
 	step func(string) error
 }
 
@@ -45,7 +47,7 @@ type Store struct {
 func Open(getenv func(string) string) (*Store, error) {
 	s := &Store{
 		rawHome: path.Clean(getenv("HOME")), pathList: getenv("PATH"),
-		client: theClient(), pin: pin{pinVersion, pinSHA256},
+		client: theClient(), pin: pin{pinVersion, pinSHA256}, revision: revision,
 		step: func(string) error { return nil },
 	}
 	if !path.IsAbs(s.rawHome) {
@@ -83,14 +85,15 @@ func Open(getenv func(string) string) (*Store, error) {
 	return s, nil
 }
 
-// CheckName refuses a name that no agent can have.
+// CheckName refuses a name that no agent can have. The holder knows the agent as
+// the role NAME/lead, so a name must be a project's name too.
 func CheckName(name string) error {
-	ok := name != "" && len(name) <= maxNameLen && name[0] >= 'a' && name[0] <= 'z'
+	ok := name != "" && len(name) <= maxNameLen && name[0] >= 'a' && name[0] <= 'z' && !strings.HasSuffix(name, "-")
 	for _, r := range name {
 		ok = ok && (r >= 'a' && r <= 'z' || r >= '0' && r <= '9' || r == '-')
 	}
 	if !ok {
-		return refuse(nil, "%q cannot be the name of an agent: use 1 to %d of the characters a-z, 0-9 and -, and begin with a letter", name, maxNameLen)
+		return refuse(nil, "%q cannot be the name of an agent: use 1 to %d of the characters a-z, 0-9 and -. It must begin with a letter and must not end with -", name, maxNameLen)
 	}
 	return nil
 }
@@ -139,12 +142,41 @@ type record struct {
 	ClientVersion string `json:"client_version"`
 	ClientSHA256  string `json:"client_sha256"`
 	ProfileDigest string `json:"profile_digest"`
+
+	// Revision is the revision of the Ataniq that wrote the files, and Files the
+	// SHA-256 of each file by its path below the agent's State. A file has more
+	// than one while a Renew is under way.
+	Revision int                 `json:"revision,omitempty"`
+	Files    map[string][]string `json:"files,omitempty"`
+	// Seal is the SHA-256 of the record without it. It finds damage, and does not
+	// hold off a program that wants to change the record.
+	Seal string `json:"seal,omitempty"`
+}
+
+// notThere stands in Files for a file that may be missing.
+const notThere = ""
+
+// sealed is r with its right seal.
+func (r record) sealed() record {
+	r.Seal = ""
+	r.Seal = sum(r.bytes())
+	return r
+}
+
+// unfinished says that a Renew was ended before its last step.
+func (r record) unfinished() bool {
+	for _, digests := range r.Files {
+		if len(digests) > 1 {
+			return true
+		}
+	}
+	return false
 }
 
 func (r record) bytes() []byte {
 	b, err := json.MarshalIndent(r, "", "  ")
 	if err != nil {
-		panic(err) // text, a number and a bool
+		panic(err) // text, numbers and a bool
 	}
 	return append(b, '\n')
 }
@@ -158,6 +190,11 @@ func (s *Store) readRecord(t *tree, name string) (record, error) {
 	}
 	var r record
 	if err == nil {
+		// First alone, because a newer record can have another form.
+		var by struct{ Version, Revision int }
+		if json.Unmarshal(data, &by) == nil && (by.Version > recordVersion || by.Revision > s.revision) {
+			return record{}, refuse(ErrNewer, "the agent %q was made or last opened with a newer Ataniq than this one, and an older Ataniq cannot run it: install the newer one again", name)
+		}
 		err = json.Unmarshal(data, &r)
 	}
 	// Written again it must give the same bytes. That refuses an unknown, a
