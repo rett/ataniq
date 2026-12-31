@@ -144,8 +144,8 @@ func TestPlainFolderInputs(t *testing.T) {
 		}, "extra placeholders", "makes no files"},
 		{"in a never-mounted folder", func(in *Inputs) { in.Folder.Dir = "/home/owner/work/ataniq/x" }, "bind /work/ataniq", "never-mounted"},
 		{"above a never-mounted folder", func(in *Inputs) { in.Folder.Dir = "/home/owner/work" }, "bind /work/ataniq", "never-mounted"},
-		{"a source in the folder", func(in *Inputs) { in.LeadSkills = sampleFolder + "/skills" }, "bind /home/lead/.claude/skills", "lead-writable"},
-		{"a source above the folder", func(in *Inputs) { in.LeadSkills = sampleHome + "/projects" }, "bind /home/lead/.claude/skills", "lead-writable"},
+		{"a source in the folder", func(in *Inputs) { in.LeadSkills = sampleFolder + "/skills" }, "bind " + SkillsInside(firstRuntime), "lead-writable"},
+		{"a source above the folder", func(in *Inputs) { in.LeadSkills = sampleHome + "/projects" }, "bind " + SkillsInside(firstRuntime), "lead-writable"},
 	} {
 		in := plainFixture(firstRuntime)
 		tt.mutate(&in)
