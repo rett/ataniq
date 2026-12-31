@@ -566,6 +566,7 @@ in the user mode `/var/tmp` and `/run/lock` too.
 | `/coord` | `<state>/pub/<project>`, what the project's coordinators publish | read-only |
 | `/ataniq/assignment`, `/ataniq/projection` | folders written outside the sandbox | read-only |
 | `/ataniq/render`, only if the inputs name `sources.render_gate_dir` | the render broker's gate folder, which holds `render.sock` | read-only, a row only with the opt-in |
+| `/ataniq/egress`, only under `provider-socket/1` | the folder of the egress proxy's socket for this agent, which holds `egress.sock` | read-only |
 | `/etc/machine-id`, only in the user mode | the file the start wrote with the id made for the lead, never the host's | read-only |
 | `/mnt`, only in the user mode | the empty folder the start made | read-only |
 | `/var/tmp`, `/run/lock`, only in the user mode | a new tmpfs each | read-write |
@@ -1234,10 +1235,11 @@ flow verbs inside, records the variables each tool needs and settles the list.
 
 ## Network and DNS
 
-There are four network policies (`sandboxnet.LookupPolicy`). Scratch, canary
+There are five network policies (`sandboxnet.LookupPolicy`). Scratch, canary
 and qualification starts use `open`. Managed starts use `provider-only/2`.
 `drop-local/1` and `provider-only/1` are earlier managed policies, and no start
-uses them. No file and no option chooses the policy. The parts on pasta and on
+uses them. No start uses `provider-socket/1` yet
+([below](#a-sandbox-without-a-network-device)). No file and no option chooses the policy. The parts on pasta and on
 the `resolv.conf` below describe `open`.
 [The network limit of a managed lead](#the-network-limit-of-a-managed-lead)
 describes `provider-only/2`.
@@ -1519,6 +1521,19 @@ the revision of either is refused.
 The unit proof of the dev launch kit exercises the filter and pasta's options on
 a unit of its own: see
 [the network cases](../qualification/devlaunch/README.md#the-network-cases).
+
+### A sandbox without a network device
+
+Under the policy `provider-socket/1` no pasta runs and `--share-net` is not passed,
+so `--unshare-all` gives the sandbox a network namespace that has loopback only.
+**No program selects this policy yet.** It is library code and its tests.
+
+The one way out is the socket of an egress proxy that serves this agent alone.
+`profile.Inputs.EgressSocketDir` names its folder on the host. The folder is bound
+read-only at `/ataniq/egress`, and the socket in it is `egress.sock`. The folder
+lies outside the state root, and no other row shares it. `HTTPS_PROXY` is
+`http://127.0.0.1:21443`: a forwarder inside has to listen there and connect to
+the socket.
 
 ## The probe
 
@@ -1968,7 +1983,8 @@ managed-settings file, as the caller gives them; and the network policy: its
 pasta arguments, its name, its deny and allow lists, its fixed `resolv.conf` and
 its sentinels with their port. The host's own addresses, which the launcher adds
 to the deny list at a start where the policy leaves them open, are not in the
-digest. A plain folder as the workspace adds the name of its kind. A clone adds
+digest. `provider-socket/1` adds that there is no network device and the place of
+the egress socket inside. A plain folder as the workspace adds the name of its kind. A clone adds
 nothing, so its digest is what it was before there were two kinds.
 
 The digest includes the managed `QARGI_LEAD` naming rule. The concrete lead
