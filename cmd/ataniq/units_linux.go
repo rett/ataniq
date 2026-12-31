@@ -175,10 +175,17 @@ func printable(s string) string {
 	if len(r) > most {
 		r = append(r[:most], []rune("...")...)
 	}
-	for i, c := range r {
-		if !strconv.IsPrint(c) {
-			r[i] = '?'
+	return visible(string(r), "")
+}
+
+// visible is s with a ? for every character that could do something to the
+// terminal, but for those of keep. An agent can choose the names in its folder, and
+// they come into Ataniq's messages.
+func visible(s, keep string) string {
+	return strings.Map(func(c rune) rune {
+		if strconv.IsPrint(c) || strings.ContainsRune(keep, c) {
+			return c
 		}
-	}
-	return string(r)
+		return '?'
+	}, s)
 }

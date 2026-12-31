@@ -28,7 +28,7 @@ func made(t *testing.T) *machine {
 func TestOpen(t *testing.T) {
 	m := made(t)
 	s := m.ok("open", "notes")
-	has(t, s.out, "11 checks passed; 1 not made: nobody outside the project has audited this sandbox", "ataniq stop notes", "loginctl enable-linger", "sign in")
+	has(t, s.out, checksLine, "runs until the computer restarts, you log out, or you type: ", "ataniq stop notes", "loginctl enable-linger", "sign in")
 	if got := m.startedNames(); !slices.Equal(got, []string{both[1], both[0]}) {
 		t.Fatalf("started %v, want the network helper and then the agent", got)
 	}

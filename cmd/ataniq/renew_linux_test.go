@@ -84,7 +84,7 @@ func TestOpenAfterAnUpdateOfTheClient(t *testing.T) {
 	m.installClient("\x7fELF a later client\n")
 	m.clientSays("9.9.10")
 	const line = "\"notes\" uses version 9.9.10 of the client now, as you do. Before, it was 9.9.9.\n" +
-		notTested + "9.9.10 of the client. Its sandbox is checked at every start, as always.\n"
+		notTested + "9.9.10 of the client. Its sandbox is checked at every start, as always, so you can go on.\n"
 	if s := m.ok("open", "notes"); strings.Contains(s.out, "client now") || m.agent("notes").ClientVersion != clientVersion {
 		t.Errorf("an agent that runs was changed:\n%s", s.out)
 	}

@@ -202,7 +202,7 @@ func TestNewWithAnUntestedClient(t *testing.T) {
 	m.installClient("\x7fELF a later client\n")
 	m.clientSays("9.9.10 (x)")
 	s := m.ok("new", "notes")
-	if n := strings.Count(s.out, notTested+"9.9.10 of the client. Its sandbox is checked at every start, as always.\n"); n != 1 {
+	if n := strings.Count(s.out, notTested+"9.9.10 of the client. Its sandbox is checked at every start, as always, so you can go on.\n"); n != 1 {
 		t.Errorf("it is told %d times:\n%s", n, s.out)
 	}
 	has(t, s.out, "version 9.9.10, in")
