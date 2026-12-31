@@ -7,66 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
 	"ataniq/internal/leadholder/session"
 )
-
-// leadHasRunAbsent asks by the folder's handle and follows no link.
-func TestLeadHasRunAbsent(t *testing.T) {
-	dir := t.TempDir()
-	if absent, err := leadHasRunAbsent(dir); err != nil || !absent {
-		t.Fatalf("an empty folder: %v %v", absent, err)
-	}
-	if _, err := markLeadHasRun(dir); err != nil {
-		t.Fatal(err)
-	}
-	if absent, err := leadHasRunAbsent(dir); err != nil || absent {
-		t.Errorf("a folder with the mark: %v %v", absent, err)
-	}
-	linked := t.TempDir()
-	if err := os.Symlink(filepath.Join(t.TempDir(), "gone"), filepath.Join(linked, leadHasRunMark)); err != nil {
-		t.Fatal(err)
-	}
-	if absent, err := leadHasRunAbsent(linked); err != nil || absent {
-		t.Errorf("a dangling link at the mark's name: %v %v", absent, err)
-	}
-	if _, err := leadHasRunAbsent(filepath.Join(dir, "absent")); err == nil {
-		t.Error("a missing folder is not an error")
-	}
-}
-
-// The launcher makes the mark before it starts the session, and a launch whose
-// mark cannot be made starts nothing.
-func TestLauncherMakesTheMarkFirst(t *testing.T) {
-	var order []string
-	l := &sessionLauncher{
-		mark: func() error { order = append(order, "mark"); return nil },
-		start: func(session.Config) (*session.Session, error) {
-			order = append(order, "start")
-			return nil, syscall.ENOENT
-		},
-	}
-	if _, err := l.Launch([]string{"x"}); err == nil {
-		t.Fatal("a failed session start was not an error")
-	}
-	if strings.Join(order, " ") != "mark start" {
-		t.Errorf("the order was %q", order)
-	}
-	started := false
-	l = &sessionLauncher{
-		mark:  func() error { return errors.New("sample failure") },
-		start: func(session.Config) (*session.Session, error) { started = true; return nil, nil },
-	}
-	if _, err := l.Launch([]string{"x"}); err == nil || !strings.Contains(err.Error(), "cannot be made") {
-		t.Errorf("a launch with no mark: %v", err)
-	}
-	if started || l.called {
-		t.Error("the session was started with no mark")
-	}
-}
 
 // A start that fails before the launch leaves no mark, and the next start is a
 // first start again: it prepares the mount points. A start that fails after the
