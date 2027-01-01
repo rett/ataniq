@@ -593,7 +593,7 @@ func (e *e2e) refusedStarts(t *testing.T) {
 		{"filter", "another system call filter",
 			func(t *testing.T, name string) { flip(t, e.store("agents", name, "filter.bpf")) },
 			[]string{"filter.bpf", "it is not what Ataniq wrote"}},
-		{"proxy", "a proxy that does not answer",
+		{"proxy", "a proxy that refuses every host",
 			func(t *testing.T, _ string) {
 				// A new file each time: the old program can still run.
 				real, helper := e.path("bin/real-helper"), e.path("bin", egressProgram)
