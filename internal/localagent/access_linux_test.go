@@ -101,6 +101,8 @@ func TestAccessCheck(t *testing.T) {
 		"a.invalid":                             ".invalid",
 		"a.test":                                ".test",
 		"a.onion":                               ".onion",
+		"nas.lan":                               ".lan",
+		"nas.localdomain":                       ".localdomain",
 		strings.Repeat("long", 1000) + ".local": "at most 253",
 	} {
 		err := Access{Sites: []string{name}}.Check()

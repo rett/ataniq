@@ -138,6 +138,7 @@ func TestAnyNameRefusals(t *testing.T) {
 		{"nas.home:443", "not-public", "nas.home"},
 		{"nas.intranet:443", "not-public", "nas.intranet"},
 		{"nas.lan:443", "not-public", "nas.lan"},
+		{"nas.localdomain:443", "not-public", "nas.localdomain"},
 		{"nas.private:443", "not-public", "nas.private"},
 		{"metadata.google.internal:443", "not-public", "metadata.google.internal"},
 		{"router.home.arpa:443", "not-public", "router.home.arpa"},
