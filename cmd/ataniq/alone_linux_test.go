@@ -294,7 +294,7 @@ func (e *e2e) startedByTimer(t *testing.T, name string) {
 	began := time.Now()
 	// Not more often: systemd refuses a unit that starts more than 5 times in 10 seconds.
 	if _, err := e.sys.call("systemd-run", "--user", "--quiet", "--collect", "--unit="+units[1],
-		"--on-calendar=*-*-* *:*:0/5","--timer-property=AccuracySec=100ms",
+		"--on-calendar=*-*-* *:*:0/5", "--timer-property=AccuracySec=100ms",
 		"--property=Type=oneshot", "--property=TimeoutStartSec=300",
 		"--setenv=XDG_RUNTIME_DIR="+e.path("run"), "--setenv=HOME="+e.path("home"),
 		"--setenv=XDG_STATE_HOME=", "--setenv=XDG_CONFIG_HOME=",
