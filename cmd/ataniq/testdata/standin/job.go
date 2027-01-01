@@ -84,7 +84,10 @@ func nothingToWaitFor() error {
 	if _, err := unix.IoctlGetTermios(0, unix.TCGETS); err != nil {
 		return fmt.Errorf("the input is no terminal, and the client would wait for its end: %s", reason(err))
 	}
-	n, err := unix.Poll([]unix.PollFd{{Fd: 0, Events: unix.POLLIN}}, 0)
+	n, err := 0, error(unix.EINTR) // which a signal of Go's own scheduler can cause
+	for err == unix.EINTR {
+		n, err = unix.Poll([]unix.PollFd{{Fd: 0, Events: unix.POLLIN}}, 0)
+	}
 	if err == nil && n > 0 {
 		err = errors.New("something was typed for a job that has nobody at the screen")
 	}

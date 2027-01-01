@@ -250,8 +250,8 @@ func (e *e2e) diary(t *testing.T, name string) {
 		return
 	}
 	r, err := runProgram("journalctl", "--user", "--no-pager", "--quiet", "--lines=40",
-		"--unit="+agentUnit(name), "--unit="+egressUnit(name), "--unit="+jobUnit(name))
-	t.Logf("the journal of the units of %s (%v):\n%s%s", name, err, r.out, r.errout)
+		"--unit="+agentUnit(name), "--unit="+egressUnit(name), "--unit="+jobUnit(name), "--unit="+e.timerUnits()[1])
+	t.Logf("the journal of the units of %s and of the timer (%v):\n%s%s", name, err, r.out, r.errout)
 	log, err := os.ReadFile(e.store("agents", name, logFile))
 	t.Logf("the last words of the holder (%v):\n%s", err, log)
 	list := e.run(t, "list")
