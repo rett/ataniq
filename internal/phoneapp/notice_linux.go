@@ -228,20 +228,29 @@ func (a *App) Run(ctx context.Context) {
 
 // notify tells every phone how many questions wait, and nothing else.
 func (a *App) notify(ctx context.Context, count int) {
+	a.send(ctx, count, webpush.Options{TTL: localask.Wait, Urgency: webpush.UrgencyHigh, Topic: "questions"})
+}
+
+// send sends a number to every phone. It returns how many phones have notices
+// and for how many of them the push service took this one.
+func (a *App) send(ctx context.Context, count int, o webpush.Options) (phones, taken int) {
 	a.push.mu.Lock()
-	phones := slices.Clone(a.push.phones)
+	list := slices.Clone(a.push.phones)
 	a.push.mu.Unlock()
-	if len(phones) == 0 {
-		return
+	if len(list) == 0 {
+		return 0, 0
 	}
 	payload := fmt.Appendf(nil, `{"n":%d}`, count)
 	good := a.goodKeys()
-	for _, t := range phones {
+	for _, t := range list {
 		if _, ok := good[t.Key]; !ok {
 			continue // its passkey is revoked
 		}
-		err := a.push.sender.Send(ctx, webpush.Subscription{Endpoint: t.Endpoint, P256dh: t.P256dh, Auth: t.Auth}, payload,
-			webpush.Options{TTL: localask.Wait, Urgency: webpush.UrgencyHigh, Topic: "questions"})
+		phones++
+		err := a.push.sender.Send(ctx, webpush.Subscription{Endpoint: t.Endpoint, P256dh: t.P256dh, Auth: t.Auth}, payload, o)
+		if err == nil {
+			taken++
+		}
 		if errors.Is(err, webpush.ErrGone) {
 			err = a.push.change(func(phones []phone) []phone { return without(phones, t.Endpoint) })
 		}
@@ -249,4 +258,33 @@ func (a *App) notify(ctx context.Context, count int) {
 			a.cfg.Log("a notice could not be sent: " + err.Error())
 		}
 	}
+	return phones, taken
+}
+
+// ErrNoNotices is the error for an App without [Config.Notices].
+var ErrNoNotices = errors.New("phoneapp: notices are off")
+
+// testLife is short, because a test that comes late only confuses.
+const testLife = 5 * time.Minute
+
+// TestNotice sends every phone a notice that says it is a test. It returns how
+// many phones have notices and for how many of them the push service took it,
+// which does not say that the phone has shown it.
+func (a *App) TestNotice(ctx context.Context) (phones, taken int, err error) {
+	if a.push == nil {
+		return 0, 0, ErrNoNotices
+	}
+	phones, taken = a.send(ctx, 0, webpush.Options{TTL: testLife, Urgency: webpush.UrgencyHigh, Topic: "test"})
+	return phones, taken, ctx.Err()
+}
+
+// ForgetNotices deletes the addresses for notices that the passkey with this id
+// left. Revoke the passkey first: a live session could bring them back.
+func (a *App) ForgetNotices(key string) error {
+	if a.push == nil {
+		return nil
+	}
+	return a.push.change(func(phones []phone) []phone {
+		return slices.DeleteFunc(phones, func(t phone) bool { return t.Key == key })
+	})
 }
