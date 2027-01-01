@@ -59,9 +59,11 @@ type Agent struct {
 	// Inputs is what inputs.json holds. The next three are what the holder adds
 	// to it.
 	Inputs        sandboxstart.Inputs
-	Argv          []string
+	Argv          []string // without Continue: see CommandLine
 	Env           []profile.EnvVar
 	ProfileDigest string
+	// Continue is the client's word for going on with its last conversation.
+	Continue string
 
 	// Profile is the sandbox profile of the agent: that of Inputs, but with the
 	// user's folder as the workspace, which inputs.json cannot say.
@@ -131,6 +133,7 @@ func (s *Store) agent(r record, files map[string][]byte, tools Tools) (Agent, er
 		never = append(never, s.home+"/"+rt.ConfigDirName())
 	}
 	a.Argv = []string{profile.AgentInside + "/bin/" + s.client.Program}
+	a.Continue = s.client.Continue.Word
 	a.Env = s.client.env()
 	a.Inputs = sandboxstart.Inputs{
 		Version: sandboxstart.InputsVersion,
