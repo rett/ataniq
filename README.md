@@ -5,7 +5,9 @@ default, that asks you on your own phone.
 
 That is the aim. Today Ataniq runs an agent on one Linux computer, locked into
 one folder, and you talk to it in your terminal. **It is new, and nobody outside
-the project has audited the sandbox.** Approval on the phone is still to come.
+the project has audited it.** Three more parts are in the branch `develop` and come
+with the next release: you answer the agent's questions on your phone, it works on
+a schedule, and it can use an API key.
 
 The agents are meant for many kinds of longer work: software, but also writing,
 research and other projects. Software is the first kind being built and tried.
@@ -34,8 +36,10 @@ A last line of `apt` about a download "performed unsandboxed" is harmless. The
 agent `notes` works in the new folder `~/ataniq/notes`. It sees none of your
 other files, and reaches only its provider on the network until you allow it more.
 You install its client, Claude Code, yourself. The [guide](docs/one-machine.md)
-says what else you need, how to let an agent use the web, what the sandbox does
-not promise, and how to stop and remove an agent.
+says what else you need, how to let an agent use the web, what the sandbox does not
+promise, and how to stop and remove an agent. A [second page](docs/working-alone.md)
+says how to answer an agent on your phone, give it work on a schedule and give it an
+API key.
 
 On another distribution with systemd 254 and bubblewrap, build it as described
 below, but with `make local-package` as the last step. The command is then
@@ -73,6 +77,7 @@ approvals, `?` for help and `q` to quit. The
 | --- | --- |
 | Console with sample data | Yes, with the steps above |
 | An agent in a sandbox on your own computer, under your own account | Yes, with the steps above. New, and not audited |
+| Answers on your phone, work on a schedule and API keys, for an agent on your own computer | In `develop`, and with the next release. Not audited. The phone's pages were tried with Chromium, not yet with every phone |
 | Agents under accounts of their own, with approval on the phone | Only in a development build, on a machine set aside for it |
 | Work other than software | Yes, with files in the agent's folder. The guided project setup on the phone can hand on only software plans |
 | Web access, allowed for each agent separately | Yes, for an agent on your own computer. Off until you allow it |
@@ -83,13 +88,9 @@ approvals, `?` for help and `q` to quit. The
 [The maturity table](docs/maturity.md) lists every part, and
 [status in detail](docs/status.md) has the limits and the design decisions.
 
-What comes next, in the planned order:
-
-1. Approval on the phone without a domain of your own.
-2. The console with your real projects: start, watch, write, stop, approve.
-
-Outside services for each agent are planned too, but have no place in this order
-yet.
+What comes next is the console with your real projects: start, watch, write, stop,
+approve. Outside services for each agent are planned too, but have no place in the
+order yet.
 
 ## How it is meant to work
 

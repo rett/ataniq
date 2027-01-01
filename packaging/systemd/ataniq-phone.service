@@ -1,6 +1,6 @@
 [Unit]
 Description=Ataniq: answer your agents on your phone
-Documentation=file:/usr/share/doc/ataniq/one-machine.md
+Documentation=file:/usr/share/doc/ataniq/working-alone.md
 StartLimitIntervalSec=5min
 StartLimitBurst=5
 

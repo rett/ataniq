@@ -234,6 +234,30 @@ type fakeUnits struct {
 	active map[string]bool
 	did    []string
 	fail   map[string]error
+	slow   map[string]bool // a stop of these does not come to its end
+	late   map[string]bool // of them, those that were asked to stop
+	looked func()          // runs before the states are read
+}
+
+func (f *fakeUnits) States(_ context.Context, names []string) (map[string]unitState, error) {
+	if f.looked != nil {
+		f.looked()
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if err := f.fail["show"]; err != nil {
+		return nil, err
+	}
+	got := map[string]unitState{}
+	for _, n := range names {
+		switch {
+		case f.active[n] && f.late[n]:
+			got[n] = stopping
+		case f.active[n]:
+			got[n] = active
+		}
+	}
+	return got, nil
 }
 
 func (f *fakeUnits) Active(_ context.Context, names []string) (map[string]bool, error) {
@@ -258,6 +282,13 @@ func (f *fakeUnits) Stop(ctx context.Context, name string) error {
 	}
 	if err := f.fail[name]; err != nil {
 		return err
+	}
+	if f.slow[name] {
+		f.late[name] = true
+		f.mu.Unlock()
+		<-ctx.Done()
+		f.mu.Lock()
+		return ctx.Err()
 	}
 	delete(f.active, name)
 	return nil

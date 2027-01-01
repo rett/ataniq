@@ -31,6 +31,7 @@ docs/scratch-seat-proof.md
 docs/seat-gate.md
 docs/terminal-console.md
 docs/terminal-qualification.md
+docs/working-alone.md
 
 not ordinary directly in internal (a folder is one entry):
 internal/activation
@@ -97,6 +98,8 @@ internal/pack
 internal/peeradmit
 internal/peercred
 internal/phoneapp
+internal/phonectl
+internal/phonesetup
 internal/pidfd
 internal/pushrequest
 internal/qr

@@ -55,6 +55,7 @@
     "/docs/seat-gate.md",
     "/docs/terminal-console.md",
     "/docs/terminal-qualification.md",
+    "/docs/working-alone.md",
     "/docs/design/",
     "/changelog.d/README.md",
     "*.sh",

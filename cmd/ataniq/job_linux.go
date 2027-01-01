@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
@@ -226,25 +225,16 @@ func helperFolder(ag localagent.Agent) string {
 	return agentegress.HelperFolder(path.Dir(path.Dir(path.Dir(ag.Egress))), ag.Name)
 }
 
-// answer is what the client says at the end of a job. The agent can have written it.
-type answer struct {
-	Kind   string   `json:"subtype"`
-	Failed bool     `json:"is_error"`
-	Text   string   `json:"result"`
-	Errors []string `json:"errors"`
-	Cost   *float64 `json:"total_cost_usd"`
-}
-
-// result reads how a job ended that nobody stopped.
+// result reads how a job ended that nobody stopped. The agent can have written what
+// the client says of it.
 func (a *app) result(ag localagent.Agent, job localjobs.Job, epoch uint64) localjobs.Run {
 	res, err := ag.JobResult(epoch)
 	if err != nil {
 		return localjobs.Run{Outcome: localjobs.Failed, Text: visible(err.Error(), "")}
 	}
-	var said answer
 	run := localjobs.Run{Outcome: localjobs.Failed}
-	if res.Answer == nil || json.Unmarshal(res.Answer, &said) != nil {
-		said = answer{}
+	said, ok := res.Said()
+	if !ok {
 		run.Text = fmt.Sprintf("The client ended with status %d and left no answer that can be read.", res.Exit)
 	} else if run.Text = said.Text; run.Text == "" {
 		run.Text = strings.Join(said.Errors, "\n")
@@ -261,9 +251,9 @@ func (a *app) result(ag localagent.Agent, job localjobs.Job, epoch uint64) local
 	switch {
 	case res.Exit == 128+int(syscall.SIGTERM):
 		run.Outcome = localjobs.Stopped // by another program than ataniq
-	case res.Exit == 0 && !said.Failed && (said.Kind == "" || said.Kind == "success"):
+	case res.Exit == 0 && !said.Failed:
 		run.Outcome = localjobs.Done
-	case job.SpendCents > 0 && (said.Kind == "error_max_budget_usd" || dollars*100 >= float64(job.SpendCents)):
+	case job.SpendCents > 0 && (said.OverLimit || dollars*100 >= float64(job.SpendCents)):
 		run.Outcome = localjobs.SpendLimit
 	}
 	return run

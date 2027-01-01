@@ -2,6 +2,7 @@ package phoneapp
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"regexp"
@@ -187,12 +188,14 @@ func (a *App) home(w http.ResponseWriter, r *http.Request, _ session) {
 		a.cfg.Log("the agents cannot be read: " + err.Error())
 	}
 	for _, g := range agents {
-		row := agentRow{Name: g.Name, Shown: leadtext.EscapeName(g.Name), State: "asleep", Busy: g.State != Asleep}
+		row := agentRow{Name: g.Name, Shown: leadtext.EscapeName(g.Name), State: "asleep", Busy: g.State.canStop()}
 		switch g.State {
 		case Running:
 			row.State = "running"
 		case Working:
 			row.State, row.Job = "working on a job", start(leadtext.Escape(g.Job))
+		case Stopping:
+			row.State = "being stopped"
 		}
 		v.Agents = append(v.Agents, row)
 	}
@@ -309,7 +312,7 @@ func (a *App) busyAgent(ctx context.Context, name string) (agentRow, bool) {
 	if err != nil {
 		a.cfg.Log("the agents cannot be read: " + err.Error())
 	}
-	ok := slices.ContainsFunc(agents, func(g Agent) bool { return g.Name == name && g.State != Asleep })
+	ok := slices.ContainsFunc(agents, func(g Agent) bool { return g.Name == name && g.State.canStop() })
 	return agentRow{Name: name, Shown: leadtext.EscapeName(name)}, ok
 }
 
@@ -332,11 +335,15 @@ func (a *App) stop(w http.ResponseWriter, r *http.Request, s session) {
 		return
 	}
 	done := "stopped"
-	if err := a.cfg.Agents.Stop(ctx, row.Name); err != nil {
+	switch err := a.cfg.Agents.Stop(ctx, row.Name); {
+	case err == nil:
+		a.log(r, "the agent %s was stopped with the passkey %s", row.Shown, s.key)
+	case errors.Is(err, ErrStopping):
+		done = "stopping"
+		a.log(r, "the agent %s is being stopped with the passkey %s", row.Shown, s.key)
+	default:
 		done = "not-stopped"
 		a.log(r, "the agent %s could not be stopped: %v", row.Shown, err)
-	} else {
-		a.log(r, "the agent %s was stopped with the passkey %s", row.Shown, s.key)
 	}
 	http.Redirect(w, r, "/?done="+done, http.StatusSeeOther)
 }

@@ -11,12 +11,23 @@ import (
 	"ataniq/internal/localjobs"
 )
 
+// unitState is how far a unit is.
+type unitState int
+
+const (
+	ended  unitState = iota // or never there
+	active                  // it runs or starts
+	stopping
+)
+
 // units is the user's systemd. Tests give a fake.
 type units interface {
+	States(ctx context.Context, names []string) (map[string]unitState, error)
 	// Active says of each unit whether it has not ended: it runs, starts or stops.
 	Active(ctx context.Context, names []string) (map[string]bool, error)
 	// Stop stops a unit and waits for its end. A unit that is not there is no
-	// error. When ctx ends first, systemd goes on stopping the unit.
+	// error. When ctx ends first, the error is that of ctx, and systemd goes on
+	// stopping the unit.
 	Stop(ctx context.Context, name string) error
 }
 
@@ -45,7 +56,7 @@ func runProgram(ctx context.Context, argv ...string) (result, error) {
 	var exit *exec.ExitError
 	switch {
 	case ctx.Err() != nil:
-		return r, fmt.Errorf("%s did not end in time", argv[0])
+		return r, fmt.Errorf("%s did not end in time: %w", argv[0], ctx.Err())
 	case errors.As(err, &exit):
 		return r, nil
 	}
@@ -64,6 +75,18 @@ func (s systemd) Stop(ctx context.Context, name string) error {
 }
 
 func (s systemd) Active(ctx context.Context, names []string) (map[string]bool, error) {
+	states, err := s.States(ctx, names)
+	if err != nil {
+		return nil, err
+	}
+	is := map[string]bool{}
+	for n, state := range states {
+		is[n] = state != ended
+	}
+	return is, nil
+}
+
+func (s systemd) States(ctx context.Context, names []string) (map[string]unitState, error) {
 	r, err := s.run(ctx, append([]string{"systemctl", "--user", "show", "--property=Id,ActiveState"}, names...)...)
 	if err != nil {
 		return nil, err
@@ -72,7 +95,7 @@ func (s systemd) Active(ctx context.Context, names []string) (map[string]bool, e
 		return nil, said(r)
 	}
 	// A block for each unit, in any order of its lines.
-	active := map[string]bool{}
+	states := map[string]unitState{}
 	for block := range strings.SplitSeq(strings.TrimSpace(r.out), "\n\n") {
 		var id, state string
 		for line := range strings.Lines(block) {
@@ -83,16 +106,22 @@ func (s systemd) Active(ctx context.Context, names []string) (map[string]bool, e
 				state = v
 			}
 		}
-		if state != "" {
-			active[id] = state != "inactive" && state != "failed"
+		switch state {
+		case "":
+		case "inactive", "failed":
+			states[id] = ended
+		case "deactivating":
+			states[id] = stopping
+		default:
+			states[id] = active
 		}
 	}
 	for _, n := range names {
-		if _, ok := active[n]; !ok {
+		if _, ok := states[n]; !ok {
 			return nil, fmt.Errorf("systemctl does not say whether %s runs", n)
 		}
 	}
-	return active, nil
+	return states, nil
 }
 
 func said(r result) error {

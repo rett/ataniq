@@ -45,8 +45,15 @@ type State int
 const (
 	Asleep State = iota
 	Running
-	Working // on a job
+	Working  // on a job
+	Stopping // asked to end, and not at its end yet
 )
+
+// canStop says that there is something to stop.
+func (s State) canStop() bool { return s == Running || s == Working }
+
+// ErrStopping is for a stop that goes on after the time that the app waits.
+var ErrStopping = errors.New("it is still being stopped")
 
 // Agent is an agent as the list shows it.
 type Agent struct {
@@ -67,7 +74,8 @@ type Agents interface {
 	List(context.Context) ([]Agent, error)
 	// Results returns the last results, newest first. The app shows ten.
 	Results(context.Context) ([]Result, error)
-	// Stop ends what the agent is doing now. The name is one of List.
+	// Stop ends what the agent is doing now. The name is one of List. The error is
+	// ErrStopping if nothing went wrong, but the end has not come when ctx ends.
 	Stop(ctx context.Context, name string) error
 }
 
@@ -333,6 +341,7 @@ var says = map[string]string{
 	"no":          "You said no.",
 	"not-taken":   "Your answer was not taken.",
 	"stopped":     "Stopped.",
+	"stopping":    "It is being stopped. The list shows when that is done.",
 	"not-stopped": "It could not be stopped. Try again, or stop it on the computer.",
 	"again":       "Sign in again. Nothing was sent.",
 }

@@ -87,13 +87,27 @@ type client struct {
 	} `json:"key"`
 	// Job has the arguments for a run without a screen. They let the client read the
 	// folder of the job, which is not the one that it works in, without a question.
-	// Limit is the word before the most US dollars that it may spend, and Answer the
-	// type of the JSON object that it writes at the end.
+	// Limit is the word before the most US dollars that it may spend.
 	Job struct {
-		Arguments []string `json:"arguments"`
-		Limit     string   `json:"limit"`
-		Answer    string   `json:"answer"`
+		Arguments []string    `json:"arguments"`
+		Limit     string      `json:"limit"`
+		Answer    answerWords `json:"answer"`
 	} `json:"job"`
+}
+
+// answerWords are the client's words in the JSON object that it writes at the end of a
+// job. Final is the value of the member Type in that object, and Success and OverLimit
+// are two values of the member Kind. The others are names of members.
+type answerWords struct {
+	Type      string `json:"type"`
+	Final     string `json:"final"`
+	Kind      string `json:"kind"`
+	Success   string `json:"success"`
+	OverLimit string `json:"overLimit"`
+	Failed    string `json:"failed"`
+	Text      string `json:"text"`
+	Errors    string `json:"errors"`
+	Cost      string `json:"cost"`
 }
 
 func theClient() client {

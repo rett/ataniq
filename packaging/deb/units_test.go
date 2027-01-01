@@ -39,7 +39,7 @@ func readUnit(t *testing.T, name string) map[string]string {
 // TestUnits holds the units to these lines. A setting that needs a user namespace
 // would keep the service from starting on a system that refuses them.
 func TestUnits(t *testing.T) {
-	const documentation = "file:/" + docDir + "one-machine.md"
+	const documentation = "file:/" + docDir + "working-alone.md"
 	for name, want := range map[string]map[string]string{
 		"ataniq-phone.service": {
 			"Unit.Description":                "Ataniq: answer your agents on your phone",
@@ -64,7 +64,7 @@ func TestUnits(t *testing.T) {
 			"Unit.Documentation":      documentation,
 			"Service.Type":            "oneshot",
 			"Service.ExecStart":       installed(t, "ataniq") + " run-due",
-			"Service.TimeoutStartSec": "120",
+			"Service.TimeoutStartSec": "300",
 		},
 		"ataniq-jobs.timer": {
 			"Unit.Description":   "Ataniq: look each minute for jobs that are due",
