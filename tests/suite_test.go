@@ -386,17 +386,21 @@ func TestSuiteQuick(t *testing.T) {
 		t.Errorf("make quick runs %q last, want %q", lines[3], want)
 	}
 
-	// The cache does not see what a go command started by a test reads, so
-	// every package of code with such a test is run without it.
+	// The cache does not see what a go command started by a test reads. The
+	// list is kept by hand; held here are the packages that start "go" by that
+	// name and those that build the fixtures of buildtagstest.
 	fresh, ok := strings.CutPrefix(lines[2], strings.Replace(test, "test ", "test -count=1 ", 1))
 	if !ok {
 		t.Fatalf("make quick runs %q third, want a run with -count=1", lines[2])
 	}
-	goCommand := regexp.MustCompile(`exec\.Command(Context)?\((ctx, )?"go"`)
+	goCommand := regexp.MustCompile(`exec\.Command(Context)?\((ctx, )?"go"|buildtagstest\.Fixtures\(`)
 	var want []string
 	for _, pattern := range code {
 		top := strings.TrimSuffix(pattern, "/...")
 		err := filepath.WalkDir(filepath.Join(root(t), top), func(name string, d fs.DirEntry, err error) error {
+			if d != nil && d.IsDir() && strings.HasPrefix(d.Name(), ".settlement-") {
+				return fs.SkipDir // made and removed by tests that run beside this one
+			}
 			if err != nil || d.IsDir() || !strings.HasSuffix(name, "_test.go") {
 				return err
 			}
@@ -411,9 +415,14 @@ func TestSuiteQuick(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	slices.Sort(want)
-	if got := strings.Fields(fresh); !slices.Equal(got, slices.Compact(want)) {
-		t.Errorf("make quick runs %q without the cache, want the packages whose tests start go: %q", got, want)
+	got := strings.Fields(fresh)
+	if len(want) == 0 {
+		t.Error("no test of code starts go")
+	}
+	for _, pkg := range want {
+		if !slices.Contains(got, pkg) {
+			t.Errorf("make quick runs %q without the cache, and not %s, whose tests start go", got, pkg)
+		}
 	}
 
 	for _, name := range []string{".github/workflows/test.yml", "scripts/suite.sh"} {

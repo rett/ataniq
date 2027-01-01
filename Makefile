@@ -128,12 +128,13 @@ suite: doctor
 # own rules (QUICK_TESTS of ./tests/) first, then every package but ./tests/,
 # and the patched ones. It takes results from Go's test cache, so after a small
 # change only the changed packages and what imports them run again. That cache
-# does not see what a go command started by a test reads, so the packages with
-# such tests (QUICK_FRESH) never take a result from it. CI, started by hand on
-# the pushed feature, runs every test, and a release runs make suite, so neither
-# may use this target.
+# does not see what a go command started by a test reads, so the packages whose
+# tests build or list with go what they do not import (QUICK_FRESH, a list kept
+# by hand) never take a result from it. CI, started by hand on the pushed
+# feature, runs every test, and a release runs make suite, so neither may use
+# this target.
 QUICK_TESTS = Documentation|Instruction|Changelog|Permission|PackBoundary|Handoff|ProjectHomeOperator|ManagedLeadIdentity|DeskGuide|FederationStateRoot|Suite(Groups|MakeTarget|Quick)
-QUICK_FRESH = ./cmd/ataniq/ ./packaging/deb/
+QUICK_FRESH = ./cmd/ataniq/ ./cmd/ataniq-holder/ ./cmd/ataniq-launcher/ ./internal/authorityhost/noaicheck/ ./internal/authorityhost/release/ ./internal/buildtags/ ./internal/homeclient/ ./internal/launcher/ ./packaging/deb/
 quick: doctor
 	@sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) ./tests/ -run '$(QUICK_TESTS)'
 	@sh scripts/go-tool.sh test -count=1 -timeout=$(TEST_TIMEOUT) $(QUICK_FRESH)
