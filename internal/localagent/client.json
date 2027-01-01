@@ -64,7 +64,17 @@
   "job": {
     "arguments": ["-p", "@PROMPT@", "--add-dir", "@FOLDER@", "--output-format", "json"],
     "limit": "--max-budget-usd",
-    "answer": "result"
+    "answer": {
+      "type": "type",
+      "final": "result",
+      "kind": "subtype",
+      "success": "success",
+      "overLimit": "error_max_budget_usd",
+      "failed": "is_error",
+      "text": "result",
+      "errors": "errors",
+      "cost": "total_cost_usd"
+    }
   },
   "key": {
     "host": "api.anthropic.com",

@@ -114,6 +114,37 @@ type JobResult struct {
 	Answer json.RawMessage
 }
 
+// JobAnswer is what the client says in JobResult.Answer.
+type JobAnswer struct {
+	// Failed says that the job did not come to a good end, and OverLimit that it
+	// reached the limit of what it may spend.
+	Failed, OverLimit bool
+	Text              string
+	Errors            []string
+	Cost              *float64 // in US dollars, or nil
+}
+
+// Said reads the answer. It is false when there is none, or one that cannot be read.
+func (r JobResult) Said() (JobAnswer, bool) {
+	var object map[string]json.RawMessage
+	if r.Answer == nil || json.Unmarshal(r.Answer, &object) != nil {
+		return JobAnswer{}, false
+	}
+	words := theClient().Job.Answer
+	var said JobAnswer
+	kind := ""
+	for name, to := range map[string]any{
+		words.Kind: &kind, words.Failed: &said.Failed, words.Text: &said.Text, words.Errors: &said.Errors, words.Cost: &said.Cost,
+	} {
+		if value, ok := object[name]; ok && json.Unmarshal(value, to) != nil {
+			return JobAnswer{}, false
+		}
+	}
+	said.Failed = said.Failed || kind != "" && kind != words.Success
+	said.OverLimit = kind == words.OverLimit
+	return said, true
+}
+
 // JobResult reads how the start with the epoch ended, once its holder has ended. It
 // takes that from the holder's final record, which the sandbox does not have.
 func (a Agent) JobResult(epoch uint64) (JobResult, error) {
@@ -173,11 +204,11 @@ func (c client) answer(screen string, cols int) json.RawMessage {
 			continue
 		}
 		var object json.RawMessage
-		var is struct {
-			Type string `json:"type"`
-		}
+		var members map[string]json.RawMessage
+		kind := ""
 		if json.NewDecoder(strings.NewReader(strings.Join(rows[i:], ""))).Decode(&object) == nil &&
-			json.Unmarshal(object, &is) == nil && is.Type == c.Job.Answer {
+			json.Unmarshal(object, &members) == nil &&
+			json.Unmarshal(members[c.Job.Answer.Type], &kind) == nil && kind == c.Job.Answer.Final {
 			return object
 		}
 	}
