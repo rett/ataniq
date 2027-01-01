@@ -1,0 +1,24 @@
+[Unit]
+Description=Ataniq: answer your agents on your phone
+Documentation=file:/usr/share/doc/ataniq/one-machine.md
+StartLimitIntervalSec=5min
+StartLimitBurst=5
+
+[Service]
+Type=exec
+ExecStart=/usr/libexec/ataniq-local/ataniq-phone
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+UMask=0077
+
+# Only what needs no user namespace, because many systems refuse those to a user's
+# own services. The service starts systemctl, which has to work under all of this.
+NoNewPrivileges=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=default.target
