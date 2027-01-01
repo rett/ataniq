@@ -60,10 +60,11 @@ func TestUnits(t *testing.T) {
 			"Install.WantedBy":                "default.target",
 		},
 		"ataniq-jobs.service": {
-			"Unit.Description":   "Ataniq: start the jobs of your agents that are due",
-			"Unit.Documentation": documentation,
-			"Service.Type":       "oneshot",
-			"Service.ExecStart":  installed(t, "ataniq") + " run-due",
+			"Unit.Description":        "Ataniq: start the jobs of your agents that are due",
+			"Unit.Documentation":      documentation,
+			"Service.Type":            "oneshot",
+			"Service.ExecStart":       installed(t, "ataniq") + " run-due",
+			"Service.TimeoutStartSec": "120",
 		},
 		"ataniq-jobs.timer": {
 			"Unit.Description":   "Ataniq: look each minute for jobs that are due",
