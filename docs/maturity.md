@@ -14,6 +14,9 @@ This table describes [release 0.0.24](../CHANGELOG.md#0024---2027-01-01).
 | Codex mock tests; live attachment unqualified | Library | [Codex qualification](qualification-codex.md) |
 | Production orchestration service, runner, authenticated durable admission and provider execution | Proposed | [Status in detail](status.md#today) |
 | An agent on one computer under the user's own account: `ataniq` and its Debian package; the sandbox is checked at every start and not audited | Release | [Guide](one-machine.md) |
+| Answers to that agent's questions on the user's phone: `ataniq phone`; not audited, tried with Chromium, not yet with every phone | Next release | [Guide](one-machine.md#answer-on-your-phone) |
+| Work on a schedule for that agent: `ataniq schedule`; not audited | Next release | [Guide](one-machine.md#give-it-work-on-a-schedule) |
+| An API key for that agent, kept outside the sandbox: `ataniq key`; not audited | Next release | [Guide](one-machine.md#use-an-api-key) |
 | Released console | Proposed | [Console guide](terminal-console.md) |
 | Console `--demo`, `--attach` live scratch holder, and `--daemon DIR` read-only daemon view | Scratch only, untagged, provisional | [Console guide](terminal-console.md) |
 | Scratch lead control in the console with an `ataniq_canary` daemon | Scratch only | [Console guide](terminal-console.md#lead-control-scratch-daemon-only) |
@@ -71,7 +74,8 @@ This table describes [release 0.0.24](../CHANGELOG.md#0024---2027-01-01).
 ## How to read this
 
 Release means available to an owner through release binaries or documented
-release steps, subject to the conditions in the row and source. Scratch only
+release steps, subject to the conditions in the row and source. Next release means
+built and in `develop`, but in no release yet. Scratch only
 means available only for scratch or development use, in a build or with a
 program that no release ships as a supported capability; each row names its
 build tag, if any. Library means shipped code exercised through tests as a

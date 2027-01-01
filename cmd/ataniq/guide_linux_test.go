@@ -7,8 +7,12 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"ataniq/internal/leadholder/buildid"
+	"ataniq/internal/localask"
+	"ataniq/internal/localjobs"
+	"ataniq/internal/phonesetup"
 )
 
 const guideFile = "../../docs/one-machine.md"
@@ -76,6 +80,15 @@ func TestGuideIsShort(t *testing.T) {
 	}
 }
 
+// words are those of a command line, where some are in double quotes.
+func words(line string) []string {
+	var out []string
+	for _, w := range regexp.MustCompile(`"[^"]*"|\S+`).FindAllString(line, -1) {
+		out = append(out, strings.Trim(w, `"`))
+	}
+	return out
+}
+
 // The commands of the guide run in their order on one machine. At the end one of
 // its agents is deleted.
 func TestGuideCommands(t *testing.T) {
@@ -85,16 +98,23 @@ func TestGuideCommands(t *testing.T) {
 	if err := os.MkdirAll(home+"/Documents/thesis", 0o700); err != nil {
 		t.Fatal(err)
 	}
-	m.typed = "notes\n" // to the question of a removal
+	p := newPhone(m)
+	m.secrets = append(m.secrets, testKey)
 	told, removed := "", false
 	for _, line := range g.commands {
-		args := strings.Fields(line)
+		args := words(line)
 		switch {
+		case args[0] == "ataniq" && args[1] == "phone":
+			told += p.run(args[2:]...).out
 		case args[0] == "ataniq":
 			for i := range args {
 				if rest, ok := strings.CutPrefix(args[i], "~/"); ok {
 					args[i] = home + "/" + rest
 				}
+			}
+			m.typed = "notes\n" // to the question of a removal
+			if args[1] == "key" {
+				m.typed = testKey + "\n"
 			}
 			s := m.ok(args[1:]...)
 			told += s.out
@@ -108,12 +128,19 @@ func TestGuideCommands(t *testing.T) {
 			if !strings.Contains(told, line) {
 				t.Errorf("the program does not tell the user to run %q", line)
 			}
+		case strings.HasPrefix(line, "systemctl --user restart "):
+			if _, err := os.Stat("../../packaging/systemd/" + args[3] + ".service"); err != nil {
+				t.Errorf("%q is for no unit of the package: %v", line, err)
+			}
 		default:
 			t.Errorf("the test does not know the command %q", line)
 		}
 	}
 	if !removed {
 		t.Fatal("the guide does not delete an agent")
+	}
+	if m.timerOn || len(p.phones) != 1 {
+		t.Errorf("the timer for the jobs is on: %v; the phones are %v", m.timerOn, p.phones)
 	}
 
 	if got := m.left("notes"); len(got) != 0 {
@@ -125,6 +152,20 @@ func TestGuideCommands(t *testing.T) {
 	}
 	m.ok("new", "notes")
 	has(t, m.ok("open", "notes").out, "The first time, sign in")
+}
+
+// The guide gives these times in words.
+func TestGuideTimes(t *testing.T) {
+	text := oneLine(readGuide(t).text)
+	for says, is := range map[string]bool{
+		"Twelve hours without an answer count as no": localask.Wait == 12*time.Hour,
+		"A job may take two hours":                   localjobs.DefaultLimit == 2*time.Hour,
+		"and never more than a day longer":           mostWaiting == 24*time.Hour,
+	} {
+		if !is || !strings.Contains(text, says) {
+			t.Errorf("the guide does not say %q, or that is not so", says)
+		}
+	}
 }
 
 // guideAccess is what a change of the access begins with in the guide.
@@ -291,12 +332,16 @@ func TestGuideWords(t *testing.T) {
 		"ataniq", "notes", "bubblewrap", "XDG_STATE_HOME", "ataniq/local",
 		"~/ataniq/notes", ".git/config", ".git/hooks", "git status", "git clone --no-local",
 		"loginctl disable-linger", "/logout", "/resume", "sudo apt remove ataniq",
-		"example.org", "www.example.org",
+		"example.org", "www.example.org", "thesis", "loginctl enable-linger",
 		`Ctrl+\`, "q", "?", "PgUp", "Esc", "Shift", // TestEndToEndParts and the console's tests press them
 	}
+	help := strings.NewReplacer("[", "", "]", "").Replace(usageText + scheduleText + phonesetup.Usage)
 	for _, span := range readGuide(t).spans {
-		command := strings.HasPrefix(span, "ataniq ") && strings.Contains(usageText, strings.Replace(span, "notes", "NAME", 1)) ||
+		command := (strings.HasPrefix(span, "ataniq ") || strings.HasPrefix(span, "--")) && strings.Contains(help, strings.Replace(span, "notes", "NAME", 1)) ||
 			strings.HasPrefix(span, guideAccess) // TestGuideAccess runs them
+		if _, err := localjobs.Parse(span); err == nil {
+			command = true // a time for a job
+		}
 		if !command && !slices.Contains(states, span) && !slices.Contains(names, span) {
 			t.Errorf("the guide has %q in backticks, which is no command and no state", span)
 		}
