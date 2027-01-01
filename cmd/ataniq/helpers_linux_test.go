@@ -283,6 +283,15 @@ func has(t *testing.T, text string, words ...string) {
 	}
 }
 
+func lacks(t *testing.T, text string, words ...string) {
+	t.Helper()
+	for _, w := range words {
+		if strings.Contains(text, w) {
+			t.Errorf("the output says %q:\n%s", w, text)
+		}
+	}
+}
+
 // agent loads the agent as the command does.
 func (m *machine) agent(name string) localagent.Agent {
 	m.t.Helper()
@@ -384,7 +393,7 @@ func (m *machine) Start(u unit) error {
 	case holderSilent:
 		return nil
 	}
-	state, _ := json.Marshal(map[string]any{"epoch": p.epoch, "launch_intent": flagOf(u.Argv, "--launch-intent"), "build": m.holderBuild})
+	state, _ := json.Marshal(map[string]any{"epoch": p.epoch, "launch_intent": flagOf(u.Argv, "--launch-intent"), "build": m.holderBuild, "profile_digest": p.ag.ProfileDigest})
 	if err := os.WriteFile(p.ag.HolderState+"/"+buildid.RecordFileName, state, 0o600); err != nil {
 		return err
 	}

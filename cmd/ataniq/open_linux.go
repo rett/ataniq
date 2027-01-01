@@ -82,18 +82,32 @@ func (a *app) open(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if epoch == 0 {
-		// The command that had the lock before can have changed the agent. All of the
-		// start comes from this one, and the lock keeps its record as it is.
-		ag, err = a.load(name)
-		if outdated = errors.Is(err, localagent.ErrOutdated); err != nil && !outdated {
-			return err
-		}
+	// The command that had the lock before can have changed the agent. All of the
+	// start comes from this one, and the lock keeps its record as it is.
+	ag, err = a.load(name)
+	if outdated = errors.Is(err, localagent.ErrOutdated); err != nil && !outdated {
+		return err
+	}
+	if epoch != 0 {
+		a.sayRunning(ag)
+	} else {
 		if epoch, err = a.start(ctx, ag, outdated, progs, cols, rows); err != nil {
 			return err
 		}
 	}
 	return a.show(ag, epoch, progs[consoleProgram])
+}
+
+// sayRunning says what an agent that runs already may reach, if that is more than its
+// provider or another thing than the user wants by now.
+func (a *app) sayRunning(ag localagent.Agent) {
+	what, has := more(ag.Access), a.runsWith(ag)
+	switch {
+	case has == hasThis && what != "":
+		fmt.Fprintf(a.out, "%q %s.\n", ag.Name, what)
+	case has == hasOther, has == notSure && what != "":
+		fmt.Fprintf(a.out, "%q %s\n%s:\n%s", ag.Name, reach(ag.Access), has, restart(ag.Name))
+	}
 }
 
 // lock keeps the other commands for the agent out.
@@ -288,7 +302,11 @@ func (a *app) start(ctx context.Context, ag localagent.Agent, outdated bool, pro
 	if err := ag.MakeRuntimeFolders(); err != nil {
 		return 0, err
 	}
-	fmt.Fprintf(a.out, "Starting %q. Its sandbox is checked first, which can take a minute.\n", ag.Name)
+	what := more(ag.Access)
+	if what != "" {
+		what = ", which " + what
+	}
+	fmt.Fprintf(a.out, "Starting %q%s. Its sandbox is checked first, which can take a minute.\n", ag.Name, what)
 
 	epoch, err := a.launch(ctx, ag, ch, progs, cols, rows)
 	if err != nil {
@@ -342,10 +360,10 @@ func (a *app) launch(ctx context.Context, ag localagent.Agent, ch *buildid.Check
 	// The unit appends to the file: it opens it anew for ExecStopPost, and
 	// emptying it then would lose the reason of a refused start.
 	if err := os.Remove(path.Join(ag.State, logFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return 0, errors.Join(fmt.Errorf("the last words of its earlier start cannot be removed: %w", err), hold.Undo())
+		return 0, also(fmt.Errorf("the last words of its earlier start cannot be removed: %w", err), hold.Undo())
 	}
 	if err := a.units.Start(a.agentService(ag, progs[holderProgram], hold.N, intent, cols, rows)); err != nil {
-		return 0, errors.Join(fmt.Errorf("systemd cannot run it: %w", err), hold.Undo())
+		return 0, also(fmt.Errorf("systemd cannot run it: %w", err), hold.Undo())
 	}
 	err = a.await(ctx, ag, hold.N, a.lim.start)
 	if errors.Is(err, errEnded) || errors.Is(err, errSilent) {
@@ -361,6 +379,14 @@ func (a *app) launch(ctx context.Context, ag localagent.Agent, ch *buildid.Check
 		return 0, fmt.Errorf("another build of Ataniq answered: %w", err)
 	}
 	return hold.N, nil
+}
+
+// also joins two errors on one line. The second can be nil.
+func also(err, second error) error {
+	if second != nil {
+		err = fmt.Errorf("%w, and also: %w", err, second)
+	}
+	return err
 }
 
 func (a *app) awaitSocket(ctx context.Context, ag localagent.Agent) error {
