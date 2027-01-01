@@ -36,8 +36,8 @@ func (s *Store) Places(name string) (Agent, error) {
 	return s.places(r), nil
 }
 
-// Remove deletes an agent with all that Ataniq keeps for it, its login too, and
-// never the folder that it works in. Nothing of the agent has to be whole. The
+// Remove deletes an agent with all that Ataniq keeps for it, its login and
+// its API key too, and never the folder that it works in. Nothing of the agent has to be whole. The
 // caller knows that the agent does not run, and keeps it from being started.
 //
 // The record goes last. Until then the agent is in the list and cannot be
@@ -56,6 +56,10 @@ func (s *Store) Remove(name string) error {
 		return refuse(ErrNoAgent, "there is no agent %q", name)
 	case err != nil:
 		return wrap(t.abs(recordFile(name)), err)
+	}
+	// The key goes first: it is worth more than all that follows.
+	if err := t.dropKey(name); err != nil {
+		return err
 	}
 	a, l := s.places(record{Name: name}), layout(s.state, name)
 	remove := func(t *tree, all ...string) error {

@@ -9,8 +9,9 @@ import (
 	"ataniq/internal/leadsandbox/safefile"
 )
 
-// CommandLine is what runs in the sandbox: the client alone, or with the one word
-// that makes it go on with its last conversation. There is no third form.
+// CommandLine is what runs in the sandbox for an agent on a screen: the client
+// alone, or with the one word that makes it go on with its last conversation. The
+// only other form is [Agent.JobCommandLine].
 func (a Agent) CommandLine(goOn bool) []string {
 	if goOn {
 		return append(slices.Clone(a.Argv), a.Continue)

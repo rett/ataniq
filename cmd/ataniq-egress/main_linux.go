@@ -1,12 +1,14 @@
 // Command ataniq-egress is the one way out of an agent whose sandbox has no
 // network device. It serves internal/agentegress for one agent until a signal
 // ends it: the hosts of the network policy provider-socket/1, and what the
-// agent's record says that it may reach besides.
+// agent's record says that it may reach besides. For an agent that signs in with an
+// API key it also serves the provider route, and reads the key for each request.
 //
-// The digest on the command line adds nothing. It says which access was meant
-// when the agent was started. A running agent's client keeps the settings of its
-// start, so a helper that is started again after the access was changed refuses,
-// and the agent has no network until it is stopped and opened again.
+// The digest on the command line adds nothing. It says which access and which
+// sign-in were meant when the agent was started. A running agent's client keeps the
+// settings of its start, so a helper that is started again after one of them was
+// changed refuses, and the agent has no network until it is stopped and opened
+// again.
 package main
 
 import (
@@ -48,11 +50,16 @@ the hosts of its provider, which are built in, and what the agent's record says
 besides: nothing, some websites by name, or every public website. No option or
 variable adds a host. The command "ataniq" starts it.
 
+When the record says that the agent signs in with an API key, the command adds the
+key to the agent's requests to the provider's API, and to nothing else. The agent
+never gets the key. It is read from its file for each request, so a new one needs
+no restart, and it is in no message and no log line.
+
 NAME is 1 to 31 characters of a-z, 0-9 and -, starting with a letter and not
 ending with -. ACCESS is the SHA-256, in hex, that stands for what the agent was
-started to reach. When the record says something else by now, the command refuses:
-stop the agent and open it again. It finds the record as "ataniq" does, by HOME
-and XDG_STATE_HOME.
+started to reach and how it signs in. When the record says something else by now,
+the command refuses: stop the agent and open it again. It finds the record as
+"ataniq" does, by HOME and XDG_STATE_HOME.
 
 The socket is $XDG_RUNTIME_DIR/ataniq/egress/NAME/egress.sock, in a folder that
 only you can open. SIGTERM or SIGINT ends the command and removes the socket.
@@ -60,7 +67,8 @@ It does not run as root.
 
 The log on standard error names each host asked for. A line "tunnel host=HOST"
 is a host that was allowed, written when its connection ends. A line "refused"
-gives the reason. After 10 refusals in a minute the rest are only counted.
+gives the reason. A line "provider" is a request with the API key, without its
+path or content. After 10 refusals in a minute the rest are only counted.
 
 Exit status: 0 ended by a signal, 1 refused or failed, 2 wrong usage.
 `
@@ -122,11 +130,13 @@ func serve(ctx context.Context, name, digest string, p process) error {
 	if err != nil {
 		return err
 	}
-	access, err := accessOf(name, digest, p.getenv)
+	store, helper, err := helperOf(name, digest, p.getenv)
 	if err != nil {
 		return fmt.Errorf("refused: %w", err)
 	}
+	access := helper.Access
 	hosts, anyName := reach(policy, access)
+	apiHost, apiKey := route(store, name, helper)
 	folder, err := makeFolder(p.getenv("XDG_RUNTIME_DIR"), name, p.uid)
 	if err != nil {
 		return fmt.Errorf("refused: %w", err)
@@ -140,6 +150,8 @@ func serve(ctx context.Context, name, digest string, p process) error {
 		// that a helper for this policy answers. It does not tell what else the
 		// helper lets pass, so "ataniq" asks for that before it starts the agent.
 		Signature: policy.EgressSignature(),
+		APIHost:   apiHost,
+		APIKey:    apiKey,
 		Log:       log,
 	})
 	if errors.Is(err, unix.EWOULDBLOCK) {
@@ -152,8 +164,12 @@ func serve(ctx context.Context, name, digest string, p process) error {
 	if level == localagent.WebOff {
 		level = "off"
 	}
-	log(fmt.Sprintf("serving %s: %d hosts of %s, web %s, websites by name: %d",
-		name, len(policy.TunnelHosts()), policy.Name(), level, len(access.Sites)))
+	with := ""
+	if apiKey != nil {
+		with = ", with an API key"
+	}
+	log(fmt.Sprintf("serving %s: %d hosts of %s, web %s, websites by name: %d%s",
+		name, len(policy.TunnelHosts()), policy.Name(), level, len(access.Sites), with))
 	if err := a.Serve(ctx); err != nil {
 		return err
 	}
@@ -161,21 +177,30 @@ func serve(ctx context.Context, name, digest string, p process) error {
 	return nil
 }
 
-// accessOf reads what the agent may reach, and refuses when that is not the access
-// with this digest.
-func accessOf(name, digest string, getenv func(string) string) (localagent.Access, error) {
+// helperOf reads what the agent may reach and how it signs in, and refuses when that
+// is not what has this digest.
+func helperOf(name, digest string, getenv func(string) string) (*localagent.Store, localagent.Helper, error) {
 	s, err := localagent.Open(getenv)
 	if err != nil {
-		return localagent.Access{}, err
+		return nil, localagent.Helper{}, err
 	}
-	access, err := s.Access(name)
+	h, err := s.Helper(name)
 	if err != nil {
-		return localagent.Access{}, err
+		return nil, localagent.Helper{}, err
 	}
-	if access.Digest() != digest {
-		return localagent.Access{}, fmt.Errorf("what the agent %q may reach is not what it was started with: stop it with: ataniq stop %s, and open it again", name, name)
+	if h.Digest() != digest {
+		return nil, localagent.Helper{}, fmt.Errorf("what the agent %q may reach, or how it signs in, is not what it was started with: stop it with: ataniq stop %s, and open it again", name, name)
 	}
-	return access, nil
+	return s, h, nil
+}
+
+// route is the provider route of an agent with an API key, and nothing for another
+// one.
+func route(s *localagent.Store, name string, h localagent.Helper) (host string, key func() (string, error)) {
+	if h.SignIn != localagent.APIKey {
+		return "", nil
+	}
+	return s.APIHost(), func() (string, error) { return s.Key(name) }
 }
 
 // reach is what the proxy lets pass for the access. It takes no host twice, and a

@@ -20,10 +20,11 @@ import (
 // files as 1, but for any version of the client, and an Ataniq of revision 1 must
 // not take such an agent back to the one that it knows. The revision 3 writes the
 // same files as 2 for an agent without access to the web, which is all that 2
-// knows.
+// knows. The revision 4 never mounts the folder of the keys, and knows the sign-in
+// with one. It also has the hook for the client's questions.
 //
 // It is a variable for the tests of the command.
-var revision = 3
+var revision = 4
 
 // maxOwnFile bounds a file that Ataniq wrote for an agent.
 const maxOwnFile = 1 << 20
@@ -89,11 +90,12 @@ func (s *Store) Renew(name string, tools Tools) (Agent, error) {
 }
 
 // rewrite puts the record r and its files in the place of old and its files. When
-// it is ended before its last step, the record has r's access with the digests of
-// both, and the next Renew or SetAccess goes on from there.
+// it is ended before its last step, the record has r's access and sign-in with the
+// digests of both, and the next Renew, SetAccess or SetKey goes on from there.
 func (s *Store) rewrite(t *tree, old, r record, files map[string][]byte) error {
 	under := old
-	under.Access, under.Revision, under.Files = r.Access, r.Revision, maps.Clone(old.Files)
+	under.Access, under.SignIn = r.Access, r.SignIn
+	under.Revision, under.Files = r.Revision, maps.Clone(old.Files)
 	for rel, now := range r.Files {
 		before, ok := old.Files[rel]
 		if !ok {
@@ -154,7 +156,12 @@ func (s *Store) RenewGit(name string) (Agent, error) {
 	}
 	git := hasGit(old.Folder)
 	tools := old.tools()
-	a, r, _, err := s.write(chosen(name, old.Folder, git, old.client(), old.Access), tools)
+	with := func(git bool) record {
+		r := chosen(name, old.Folder, git, old.client(), old.Access)
+		r.SignIn = old.SignIn
+		return r
+	}
+	a, r, _, err := s.write(with(git), tools)
 	if err != nil {
 		return Agent{}, placeErr(old.Folder, err)
 	}
@@ -168,7 +175,7 @@ func (s *Store) RenewGit(name string) (Agent, error) {
 		}
 		// First the record forgets the old one. It would else fit again if the
 		// user put that one back after an interruption, with the new one's copy.
-		_, without, _, err := s.write(chosen(name, old.Folder, false, old.client(), old.Access), tools)
+		_, without, _, err := s.write(with(false), tools)
 		if err != nil {
 			return Agent{}, placeErr(old.Folder, err)
 		}
@@ -328,7 +335,11 @@ func (s *Store) bring(t *tree, have pin, tools Tools) (pin, error) {
 // replace puts data in the place of the file rel, in one step that is seen whole
 // or not at all.
 func (s *Store) replace(t *tree, rel string, data []byte) error {
-	const tmp = "agents/" + newFile
+	return s.swap(t, "agents/"+newFile, rel, data)
+}
+
+// swap is replace by way of the file tmp, which it first removes.
+func (s *Store) swap(t *tree, tmp, rel string, data []byte) error {
 	if err := t.remove(tmp, 0); err != nil {
 		return err
 	}

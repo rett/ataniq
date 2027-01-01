@@ -66,6 +66,10 @@ type config struct {
 	// its last conversation.
 	local     string
 	continues bool
+	// job (--job) says that the client does the agent's job without a screen, and may
+	// spend jobCents (--job-cents) on it, or with 0 any amount.
+	job      bool
+	jobCents uint64
 }
 
 // value is one string flag: it knows whether it was given, and refuses a second
