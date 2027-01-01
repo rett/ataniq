@@ -19,15 +19,14 @@ ataniq new notes
 ataniq open notes
 ```
 
-The agent `notes` works in the new folder `~/ataniq/notes`. To use a folder of
-yours, name it:
+It works in the new folder `~/ataniq/notes`. To use one of yours, name it:
 
 ```sh
 ataniq new thesis ~/Documents/thesis
 ```
 
-Each start checks the sandbox first, which can take a minute. Then what you type
-goes to the agent. Press `Ctrl+\`, and then one of these:
+Each start checks the sandbox first, which can take a minute. Then you type to
+the agent. Press `Ctrl+\`, and then one of these:
 
 | Key | What it does |
 | --- | --- |
@@ -40,12 +39,11 @@ goes to the agent. Press `Ctrl+\`, and then one of these:
 
 ## Sign in
 
-The first time, the client asks for its colours and then for your sign-in. The
+The first time, the client asks for its colours and then your sign-in. The
 sandbox has no browser: mark the address that the client shows with the mouse,
-with `Shift` held if nothing is marked without it, and open it in your own
-browser. Copying by a key of the client is blocked. If the address takes more
-than one line, take out the line breaks. Every agent has its own sign-in and
-never uses yours.
+with `Shift` held if need be, and open it in your own browser. Copying by a key
+of the client is blocked. Take out any line breaks. Every agent has its own
+sign-in and never uses yours.
 
 ## See and stop your agents
 
@@ -54,8 +52,15 @@ ataniq list
 ataniq stop notes
 ```
 
-A stopped agent keeps its files and its sign-in. An agent also ends with a
-restart or a logout. To let it go on after a logout:
+A stopped agent keeps its files and sign-in, and goes on with your last
+conversation. For a new one:
+
+```sh
+ataniq open notes --fresh
+```
+
+The client's `/resume` finds the old ones. An agent also ends with a restart or a
+logout. To let it go on after a logout:
 
 ```sh
 loginctl enable-linger
@@ -63,7 +68,7 @@ loginctl enable-linger
 
 This holds for all your background programs, until `loginctl disable-linger`.
 
-What to do about some states in the list:
+Some states in the list:
 
 - `stopped`, `ended by a restart or a logout`, `stopped unexpectedly`: open it
   again.
@@ -155,8 +160,8 @@ The agent starts. Run no git command there: see
 > the agent "notes" did not start, because …; nothing of it is left running.
 
 If the reason names check 12, see whether you are online: a start needs the
-provider. If it names another check, the sandbox was not as it must be, and the
-agent never ran. Try once more, then report the whole message.
+provider. At another check, the sandbox was not as it must be, and the agent
+never ran. Try once more, then report the whole message.
 
 > "notes" is already open in another window. This one shows it, and you cannot
 > type here.
