@@ -207,7 +207,7 @@ func standinAnswers(t *testing.T, bin, dir string) {
 		t.Fatal(err)
 	}
 	w := openWindow(t, t, []string{"HTTPS_PROXY=http://" + proxy.Addr().String(), "SSL_CERT_FILE=" + ca},
-		"/usr/bin/env", "-C", work, filepath.Join(bin, standin))
+		"/usr/bin/env", "-C", work, filepath.Join(bin, standin), "--one", "two")
 	id := standinID(t, w, answerLimit)
 	for _, tc := range []struct{ question, want string }{
 		{"id", id},
@@ -215,6 +215,10 @@ func standinAnswers(t *testing.T, bin, dir string) {
 		{"write note.txt two words", "written"},
 		{"write no/note.txt two words", "failed: no such file or directory"},
 		{"look note.txt", "it is there"},
+		{"folder deep/er", "made"},
+		{"write deep/er/note.txt two words", "written"},
+		{"folder note.txt/er", "failed: not a directory"},
+		{"arguments", `["--one" "two"]`},
 		{"look " + dir + "/nothing", "failed: no such file or directory"},
 		{"connect tcp " + proxy.Addr().String(), "connected"},
 		{"connect unix " + dir + "/nothing", "failed: no such file or directory"},
@@ -222,6 +226,7 @@ func standinAnswers(t *testing.T, bin, dir string) {
 		{"vsock", ""},
 		{"tunnel example.com:443", "tunnel and TLS handshake done"},
 		{"tunnel refused.invalid:443", "the proxy refused with 403"},
+		{"tunnel closed.invalid:443", "the connection was closed without an answer"},
 		{"dance", "not a question"},
 	} {
 		if got := w.ask(t, answerLimit, tc.question); !strings.HasPrefix(got, tc.want) {
@@ -236,11 +241,15 @@ func standinAnswers(t *testing.T, bin, dir string) {
 	w.close(t)
 }
 
-// smallProxy opens a tunnel to site for example.com and refuses all else.
+// smallProxy opens a tunnel to site for example.com, gives closed.invalid no
+// answer and refuses all else.
 func smallProxy(c net.Conn, site string) {
 	defer c.Close()
 	r := bufio.NewReader(c)
 	req, err := http.ReadRequest(r)
+	if err == nil && req.Host == "closed.invalid:443" {
+		return
+	}
 	if err != nil || req.Host != "example.com:443" {
 		io.WriteString(c, "HTTP/1.1 403 Forbidden\r\n\r\n")
 		return
