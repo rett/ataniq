@@ -195,7 +195,7 @@ func (a *app) readAccess(name string) (localagent.Access, error) {
 // sayChange says what the agent may reach after the change, and what that risks.
 func (a *app) sayChange(ag localagent.Agent, c change) {
 	fmt.Fprintf(a.out, "%q %s\n", ag.Name, reach(ag.Access))
-	if c.what == "add" || c.what == "web" && c.word == localagent.WebOn {
+	if c.what == "add" || c.what == "web" && c.word != localagent.WebOff {
 		fmt.Fprintln(a.out, "Web pages can mislead an agent, and it can send out what is in its folder.")
 	}
 }
