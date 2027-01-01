@@ -120,7 +120,7 @@ func (a *app) sayRunning(ag localagent.Agent) {
 	case has == hasThis && what != "":
 		fmt.Fprintf(a.out, "%q %s.\n", ag.Name, what)
 	case has == hasOther, has == notSure && what != "":
-		fmt.Fprintf(a.out, "%q %s\n%s:\n%s", ag.Name, reach(ag.Access), has, restart(ag.Name))
+		fmt.Fprintf(a.out, "%q %s\n%s:\n%s", ag.Name, reach(ag.Access), has.of(ag), restart(ag.Name))
 	}
 }
 
@@ -348,7 +348,11 @@ func (a *app) start(ctx context.Context, ag localagent.Agent, outdated, fresh bo
 		until, linger = ", you log out, or you", " To let it go on after a logout: loginctl enable-linger"
 	}
 	fmt.Fprintf(a.out, "%s.\n%q runs until the computer restarts%s type: ataniq stop %s.%s\n", checksLine, ag.Name, until, ag.Name, linger)
-	if epoch == 1 {
+	switch {
+	case epoch != 1:
+	case ag.SignIn == localagent.APIKey:
+		fmt.Fprintln(a.out, "It uses its API key, so there is no sign-in on the client's own screen.")
+	default:
 		fmt.Fprintln(a.out, "The first time, sign in on the client's own screen.")
 	}
 	if goesOn {
@@ -491,8 +495,9 @@ func askTunnel(ctx context.Context, socket, place string) ([]byte, error) {
 	return sandboxnet.ReadProxyHead(conn, maxAnswerHead)
 }
 
-// egressService is the unit of the network helper. The digest ties it to the access
-// of ag: it refuses to serve any other, also when systemd starts it again later.
+// egressService is the unit of the network helper. The digest ties it to the access and
+// the sign-in of ag: it refuses to serve any other, also when systemd starts it again
+// later.
 func (a *app) egressService(ag localagent.Agent, program string) unit {
 	return unit{
 		Name: egressUnit(ag.Name), Description: "Network helper of the Ataniq agent " + ag.Name,
@@ -502,7 +507,7 @@ func (a *app) egressService(ag localagent.Agent, program string) unit {
 		},
 		// The helper follows no link in its runtime folder, so it gets the real path.
 		Env:  a.placesEnv(path.Dir(ag.Profile.Folder.RuntimeDir)),
-		Argv: []string{program, ag.Name, ag.Access.Digest()},
+		Argv: []string{program, ag.Name, ag.HelperDigest()},
 	}
 }
 

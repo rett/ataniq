@@ -28,6 +28,9 @@ type host interface {
 	Exists(file string) bool
 	// Terminal is the size of the window, and whether there is one.
 	Terminal() (cols, rows int, ok bool)
+	// HideTyping keeps the terminal of the input from showing what is typed, until
+	// restore. When the input is no terminal it does nothing.
+	HideTyping() (restore func() error, terminal bool, err error)
 	// Lingers says that the user's units go on after a logout.
 	Lingers() bool
 	// Handover replaces this process. It returns only when it fails.

@@ -39,6 +39,7 @@ internal/agentsession
 internal/appcontract
 internal/appmodel
 internal/approval
+internal/asklink
 internal/assignment
 internal/authorityhost
 internal/buildtags
@@ -84,6 +85,8 @@ internal/leadsandbox
 internal/leadunit
 internal/leadwire
 internal/localagent
+internal/localask
+internal/localjobs
 internal/managedinventory
 internal/managedprovision
 internal/marshaljson
@@ -93,6 +96,7 @@ internal/ownerlocal
 internal/pack
 internal/peeradmit
 internal/peercred
+internal/phoneapp
 internal/pidfd
 internal/pushrequest
 internal/qr

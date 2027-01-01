@@ -83,14 +83,14 @@ func TestRoute(t *testing.T) {
 	}
 }
 
-// Without a key the helper has no route and answers no plain request.
+// Without a key the helper has no route to the provider, and serves questions alone.
 func TestNoRouteWithoutAKey(t *testing.T) {
 	r := newUser(t, "demo").start(t, "demo", off)
 	if strings.Contains(r.first, "key") {
 		t.Errorf("the first line is %q", r.first)
 	}
-	for _, request := range []string{models, question} {
-		if got := whole(t, r.socket, request); !strings.HasPrefix(got, "HTTP/1.1 405 ") {
+	for request, status := range map[string]string{models: "404", question: "200"} {
+		if got := whole(t, r.socket, request); !strings.HasPrefix(got, "HTTP/1.1 "+status+" ") {
 			t.Errorf("%q gets %q", request, got)
 		}
 	}
@@ -107,7 +107,7 @@ func TestServesWithAKey(t *testing.T) {
 	refuses(t, r.socket)
 	answers := ""
 	for request, status := range map[string]string{
-		question: "404",
+		question: "200",
 		"GET /provider/../keys/demo HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n":                              "404",
 		"GET /provider/v1/%2e%2e/keys HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n":                            "404",
 		"GET http://other.example.com/provider/v1/models HTTP/1.1\r\nHost: other.example.com\r\n\r\n": "404",

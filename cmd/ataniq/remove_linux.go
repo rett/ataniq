@@ -7,8 +7,10 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path"
 	"strings"
 
+	"ataniq/internal/agentegress"
 	"ataniq/internal/localagent"
 )
 
@@ -32,14 +34,21 @@ func (a *app) remove(ctx context.Context, name string) error {
 	if ag.Folder != "" {
 		folder = ":\n  " + printable(ag.Folder)
 	}
-	fmt.Fprintf(a.out, `This deletes what Ataniq keeps for the agent %q: its sign-in, its
+	what, provider := "sign-in", fmt.Sprintf(`Did you sign out on the client's own screen? Only that ends the sign-in at the
+provider too. If not, press Enter now, and sign out with: ataniq open %s`, name)
+	if ag.SignIn == localagent.APIKey {
+		what, provider = "API key", fmt.Sprintf(`The API key stays valid at the provider until you delete it there too. Did the
+agent also sign in with your subscription, before it had the key? Then press Enter
+now, go back to that with: ataniq key %s remove, and sign out on the client's own
+screen first.`, name)
+	}
+	fmt.Fprintf(a.out, `This deletes what Ataniq keeps for the agent %q: its %s, its
 conversations and its settings. Nothing brings them back.
 It does not touch the folder that the agent works in%s
 
-Did you sign out on the client's own screen? Only that ends the sign-in at the
-provider too. If not, press Enter now, and sign out with: ataniq open %s
+%s
 
-To remove the agent, type its name: `, name, folder, name)
+To remove the agent, type its name: `, name, what, folder, provider)
 	typed, err := a.line(ctx)
 	if err != nil {
 		return fmt.Errorf("%w, and nothing was removed", err)
@@ -62,8 +71,14 @@ To remove the agent, type its name: `, name, folder, name)
 	if err := a.ended(name); err != nil {
 		return err
 	}
+	runtime := path.Dir(path.Dir(path.Dir(ag.Egress)))
+	helper := agentegress.HelperFolder(runtime, name)
+	left := os.RemoveAll(helper)
 	if err := a.store.Remove(name); err != nil {
 		return fmt.Errorf("the agent %q is not removed as a whole (%w): run the same command again", name, err)
+	}
+	if left != nil {
+		return fmt.Errorf("the agent %q is removed, but not the folder %s of its network helper (%w): delete that yourself", name, helper, left)
 	}
 	fmt.Fprintf(a.out, "%q is removed. The folder that it worked in is as it was%s\n", name, folder)
 	return nil

@@ -42,6 +42,11 @@
 // the reason dial. Without Config.Ask the proxy alone counts the 64, and refuses
 // one more with a 503.
 //
+// A [WaitClock] keeps the time in which a question is open, in a file of the
+// helper outside the sandbox, and [Waited] reads it: a limit on the time of a run
+// does not count it. The agent decides when it asks, so it can hold such a limit up
+// for as long as its user lets a question wait.
+//
 // The [Dialer] opens the upstream connections. It asks the host's ordinary
 // resolver and connects only to public addresses. With AnyName the agent
 // chooses the names, and a name can resolve to any address, so the Dialer alone

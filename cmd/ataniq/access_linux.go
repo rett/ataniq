@@ -124,7 +124,7 @@ func (a *app) access(ctx context.Context, name string, c change) error {
 	case running && has == hasThis:
 		fmt.Fprintln(a.out, "It is running, and has this already.")
 	case running:
-		fmt.Fprintf(a.out, "This counts from its next start. %s:\n%s", has, restart(name))
+		fmt.Fprintf(a.out, "This counts from its next start. %s:\n%s", has.of(ag), restart(name))
 	default:
 		fmt.Fprintln(a.out, "This counts from its next start.")
 	}
@@ -145,7 +145,7 @@ func (a *app) showAccess(name string) error {
 	case err != nil:
 		fmt.Fprintf(a.out, "If it is running now, that can be different until you restart it:\n%s", restart(name))
 	case running && has != hasThis:
-		fmt.Fprintf(a.out, "%s:\n%s", has, restart(name))
+		fmt.Fprintf(a.out, "%s:\n%s", has.of(ag), restart(name))
 	}
 	fmt.Fprintf(a.out, "To change it:  ataniq access %[1]s web off|search|on   or   ataniq access %[1]s add SITE\n", name)
 	return nil
@@ -248,12 +248,22 @@ const (
 	hasOther
 )
 
-func (h holding) String() string {
+// of says it of the running agent ag.
+func (h holding) of(ag localagent.Agent) string {
 	is := "can be"
 	if h == hasOther {
 		is = "is"
 	}
-	return "It is running, and what it reaches now " + is + " different until you restart it"
+	return "It is running, and " + changed(ag) + " " + is + " different until you restart it"
+}
+
+// changed is what can have changed for ag since it was started. The two cannot be told
+// apart. Without a key it is the access: an agent that lost its key reaches nothing.
+func changed(ag localagent.Agent) string {
+	if ag.SignIn == localagent.APIKey {
+		return "what it reaches now or how it signs in"
+	}
+	return "what it reaches now"
 }
 
 func restart(name string) string {

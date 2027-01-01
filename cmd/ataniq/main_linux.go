@@ -7,7 +7,8 @@
 //
 // Both take what the agent may reach from its record when they start. So a change
 // by "ataniq access" holds the lock that a start holds, stops nothing, and counts
-// from the next start.
+// from the next start. The same goes for "ataniq key", but the helper reads the key
+// itself anew for each request.
 //
 // Package localagent has all that is on the disk, and package holderctl the
 // conversation with the holder.
@@ -48,15 +49,15 @@ const usageText = `Ataniq runs an AI agent on this computer, locked into one fol
   ataniq access NAME         show what the agent may reach on the web
   ataniq access NAME web off|search|on   let it search, or open every website
   ataniq access NAME add|remove SITE     let it open one website, or no longer
+  ataniq key NAME [set|remove]   say if it has an API key, set one or delete it
   ataniq stop NAME           stop the agent; its files stay
   ataniq remove NAME         delete the agent and its sign-in, not its FOLDER
   ataniq list                show your agents and what each is doing
   ataniq version             show the version of Ataniq
 
 Example:  ataniq new notes      then      ataniq open notes
-
 NAME is up to 31 of the characters a-z, 0-9 and -, and begins with a letter.
-Closing the window leaves the agent running. You sign in there the first time.
+Closing the window leaves the agent running. Without an API key, sign in there.
 
 The agent sees its folder and none of your other files. It reaches only its
 provider's servers, unless you allow more: see above, or new --web search|on.
@@ -150,6 +151,7 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 	least, most, wrong := 1, 1, usageError(`"`+verb+`" needs one agent's name`)
 	web, fresh := localagent.WebOff, false
 	var c change
+	what := "" // of "key"
 	var err error
 	switch verb {
 	case "new":
@@ -160,6 +162,13 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 	case "access":
 		if len(rest) > 0 {
 			if c, err = accessChange(rest[1:]); err != nil {
+				return err
+			}
+			most = len(rest)
+		}
+	case "key":
+		if len(rest) > 0 {
+			if what, err = keyChange(rest[1:]); err != nil {
 				return err
 			}
 			most = len(rest)
@@ -207,6 +216,8 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		return a.newAgent(ctx, rest[0], folder, web)
 	case "access":
 		return a.access(ctx, rest[0], c)
+	case "key":
+		return a.key(ctx, rest[0], what)
 	case "open":
 		return a.open(ctx, rest[0], fresh)
 	case "stop":
@@ -258,15 +269,19 @@ func newOptions(words []string) (names []string, web string, err error) {
 	return names, web, nil
 }
 
-// noAgent adds the next step to a refusal of a name that no agent has.
+// noAgent adds the next step to a refusal of a name that no agent has, or of an agent
+// whose API key is gone.
 func noAgent(err error, name string) error {
-	if errors.Is(err, localagent.ErrNoAgent) {
+	switch {
+	case errors.Is(err, localagent.ErrNoAgent):
 		err = fmt.Errorf("%w. See yours with: ataniq list. Make this one with: ataniq new %s", err, name)
+	case errors.Is(err, localagent.ErrNoKey):
+		err = fmt.Errorf("%w. For the one: ataniq key %s set. For the other: ataniq key %s remove", err, name, name)
 	}
 	return err
 }
 
-// load is the store's Load, with the next step for a name that no agent has.
+// load is the store's Load, with the next step of noAgent.
 func (a *app) load(name string) (localagent.Agent, error) {
 	ag, err := a.store.Load(name)
 	return ag, noAgent(err, name)
