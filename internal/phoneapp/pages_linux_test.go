@@ -107,13 +107,55 @@ func TestQuestionPage(t *testing.T) {
 		t.Error("the agent's text stands above its label")
 	}
 
-	p, _, _ = w.ask("notes", "Write", `{"file_path":"/work/a","content":"`+strings.Repeat("y", 20000)+`"}`)
-	has(t, b.get("/question/"+p.ID).Body.String(), "<mark>20000 bytes are not shown here</mark>", "Something is not shown", `id="allow"`)
+	p, _, _ = w.ask("notes", "Write", `{"file_path":"/work/a","content":"`+strings.Repeat("y", 70000)+`"}`)
+	page = b.get("/question/" + p.ID).Body.String()
+	has(t, page, "<mark>70000 bytes are not shown here</mark>", "Something is not shown because it is too long, so you can only say no.", `value="no"`)
+	hasNot(t, page, `id="allow"`, `id="hint"`)
 
-	p, _, _ = w.ask("notes", "Bash", `{"command":"`+strings.Repeat("z", 20000)+`"}`)
+	p, _, _ = w.ask("notes", "Bash", `{"command":"`+strings.Repeat("z", 70000)+`"}`)
 	page = b.get("/question/" + p.ID).Body.String()
 	has(t, page, "you can only say no", "<mark>The rest is not shown</mark>", `value="no"`)
 	hasNot(t, page, `id="allow"`)
+}
+
+// A text of the greatest length is shown to its end, in a page that a phone can
+// still load. The looks at its state do not make it again.
+func TestLongestQuestion(t *testing.T) {
+	w := newWorld(t, nil)
+	b, _ := w.signedIn()
+	room := localask.MaxShown - len("Write"+"/work/notes"+"file_path"+"/work/a"+"content")
+	for name, text := range map[string]string{
+		"lines of code": strings.Repeat("if err != nil { return err }\n", room/29-1) + "THE-END",
+		// No other text has more rows.
+		"short lines": strings.Repeat("x\n\n\n", room/4-2) + "THE-END",
+		"one line":    strings.Repeat("x", room-len("THE-END")) + "THE-END",
+	} {
+		quoted, _ := json.Marshal(text)
+		p, end, result := w.ask("notes", "Write", `{"file_path":"/work/a","content":`+string(quoted)+`}`)
+		page := b.get("/question/" + p.ID).Body.String()
+		_, after, ok := strings.Cut(page, "THE-END</")
+		if !ok || !strings.Contains(after, `id="end"`) || !strings.Contains(after, `id="allow"`) || strings.Contains(page, "not shown") {
+			t.Errorf("%s: the page is not whole", name)
+		}
+		if n, lines := strings.Count(page, `<li class="line"`), strings.Count(text, "\n"); lines > 0 && n != lines+1 {
+			t.Errorf("%s: %d lines, want %d", name, n, lines+1)
+		}
+		for list := range strings.SplitSeq(page, "<ol ") {
+			if n := strings.Count(list, "<li "); n > maxList {
+				t.Errorf("%s: a list has %d rows, which takes a browser too long", name, n)
+			}
+		}
+		if len(page) > 2<<20 {
+			t.Errorf("%s: the page has %d bytes", name, len(page))
+		}
+		r := request(http.MethodGet, "/question/"+p.ID, "")
+		r.Header.Set("X-State", "1")
+		if n := testing.AllocsPerRun(1, func() { b.send(r.Clone(t.Context())) }); n > 5000 {
+			t.Errorf("%s: a look at the state makes the page: %v allocations", name, n)
+		}
+		end()
+		<-result
+	}
 }
 
 // line and gap are a line of the agent and a note of the app, as a page has them.
@@ -316,7 +358,7 @@ func TestAnswerRefusals(t *testing.T) {
 	b, _ := w.signedIn()
 	p, _, _ := w.ask("notes", "Bash", `{"command":"true"}`)
 	other, _, _ := w.ask("notes", "Bash", `{"command":"false"}`)
-	cut, _, _ := w.ask("notes", "Bash", `{"command":"`+strings.Repeat("z", 20000)+`"}`)
+	cut, _, _ := w.ask("notes", "Bash", `{"command":"`+strings.Repeat("z", 70000)+`"}`)
 	for name, f := range map[string][3]string{
 		"the digest of another question": {p.ID, other.Digest, "allow"},
 		"no digest":                      {p.ID, "", "allow"},

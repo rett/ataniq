@@ -20,6 +20,7 @@ const (
 	maxStart   = 160 // characters of a text in a list
 	maxRows    = 3   // rows of a question in a list
 	manyEmpty  = 3   // empty lines in a row that the page counts instead
+	maxList    = 100 // rows of a list in the page
 	stopWait   = 20 * time.Second
 )
 
@@ -76,9 +77,12 @@ type numbered struct {
 	More bool // the rows are only the first ones
 }
 
-func number(lines []string) numbered {
+func number(lines []string) numbered { return numberFirst(lines, len(lines)) }
+
+// numberFirst is number for the first rows, at most most of them.
+func numberFirst(lines []string, most int) numbered {
 	v := numbered{One: len(lines) == 1}
-	for i := 0; i < len(lines); i++ {
+	for i := 0; i < len(lines) && len(v.Rows) < most; i++ {
 		end := i
 		for end < len(lines) && lines[end] == "" {
 			end++
@@ -94,12 +98,17 @@ func number(lines []string) numbered {
 	return v
 }
 
+// lists cuts rows into lists that stand below each other and look like one. In a
+// single list of many thousand rows with numbers of their own, a browser needs
+// minutes for the numbers.
+func lists(rows []row) [][]row { return slices.Collect(slices.Chunk(rows, maxList)) }
+
 // preview is the beginning of a field for the list of questions.
 func preview(lines []string) numbered {
 	if len(lines) == 1 && lines[0] == "" {
 		return numbered{}
 	}
-	v := number(lines)
+	v := numberFirst(lines, maxRows+1) // the list is made anew every few seconds
 	room := maxStart
 	for i := range v.Rows {
 		r := []rune(v.Rows[i].Text)
@@ -246,9 +255,9 @@ func clock(t, now time.Time) string {
 
 type questionView struct {
 	localask.Pending
-	Until    string
-	NotShown bool   // some field is left out
-	Over     string // why there is nothing to answer
+	Until   string
+	LeftOut bool   // some field is not shown
+	Over    string // why there is nothing to answer
 }
 
 func (a *App) question(w http.ResponseWriter, r *http.Request, _ session) {
@@ -259,13 +268,14 @@ func (a *App) question(w http.ResponseWriter, r *http.Request, _ session) {
 	if i < 0 {
 		v.Data = questionView{Over: a.ended(id)}
 	} else {
-		v.Data = questionView{
+		q := questionView{
 			Pending: list[i],
 			// Always with the day: text that changes at midnight would load the
 			// page again under the finger.
-			Until:    list[i].Ends.Local().Format("Mon 15:04"),
-			NotShown: slices.ContainsFunc(list[i].Fields, func(f localask.Field) bool { return f.NotShown > 0 }),
+			Until:   list[i].Ends.Local().Format("Mon 15:04"),
+			LeftOut: !list[i].Whole() && !list[i].Cut,
 		}
+		v.Data, v.Key = q, strings.Join([]string{"question", q.Digest, q.Until, v.Token}, "\n")
 	}
 	a.show(w, r, "question", v)
 }

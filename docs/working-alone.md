@@ -53,6 +53,8 @@ screen as before.
 What to know:
 
 - An answer never widens what the agent can reach.
+- The phone shows at most 64 KiB of text for a question. To a longer one you can
+  only say no, and the agent hears that it can do it in smaller parts.
 - Notices go through the phone's maker (Apple, Google or Mozilla). It learns the
   address, but never the question.
 - Programs of your own account could answer in your place.

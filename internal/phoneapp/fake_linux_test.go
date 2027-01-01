@@ -332,9 +332,10 @@ func TestLook(t *testing.T) {
 		{Agent: "site", Run: localjobs.Run{End: w.now.Add(-30 * time.Hour), Outcome: localjobs.TimeLimit}},
 	}
 	w.ask("notes", "Bash", `{"command":"rm -r build && make site","description":"Build the site again"}`)
-	w.ask("site", "Write", `{"file_path":"/work/site/index.html","content":"`+strings.Repeat("a long page ", 3000)+`"}`)
+	w.ask("site", "Write", `{"file_path":"/work/site/index.html","content":"`+strings.Repeat("a long page ", 6000)+`"}`)
+	w.ask("site", "Write", `{"file_path":"/work/site/list.txt","content":"`+strings.Repeat(`one of very many lines\n`, 2700)+`the end"}`)
 	w.ask("site", "Bash", `{"command":"`+strings.Repeat(`echo one of many lines\n`, 60)+`echo \u202e<b>end</b>"}`)
-	w.ask("books", "Bash", `{"command":"`+strings.Repeat("x", 20000)+`"}`)
+	w.ask("books", "Bash", `{"command":"`+strings.Repeat("x", 70000)+`"}`)
 
 	srv := &http.Server{Addr: addr, Handler: w.app, ReadHeaderTimeout: 5 * time.Second}
 	code, err := w.app.StartPairing()

@@ -67,7 +67,7 @@ type Decided struct {
 	Agent   string
 	Tool    string
 	Summary string // the start of the command, the path or the first field
-	Result  Result
+	Result  Result // Allowed, Refused or TimedOut
 	At      time.Time
 	Who     string // empty if nobody answered
 }
@@ -182,12 +182,10 @@ func (q *Queue) Answer(id, digest string, allow bool, who string) error {
 	}
 	result := Refused
 	switch {
-	case allow && e.Cut:
+	case allow && !e.Whole():
 		return ErrNotShown
 	case allow:
 		result = Allowed
-	case e.Cut:
-		result = TooLong
 	}
 	who, _ = leadtext.Line(who, maxWho)
 	q.end(e, result, who, now)
@@ -253,6 +251,9 @@ func (q *Queue) sweep() time.Time {
 func (q *Queue) end(e *entry, r Result, who string, now time.Time) {
 	q.open = slices.DeleteFunc(q.open, func(o *entry) bool { return o == e })
 	e.result = r
+	if (r == Refused || r == TimedOut) && !e.Whole() {
+		e.result = TooLong // the agent can do something about that
+	}
 	close(e.done)
 	err := ErrDecided
 	if r == NoDecision || r == TimedOut {

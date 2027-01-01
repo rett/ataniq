@@ -14,7 +14,8 @@ const (
 	Refused
 	// TimedOut means that nobody answered in time.
 	TimedOut
-	// TooLong means a no to a question that could not be shown in full.
+	// TooLong means that the question could not be shown in full, and that the
+	// user said no or nobody answered in time.
 	TooLong
 	// TooMany means that the agent, or all agents, had too many open questions.
 	TooMany
@@ -29,7 +30,7 @@ func (r Result) Message() string {
 	case TimedOut:
 		return "Nobody answered in time, so the answer is no."
 	case TooLong:
-		return "The question was too long to show, so the answer is no."
+		return "The text was too long to be shown, so the answer is no. You can do it in smaller parts."
 	case TooMany:
 		return "There are too many questions, so the answer is no."
 	}

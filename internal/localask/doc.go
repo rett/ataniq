@@ -20,5 +20,6 @@
 //     wrap does;
 //   - force the direction from left to right (bidi-override), because letters
 //     of a right-to-left script reorder the signs next to them without any mark;
-//   - say when Escaped, Cut or a Field's NotShown is set.
+//   - say when Escaped, Cut or a Field's NotShown is set;
+//   - offer a yes only when Question.Whole is true.
 package localask

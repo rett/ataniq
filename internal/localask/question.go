@@ -16,8 +16,9 @@ const (
 	// MaxInput is the most bytes of JSON that Parse takes.
 	MaxInput = 256 << 10
 	// MaxShown is the most bytes of agent text that a question shows, escapes
-	// included.
-	MaxShown = 16 << 10
+	// included. An ordinary JSON of that much text is below MaxInput: no escape
+	// there has more than twice the bytes of what is shown for it.
+	MaxShown = 64 << 10
 
 	maxSummary = 160
 )
@@ -42,8 +43,7 @@ type Question struct {
 	// \u{HEX}, \\ for a backslash, \" for a quote inside a nested string, or \n
 	// for a line feed in the tool's name, the folder or a field's name.
 	Escaped bool
-	// Cut says that the text is over MaxShown and ends early. Such a question
-	// cannot be allowed.
+	// Cut says that the text is over MaxShown and ends early.
 	Cut bool
 
 	summary string
@@ -61,9 +61,15 @@ type Field struct {
 	NotShown int
 }
 
-// fileTools names the input with the path for the client's own file tools. The
-// path is what the user decides on there, so the question may leave out a
-// content that is too long. An unknown tool never gets that.
+// Whole says that the question shows all that the agent asks. No other question
+// can be allowed.
+func (q Question) Whole() bool {
+	return !q.Cut && !slices.ContainsFunc(q.Fields, func(f Field) bool { return f.NotShown > 0 })
+}
+
+// fileTools names the input with the path for the client's own file tools. There
+// a content that is too long is left out as a whole, so that the user still sees
+// the path and the other fields. An unknown tool never gets that.
 var fileTools = map[string]string{
 	"Read":         "file_path",
 	"Write":        "file_path",

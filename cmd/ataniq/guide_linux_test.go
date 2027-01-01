@@ -208,10 +208,11 @@ func TestGuideCommandsAlone(t *testing.T) {
 	}
 }
 
-// The guide gives these times in words.
+// The guide gives these times and this size in words.
 func TestGuideTimes(t *testing.T) {
 	text := oneLine(readGuide(t, aloneFile).text)
 	for says, is := range map[string]bool{
+		"The phone shows at most 64 KiB of text":     localask.MaxShown == 64<<10,
 		"Twelve hours without an answer count as no": localask.Wait == 12*time.Hour,
 		"A job may take two hours":                   localjobs.DefaultLimit == 2*time.Hour,
 		"and never more than a day longer":           mostWaiting == 24*time.Hour,

@@ -25,7 +25,7 @@
 
 {{define "text"}}{{range parts .}}{{if .Mark}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}{{end}}
 
-{{define "lines"}}{{if .One}}<div class="line">{{template "text" (index .Rows 0).Text}}</div>{{else}}<ol class="lines{{if .Wide}} wide{{end}}">{{range .Rows}}{{if .Empty}}<li class="gap" value="{{.N}}">{{.Empty}} empty lines</li>{{else}}<li class="line" value="{{.N}}">{{template "text" .Text}}</li>{{end}}{{end}}{{if .More}}<li class="gap">More lines</li>{{end}}</ol>{{end}}{{end}}
+{{define "lines"}}{{if .One}}<div class="line">{{template "text" (index .Rows 0).Text}}</div>{{else}}{{$all := .}}{{range lists .Rows}}<ol class="lines{{if $all.Wide}} wide{{end}}">{{range .}}{{if .Empty}}<li class="gap" value="{{.N}}">{{.Empty}} empty lines</li>{{else}}<li class="line" value="{{.N}}">{{template "text" .Text}}</li>{{end}}{{end}}{{if $all.More}}<li class="gap">More lines</li>{{end}}</ol>{{end}}{{end}}{{end}}
 
 {{define "home"}}<div data-live>
 <h1>Questions</h1>
@@ -69,7 +69,7 @@
 {{else}}{{with .Data}}<h1>{{.Agent}} asks</h1>
 <p class="quiet">It waits until {{.Until}}. Then the answer is no.</p>
 {{if .Cut}}<p class="warn">This is too long to show. The text ends early, so you can only say no.</p>
-{{end}}{{if .NotShown}}<p class="warn">Something is not shown. It is marked in the text.</p>
+{{end}}{{if .LeftOut}}<p class="warn">Something is not shown because it is too long, so you can only say no.</p>
 {{end}}{{if .Escaped}}<p class="warn">Some characters were replaced. They look <mark>\like this</mark>.</p>
 {{end}}<h2 id="from">This comes from the agent</h2>
 <div class="agent" role="group" aria-labelledby="from">
@@ -85,9 +85,9 @@
 <input type="hidden" name="token" value="{{$.Token}}">
 <input type="hidden" name="id" value="{{.ID}}">
 <input type="hidden" name="digest" value="{{.Digest}}">
-{{if not .Cut}}<p id="hint" role="status">To allow, turn on script.</p>
+{{if .Whole}}<p id="hint" role="status">To allow, turn on script.</p>
 {{end}}<div class="row"><button name="answer" value="no" class="plain">No</button>
-{{if not .Cut}}<button id="allow" type="button" aria-describedby="hint" disabled><span class="fill"></span><span class="word">Allow</span></button>
+{{if .Whole}}<button id="allow" type="button" aria-describedby="hint" disabled><span class="fill"></span><span class="word">Allow</span></button>
 {{end}}</div>
 </form>
 {{end}}{{end}}</div>{{end}}
