@@ -37,6 +37,9 @@ func (s *Store) New(name, folder string, tools Tools) (Agent, error) {
 	// and with the folder above the state root, where Ataniq's other modes have
 	// their state.
 	if err := s.place(folder).CheckPlace(path.Dir(s.state)); err != nil {
+		if name := s.hidden(folder); name != "" {
+			return Agent{}, refuse(err, "the folder %s is hidden or lies in a hidden one, because the name %q begins with a dot. Such folders hold settings and sign-ins: choose another folder", folder, name)
+		}
 		return Agent{}, placeErr(folder, err)
 	}
 	// The client is looked for last, because that takes time. What is needed of the
@@ -133,6 +136,22 @@ func (s *Store) throughHome(folder string) string {
 		return s.home + "/" + rest
 	}
 	return folder
+}
+
+// hidden is the first name with a dot before it on the way to the folder, below the
+// home if the folder lies there, or "". The home and what is above it are refused
+// for that.
+func (s *Store) hidden(folder string) string {
+	if strings.HasPrefix(s.home+"/", folder+"/") {
+		return ""
+	}
+	way, _ := strings.CutPrefix(folder, s.home+"/")
+	for _, name := range strings.Split(way, "/") {
+		if strings.HasPrefix(name, ".") {
+			return name
+		}
+	}
+	return ""
 }
 
 // free refuses a name that is taken. It refuses a folder that is another agent's,

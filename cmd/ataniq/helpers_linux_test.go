@@ -283,6 +283,15 @@ func has(t *testing.T, text string, words ...string) {
 	}
 }
 
+func lacks(t *testing.T, text string, words ...string) {
+	t.Helper()
+	for _, w := range words {
+		if strings.Contains(text, w) {
+			t.Errorf("the output says %q:\n%s", w, text)
+		}
+	}
+}
+
 // agent loads the agent as the command does.
 func (m *machine) agent(name string) localagent.Agent {
 	m.t.Helper()

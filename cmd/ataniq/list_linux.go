@@ -62,7 +62,7 @@ func (a *app) list() error {
 		fmt.Fprintf(a.out, "\nAt the start of each running agent: %s.\n", checksLine)
 	}
 	for _, n := range notes {
-		fmt.Fprintf(a.out, "\n%s\n", n)
+		fmt.Fprintf(a.out, "\n%s\n", visible(n, ""))
 	}
 	return nil
 }

@@ -342,10 +342,10 @@ func (a *app) launch(ctx context.Context, ag localagent.Agent, ch *buildid.Check
 	// The unit appends to the file: it opens it anew for ExecStopPost, and
 	// emptying it then would lose the reason of a refused start.
 	if err := os.Remove(path.Join(ag.State, logFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return 0, errors.Join(fmt.Errorf("the last words of its earlier start cannot be removed: %w", err), hold.Undo())
+		return 0, also(fmt.Errorf("the last words of its earlier start cannot be removed: %w", err), hold.Undo())
 	}
 	if err := a.units.Start(a.agentService(ag, progs[holderProgram], hold.N, intent, cols, rows)); err != nil {
-		return 0, errors.Join(fmt.Errorf("systemd cannot run it: %w", err), hold.Undo())
+		return 0, also(fmt.Errorf("systemd cannot run it: %w", err), hold.Undo())
 	}
 	err = a.await(ctx, ag, hold.N, a.lim.start)
 	if errors.Is(err, errEnded) || errors.Is(err, errSilent) {
@@ -361,6 +361,14 @@ func (a *app) launch(ctx context.Context, ag localagent.Agent, ch *buildid.Check
 		return 0, fmt.Errorf("another build of Ataniq answered: %w", err)
 	}
 	return hold.N, nil
+}
+
+// also joins two errors on one line. The second can be nil.
+func also(err, second error) error {
+	if second != nil {
+		err = fmt.Errorf("%w, and also: %w", err, second)
+	}
+	return err
 }
 
 func (a *app) awaitSocket(ctx context.Context, ag localagent.Agent) error {

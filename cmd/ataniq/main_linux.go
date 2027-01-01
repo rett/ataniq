@@ -119,7 +119,12 @@ func (a *app) run(ctx context.Context, args []string) int {
 		fmt.Fprintf(a.errout, "ataniq: %s\n\n%s", usage, usageText)
 		return exitUsage
 	}
-	fmt.Fprintf(a.errout, "ataniq: %s\n", visible(err.Error(), "\n"))
+	keep := ""
+	var list notReady
+	if errors.As(err, &list) {
+		keep = "\n"
+	}
+	fmt.Fprintf(a.errout, "ataniq: %s\n", visible(err.Error(), keep))
 	return exitFail
 }
 

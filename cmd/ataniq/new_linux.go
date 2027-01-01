@@ -16,6 +16,12 @@ const (
 	consoleProgram = "ataniq-console"
 )
 
+// notReady lists what the machine lacks. It is the one error of several lines: in
+// any other a line break comes from a name on the disk.
+type notReady string
+
+func (e notReady) Error() string { return string(e) }
+
 func (a *app) newAgent(name, folder string) error {
 	if err := localagent.CheckName(name); err != nil {
 		return err
@@ -25,7 +31,7 @@ func (a *app) newAgent(name, folder string) error {
 		// When nothing else is missing, New finds the client itself. It can ask the
 		// program for its version, and this cannot.
 		if err := a.store.CheckClient(); err != nil {
-			missing = append(missing, "the client that the agent runs, which you install yourself.\n   "+err.Error())
+			missing = append(missing, "the client that the agent runs, which you install yourself.\n   "+visible(err.Error(), ""))
 		}
 		var b strings.Builder
 		b.WriteString("this computer is not ready for an agent yet, and nothing was made. What is missing:\n")
@@ -33,7 +39,7 @@ func (a *app) newAgent(name, folder string) error {
 			fmt.Fprintf(&b, "\n%d. %s\n", i+1, m)
 		}
 		b.WriteString("\nThen run the same command again.")
-		return errors.New(b.String())
+		return notReady(b.String())
 	}
 	ag, err := a.store.New(name, folder, tools)
 	if errors.Is(err, localagent.ErrExists) {

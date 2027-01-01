@@ -168,6 +168,13 @@ func TestFolders(t *testing.T) {
 		{"above the home", func(f *fixture) string { return f.base }, []string{"above the home folder"}},
 		{"hidden", func(f *fixture) string { f.mkdir(f.home + "/.ssh"); return f.home + "/.ssh" }, []string{`".ssh"`}},
 		{"in a hidden folder", func(f *fixture) string { f.mkdir(f.home + "/.a/b"); return f.home + "/.a/b" }, []string{`".a"`}},
+		{"hidden, above Ataniq's state", func(f *fixture) string { return f.home + "/.local" },
+			[]string{`/h/.local is hidden or lies in a hidden one`, `".local" begins with a dot`, "choose another folder"}},
+		{"above a hidden home", func(f *fixture) string {
+			f.mkdir(f.base + "/.x/home")
+			f.env["HOME"] = f.base + "/.x/home"
+			return f.base + "/.x"
+		}, []string{"above the home folder"}},
 		{"a system folder", func(f *fixture) string { return "/etc" }, []string{"system folder"}},
 		{"the root", func(f *fixture) string { return "/" }, []string{"root"}},
 		{"Ataniq's state", func(f *fixture) string {
