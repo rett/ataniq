@@ -643,16 +643,26 @@ func TestJobWithoutRunnerAndTimer(t *testing.T) {
 	t.Run("the agent is damaged and has no lock", func(t *testing.T) {
 		m, id := at(t)
 		kill(m)
-		state := m.agent("notes").State
-		if err := os.Chmod(state, 0o770); err != nil {
+		ag := m.agent("notes")
+		settings, file := ag.State+"/settings.json", ag.State+"/"+lockFile
+		was, err := os.ReadFile(settings)
+		if err != nil {
 			t.Fatal(err)
+		}
+		m.write(settings, "{}")
+		if err := errors.Join(os.Remove(file), os.Mkdir(file, 0o700)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.app(nil, nil).lock(context.Background(), ag); !errors.Is(err, errNoLock) {
+			t.Fatalf("the lock gives %v, want %v", err, errNoLock)
 		}
 		if s := m.ok("stop", "notes"); s.errout != "" {
 			t.Errorf("it says %s", s.errout)
 		}
-		if err := os.Chmod(state, 0o700); err != nil {
+		if err := os.Remove(file); err != nil {
 			t.Fatal(err)
 		}
+		m.write(settings, string(was))
 		settled(m, id)
 	})
 	t.Run("the jobs cannot be written", func(t *testing.T) {
