@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"debug/elf"
 	"encoding/binary"
@@ -23,6 +24,8 @@ import (
 
 	"ataniq/internal/holderctl"
 	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadsandbox/sandboxnet"
+	"ataniq/internal/localagent"
 )
 
 // The programs of the end-to-end test. They are the real ones, built from this
@@ -257,7 +260,7 @@ func deadProxyIsDead(t *testing.T, bin, dir string) {
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(filepath.Join(bin, deadProxy), "x")
+	cmd := exec.Command(filepath.Join(bin, deadProxy), "x", localagent.Access{}.Digest())
 	cmd.Env = []string{"XDG_RUNTIME_DIR=" + dir}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -275,6 +278,19 @@ func deadProxyIsDead(t *testing.T, bin, dir string) {
 	conn.SetDeadline(time.Now().Add(answerLimit))
 	if n, err := conn.Read(make([]byte, 1)); n != 0 || err != io.EOF {
 		t.Errorf("it gave %d bytes and %v, want an end and nothing before it", n, err)
+	}
+	policy, err := sandboxnet.LookupPolicy(sandboxnet.PolicyProviderSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), answerLimit)
+	defer cancel()
+	head, err := askTunnel(ctx, folder+"/egress.sock", policy.TunnelHosts()[0]+":443")
+	if err == nil {
+		err = policy.CheckProxyAnswer(head, 403)
+	}
+	if err != nil {
+		t.Errorf("asked for the provider: %v", err)
 	}
 }
 

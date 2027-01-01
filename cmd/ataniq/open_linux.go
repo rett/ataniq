@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +26,7 @@ import (
 	"ataniq/internal/leadholder/session"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/localagent"
 )
 
@@ -32,6 +35,8 @@ const (
 	// logFile takes what the holder says. A file is there on every system; the
 	// journal of a user is not.
 	logFile = "holder.log"
+
+	maxAnswerHead = 4096 // of the network helper: far more than it writes
 
 	// checksLine says what a holder that answers has passed: it gives the agent
 	// free only when every check but the tenth is good, and the tenth asks for
@@ -78,6 +83,12 @@ func (a *app) open(ctx context.Context, name string) error {
 		return err
 	}
 	if epoch == 0 {
+		// The command that had the lock before can have changed the agent. All of the
+		// start comes from this one, and the lock keeps its record as it is.
+		ag, err = a.load(name)
+		if outdated = errors.Is(err, localagent.ErrOutdated); err != nil && !outdated {
+			return err
+		}
 		if epoch, err = a.start(ctx, ag, outdated, progs, cols, rows); err != nil {
 			return err
 		}
@@ -309,10 +320,13 @@ func (a *app) launch(ctx context.Context, ag localagent.Agent, ch *buildid.Check
 			return 0, fmt.Errorf("its old network helper cannot be stopped: %w", err)
 		}
 	}
-	if err := a.units.Start(egressService(ag, progs[egressProgram])); err != nil {
+	if err := a.units.Start(a.egressService(ag, progs[egressProgram])); err != nil {
 		return 0, fmt.Errorf("its network helper cannot be started: %w", err)
 	}
 	if err := a.awaitSocket(ctx, ag); err != nil {
+		return 0, err
+	}
+	if err := a.askHelper(ctx, ag); err != nil {
 		return 0, err
 	}
 
@@ -367,16 +381,71 @@ func (a *app) awaitSocket(ctx context.Context, ag localagent.Agent) error {
 	}
 }
 
-func egressService(ag localagent.Agent, program string) unit {
+// outside are places that the network helper must refuse to an agent with this access:
+// this computer, its local network and, unless the web is on, a public name that is
+// not among the websites.
+func outside(access localagent.Access) []string {
+	places := []string{"10.0.0.1:443", "localhost:443"}
+	for i := 1; access.Web != localagent.WebOn; i++ {
+		name := fmt.Sprintf("ataniq-must-refuse-%d.example.com", i)
+		if !slices.Contains(access.Sites, name) {
+			return append(places, name+":443")
+		}
+	}
+	return places
+}
+
+// askHelper refuses a network helper that lets more pass than the agent's access. The
+// checks inside the sandbox cannot find one: the name that they ask for is refused at
+// every level. A right answer comes before any name is looked up or connected to.
+func (a *app) askHelper(ctx context.Context, ag localagent.Agent) error {
+	policy, err := sandboxnet.LookupPolicy(ag.Profile.Network)
+	if err != nil {
+		return err
+	}
+	limited, cancel := context.WithTimeout(ctx, a.lim.refuse)
+	defer cancel()
+	why := fmt.Sprintf("(to see why: journalctl --user -n 5 -u %s)", egressUnit(ag.Name))
+	for _, place := range outside(ag.Access) {
+		head, err := askTunnel(limited, path.Join(ag.Egress, agentegress.SocketName), place)
+		switch {
+		case ctx.Err() != nil:
+			return errInterrupted
+		case err != nil:
+			return fmt.Errorf("its network helper does not show that it keeps to the agent's access: it gave no answer when it was asked for %s %s", place, why)
+		case sandboxnet.CheckSignedAnswer(head, http.StatusForbidden, policy.EgressSignature()) != nil:
+			return fmt.Errorf("its network helper does not keep to the agent's access: it did not refuse %s as it must %s", place, why)
+		}
+	}
+	return nil
+}
+
+// askTunnel is the head of the helper's answer to a request for place.
+func askTunnel(ctx context.Context, socket, place string) ([]byte, error) {
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	defer context.AfterFunc(ctx, func() { conn.Close() })()
+	if _, err := conn.Write(sandboxnet.ProxyRequest(place)); err != nil {
+		return nil, err
+	}
+	return sandboxnet.ReadProxyHead(conn, maxAnswerHead)
+}
+
+// egressService is the unit of the network helper. The digest ties it to the access
+// of ag: it refuses to serve any other, also when systemd starts it again later.
+func (a *app) egressService(ag localagent.Agent, program string) unit {
 	return unit{
 		Name: egressUnit(ag.Name), Description: "Network helper of the Ataniq agent " + ag.Name,
 		Properties: []string{
 			"Restart=on-failure", "RestartSec=1", "TimeoutStopSec=2", noKeys,
 			"MemoryMax=256M", "TasksMax=64",
 		},
-		// The helper follows no link, so it gets the folder's real path.
-		Env:  []string{"XDG_RUNTIME_DIR=" + path.Dir(ag.Profile.Folder.RuntimeDir)},
-		Argv: []string{program, ag.Name},
+		// The helper follows no link in its runtime folder, so it gets the real path.
+		Env:  a.placesEnv(path.Dir(ag.Profile.Folder.RuntimeDir)),
+		Argv: []string{program, ag.Name, ag.Access.Digest()},
 	}
 }
 
@@ -385,16 +454,21 @@ func egressService(ag localagent.Agent, program string) unit {
 // could link the user's keyring by its number: the sandbox's filter refuses that.
 const noKeys = "KeyringMode=private"
 
-// agentService is the holder's unit. The time to stop leaves the holder room to
-// end the agent and to write its last record: without that record the end looks
-// like a crash. The holder looks for the agent by the same variables as this
-// command, and the user's systemd can have other values of them than the shell.
-// An empty one counts as unset.
-func (a *app) agentService(ag localagent.Agent, program string, epoch uint64, intent string, cols, rows int) unit {
-	var env []string
-	for _, name := range []string{"HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME"} {
+// placesEnv is the environment of both units. They look for the agent by the same
+// variables as this command, and the user's systemd can have other values of them
+// than the shell. An empty one counts as unset.
+func (a *app) placesEnv(runtime string) []string {
+	env := []string{"XDG_RUNTIME_DIR=" + runtime}
+	for _, name := range []string{"HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME"} {
 		env = append(env, name+"="+a.getenv(name))
 	}
+	return env
+}
+
+// agentService is the holder's unit. The time to stop leaves the holder room to
+// end the agent and to write its last record: without that record the end looks
+// like a crash.
+func (a *app) agentService(ag localagent.Agent, program string, epoch uint64, intent string, cols, rows int) unit {
 	return unit{
 		Name: agentUnit(ag.Name), Description: "Ataniq agent " + ag.Name,
 		Properties: []string{
@@ -403,7 +477,7 @@ func (a *app) agentService(ag localagent.Agent, program string, epoch uint64, in
 			"StandardError=append:" + path.Join(ag.State, logFile),
 			"ExecStopPost=/usr/bin/systemctl --user --no-block stop " + egressUnit(ag.Name),
 		},
-		Env:  env,
+		Env:  a.placesEnv(a.getenv("XDG_RUNTIME_DIR")),
 		Argv: append([]string{program}, holderArgs(ag.Name, epoch, intent, cols, rows)...),
 	}
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net"
@@ -25,6 +26,7 @@ import (
 	"ataniq/internal/leadholder/session"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/localagent"
 )
 
@@ -92,7 +94,9 @@ type machine struct {
 	noProgram      string
 	programs       string // the folder of Ataniq's programs, when they have moved
 	noTerminal     bool
+	beforeLock     func() // runs after open has loaded the agent, before it has the lock
 	noSocket       bool
+	helper         func(c net.Conn, place string) // answers for the network helper, which else refuses all
 	lingers        bool
 	uid            int
 	holder         string
@@ -108,6 +112,7 @@ type machine struct {
 	started []unit
 	stopped []string
 	windows [][]string
+	asked   []string // of the network helper
 	secrets []string
 }
 
@@ -136,7 +141,7 @@ func newMachine(t *testing.T) *machine {
 		t: t, base: base, uid: 1000, systemdVersion: 257, holderBuild: testBuild,
 		startErr: map[string]error{}, settings: map[string]string{}, units: map[string]*process{},
 		lim: limits{
-			lock: 20 * time.Second, egress: 20 * time.Second, start: 20 * time.Second,
+			lock: 20 * time.Second, egress: 20 * time.Second, refuse: 20 * time.Second, start: 20 * time.Second,
 			answer: 20 * time.Second, stop: 20 * time.Second, poll: 2 * time.Millisecond,
 		},
 	}
@@ -329,8 +334,29 @@ func (m *machine) Start(u unit) error {
 		if m.noSocket {
 			return nil
 		}
-		runtime := strings.TrimPrefix(u.Env[0], "XDG_RUNTIME_DIR=")
-		return p.listen(runtime+"/ataniq/egress/"+u.Argv[1]+"/egress.sock", func(c net.Conn) {})
+		s, err := localagent.Open(p.getenv)
+		if err != nil {
+			return err
+		}
+		if access, err := s.Access(u.Argv[1]); err != nil || access.Digest() != u.Argv[2] {
+			return fmt.Errorf("the helper refuses the access %+v (%v)", access, err)
+		}
+		helper := m.helper
+		if helper == nil {
+			helper = func(c net.Conn, _ string) { io.WriteString(c, helperAnswer(m.t, 403)) }
+		}
+		return p.listen(p.getenv("XDG_RUNTIME_DIR")+"/ataniq/egress/"+u.Argv[1]+"/egress.sock", func(c net.Conn) {
+			c.SetDeadline(time.Now().Add(20 * time.Second))
+			head, err := sandboxnet.ReadProxyHead(c, 4096)
+			if err != nil {
+				return
+			}
+			place := strings.Fields(string(head))[1]
+			m.mu.Lock()
+			m.asked = append(m.asked, place)
+			m.mu.Unlock()
+			helper(c, place)
+		})
 	}
 	for _, prop := range u.Properties {
 		if file, ok := strings.CutPrefix(prop, "StandardError=append:"); ok {
@@ -363,6 +389,15 @@ func (m *machine) Start(u unit) error {
 		return err
 	}
 	return p.listen(p.ag.Runtime+"/control.sock", p.serve)
+}
+
+// helperAnswer is an answer of the network helper with the right signature.
+func helperAnswer(t *testing.T, status int) string {
+	p, err := sandboxnet.LookupPolicy(sandboxnet.PolicyProviderSocket)
+	if err != nil {
+		t.Error(err)
+	}
+	return fmt.Sprintf("HTTP/1.1 %d X\r\nAtaniq-Egress: %s\r\n\r\n", status, p.EgressSignature())
 }
 
 // getenv is the environment of the unit, and nothing of the shell's.
@@ -539,8 +574,13 @@ func (m *machine) Bwrap() (string, error) {
 func (m *machine) TrySandbox(string) error    { return m.sandboxErr }
 func (m *machine) Setting(name string) string { return m.settings[name] }
 func (m *machine) Exists(file string) bool    { return m.files[file] }
-func (m *machine) Terminal() (int, int, bool) { return 120, 40, !m.noTerminal }
-func (m *machine) Lingers() bool              { return m.lingers }
+func (m *machine) Terminal() (int, int, bool) {
+	if m.beforeLock != nil {
+		m.beforeLock()
+	}
+	return 120, 40, !m.noTerminal
+}
+func (m *machine) Lingers() bool { return m.lingers }
 
 // Handover is a console that attaches at once: it takes the ticket out of its
 // file, and the holder has a window for it.

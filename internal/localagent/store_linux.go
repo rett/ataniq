@@ -172,6 +172,13 @@ func (r record) sealed() record {
 	return r
 }
 
+func checkSeal(t *tree, r record) error {
+	if r.sealed().Seal != r.Seal {
+		return refuse(nil, "the record %s of the agent %q cannot be used: it is not what Ataniq wrote", t.abs(recordFile(r.Name)), r.Name)
+	}
+	return nil
+}
+
 // unfinished says that a Renew or a SetAccess was ended before its last step.
 func (r record) unfinished() bool {
 	for _, digests := range r.Files {
