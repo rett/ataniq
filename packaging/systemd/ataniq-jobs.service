@@ -6,5 +6,7 @@ Documentation=file:/usr/share/doc/ataniq/one-machine.md
 [Service]
 Type=oneshot
 ExecStart=/usr/bin/ataniq run-due
-# It does not wait for a job to end. While it hangs, the timer starts no other.
-TimeoutStartSec=120
+# It waits for no job to end, but it can wait for a command that has the lock of an
+# agent, and stop what a run that was cut off has left. While it hangs, the timer
+# starts no other.
+TimeoutStartSec=300

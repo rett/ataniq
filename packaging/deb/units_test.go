@@ -64,7 +64,7 @@ func TestUnits(t *testing.T) {
 			"Unit.Documentation":      documentation,
 			"Service.Type":            "oneshot",
 			"Service.ExecStart":       installed(t, "ataniq") + " run-due",
-			"Service.TimeoutStartSec": "120",
+			"Service.TimeoutStartSec": "300",
 		},
 		"ataniq-jobs.timer": {
 			"Unit.Description":   "Ataniq: look each minute for jobs that are due",
