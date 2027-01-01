@@ -88,6 +88,37 @@ func (m *machine) begins() {
 	lock.Close()
 }
 
+// A command that waits for a lock says so, also when a test gave it no place for
+// that, as begins does.
+func TestLockOfAnAppWithoutOutput(t *testing.T) {
+	m := made(t)
+	ag := m.agent("notes")
+	held, err := m.app(nil, nil).lock(context.Background(), ag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	a := m.app(nil, nil)
+	waits := make(chan struct{})
+	said := a.errout
+	a.errout = writerFunc(func(b []byte) (int, error) {
+		defer close(waits) // it says this once
+		return said.Write(b)
+	})
+	go func() {
+		<-waits
+		held.Close()
+	}()
+	lock, err := a.lock(context.Background(), ag)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lock.Close()
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(b []byte) (int, error) { return f(b) }
+
 // ended waits until the runner is gone, and answers the last run.
 func (m *machine) ended(id string) localjobs.Run {
 	m.t.Helper()
