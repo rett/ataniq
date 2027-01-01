@@ -135,7 +135,9 @@ type treeFile struct {
 }
 
 // treeFiles walks the working tree from the repository root and skips .git,
-// build and the worktrees folder of one runtime's settings, and nothing else.
+// build, the worktrees folder of one runtime's settings and the .settlement-*
+// folders that the tests of qualification/sqlitesettlement make and remove
+// beside this one, and nothing else.
 // A file is a regular file (executable when any execute bit is set) or a
 // symbolic link; anything else fails the test.
 func treeFiles(t *testing.T) []treeFile {
@@ -155,7 +157,7 @@ func treeFiles(t *testing.T) []treeFile {
 		if rel == "." {
 			return nil
 		}
-		if skip[rel] {
+		if skip[rel] || d.IsDir() && strings.HasPrefix(rel, "qualification/sqlitesettlement/.settlement-") {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
