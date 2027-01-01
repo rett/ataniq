@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -172,6 +173,12 @@ func TestVerifyNotSyncedIsSuccessWithAWarning(t *testing.T) {
 	}
 }
 
+// The line of a record names its time, whatever the year.
+var (
+	passOf = regexp.MustCompile(`(?m)^  pass of \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, `)
+	failOf = regexp.MustCompile(`(?m)^  fail of \d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z, `)
+)
+
 // TestReviewShowsTheGatesOfTheVerification: with --records, review lists the
 // gates of the verification records of the tip before the sign-off, escaped,
 // and says when there is none. Without --records it says nothing about it.
@@ -201,7 +208,6 @@ func TestReviewShowsTheGatesOfTheVerification(t *testing.T) {
 	checkOwnLines(t, "review", rev.text)
 	for _, want := range []string{
 		"\nVerification of this tip (your records, shown escaped):\n",
-		"  pass of 2026-",
 		", the newest, which decides\n",
 		"    gate check: go build ./... && echo \\x1b[2Jdone\n",
 		"    gate second: go test ./...\n",
@@ -210,6 +216,9 @@ func TestReviewShowsTheGatesOfTheVerification(t *testing.T) {
 			t.Errorf("review lacks %q:\n%s", want, rev.text)
 		}
 	}
+	if !passOf.MatchString(rev.text) {
+		t.Errorf("review does not say when the pass was:\n%s", rev.text)
+	}
 	if v, s := strings.Index(rev.text, "Verification of this tip"), strings.Index(rev.text, "Needs your sign-off"); v < 0 || s < 0 || v > s {
 		t.Errorf("the verification is not before the sign-off (%d, %d):\n%s", v, s, rev.text)
 	}
@@ -217,7 +226,7 @@ func TestReviewShowsTheGatesOfTheVerification(t *testing.T) {
 	w.runner = &fakeRunner{res: boundedexec.Result{Exit: 1}, err: &boundedexec.ExitError{Exit: 1}}
 	w.sub("verify", w.verifyArgs(testRole, "feature", "false")...)
 	rev = w.review(testRole, "feature", "main", "--records", w.records)
-	if !strings.Contains(rev.text, "  fail of 2026-") || !strings.Contains(rev.text, "  pass of 2026-") {
+	if !failOf.MatchString(rev.text) || !passOf.MatchString(rev.text) {
 		t.Errorf("review does not show both records:\n%s", rev.text)
 	}
 	if strings.Index(rev.text, "  fail of") > strings.Index(rev.text, "  pass of") {

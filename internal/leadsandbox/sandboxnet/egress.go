@@ -29,8 +29,9 @@ var (
 	errNoProxy           = errors.New("sandboxnet: the network policy has no egress proxy")
 )
 
-// The errors of [CheckPortFloor]. Neither holds the value read.
+// The errors of [CheckPortFloor]. None holds the value read.
 var (
+	errNoHostPort      = errors.New("sandboxnet: there is no egress port on the host to hold the unprivileged port floor to")
 	errPortFloorUnread = errors.New("sandboxnet: the unprivileged port floor cannot be read")
 	errPortFloorLow    = errors.New("sandboxnet: the unprivileged port floor lets an unprivileged account bind the egress port")
 )
@@ -140,8 +141,10 @@ func (p Policy) CheckProxyAnswer(head []byte, status int) error {
 // CheckPortFloor checks the content of the host's
 // net.ipv4.ip_unprivileged_port_start: nil only when it is a decimal of 1 to
 // 5 digits, with at most one trailing "\n", whose number is greater than
-// hostPort, so that no unprivileged account can bind hostPort. The error
-// never holds the value.
+// hostPort, so that no unprivileged account can bind hostPort. A readable
+// value with a hostPort of 0 is an error: a policy without a port on the host
+// ([Policy.ProxyHostPort]) has nothing that a floor protects. The error never
+// holds the value.
 func CheckPortFloor(value []byte, hostPort uint16) error {
 	digits := bytes.TrimSuffix(value, []byte("\n"))
 	if len(digits) < 1 || len(digits) > 5 {
@@ -153,6 +156,9 @@ func CheckPortFloor(value []byte, hostPort uint16) error {
 			return errPortFloorUnread
 		}
 		n = n*10 + int(c-'0')
+	}
+	if hostPort == 0 {
+		return errNoHostPort
 	}
 	if n <= int(hostPort) {
 		return errPortFloorLow

@@ -24,7 +24,8 @@ const maxExclude = 1 << 20
 // openRootByName opens a folder by its name as a handle. It is the only way
 // this package opens a folder by name, and it is used for the state root alone:
 // a folder the caller owns, with parents no lead can change. Every folder below
-// the state root is opened from that handle (see subRoot). Nothing but a test
+// the state root is opened from that handle (see subRoot), and a plain workspace
+// folder from the root of the file system (see openPlain). Nothing but a test
 // replaces it: a test records every folder that is opened by name.
 var openRootByName = safefile.OpenRoot
 
@@ -71,6 +72,7 @@ func subRoot(state *safefile.Root, stateRoot, dir string) (*safefile.Root, *Prob
 // the descriptor that lookup returned.
 type rootSet struct {
 	stateRoot string
+	plain     string // the user's folder, empty for a clone
 	state     *safefile.Root
 	stateErr  *Problem
 	stateDone bool
@@ -84,7 +86,7 @@ type rootEntry struct {
 }
 
 func newRootSet(in profile.Inputs) *rootSet {
-	return &rootSet{stateRoot: in.StateRoot, roots: map[string]*rootEntry{}}
+	return &rootSet{stateRoot: in.StateRoot, plain: in.Folder.Dir, roots: map[string]*rootEntry{}}
 }
 
 func (s *rootSet) close() {
@@ -130,6 +132,9 @@ func (s *rootSet) get(dir string) (*safefile.Root, *Problem) {
 }
 
 func (s *rootSet) open(dir string) (*safefile.Root, *Problem) {
+	if s.plain != "" && dir == s.plain {
+		return openPlain(dir)
+	}
 	state, prob := s.stateHandle()
 	if prob != nil {
 		return nil, prob

@@ -6,6 +6,29 @@ follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.0.23] - 2026-12-31
+
+### Added
+
+- `ataniq` runs an AI agent on your own computer, under your own account and
+  without root. The agent is locked into one folder and reaches only its
+  provider on the network, and it goes on when you close its window. Begin with
+  `ataniq new notes` and `ataniq open notes`. `make local-package` builds a
+  Debian package for Debian 13 and Ubuntu 26.04. Every start checks the sandbox
+  and refuses to go on if a check fails. Nobody outside the project has audited
+  the sandbox.
+
+### Changed
+
+- The front page says in one sentence what Ataniq aims to be, and what is next.
+
+### Fixed
+
+- The removal kit for development projects no longer refuses on a machine with a
+  desktop session or a graphical login screen. It accepts that root may not look
+  at a user-space mount point it does not search anyway, and still stops at any
+  other error of its search.
+
 ## [0.0.22] - 2026-12-29
 
 ### Added

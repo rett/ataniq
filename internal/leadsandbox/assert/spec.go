@@ -152,9 +152,17 @@ type Spec struct {
 	SeccompExpected bool `json:"seccomp_expected"`
 
 	// Tree is the work tree inside and GitReadOnly its .git/config,
-	// .git/hooks and .git/info, in that order (assertion 7).
+	// .git/hooks and .git/info, in that order (assertion 7). It is empty only
+	// for a plain folder without a .git.
 	Tree        string   `json:"tree"`
 	GitReadOnly []string `json:"git_read_only"`
+	// Workspace is profile.WorkspacePlain when the tree is a folder of the
+	// user. It is left out for a clone, whose spec is what it was before the
+	// field existed. A probe without the field refuses a spec that has it. Only
+	// a policy without a network device allows it: the holder of a managed start
+	// compares the policy of a starter's spec with its own and not this field,
+	// which can drop the check of a .git.
+	Workspace profile.WorkspaceKind `json:"workspace,omitempty"`
 
 	// ManagedSettings is the managed-settings file inside, and
 	// ManagedMarker text it must contain: for claude a name that is in the
@@ -190,6 +198,14 @@ type Spec struct {
 	// start the assertions describe. A failed result always fails the start,
 	// and the outside halves are never optional.
 	Optional []int `json:"optional,omitempty"`
+
+	// OpenDescriptors are the descriptors above 2 that may be open when the
+	// checks run, in ascending order: the report channel and, where the probe
+	// waits for a release, that one (assertion 1). It is required for a policy
+	// without a network device and left out for every other, whose spec is what
+	// it was before the field existed. A probe without the field refuses a spec
+	// that has it.
+	OpenDescriptors []int `json:"open_descriptors,omitempty"`
 
 	// ConnectTimeoutMS and ResolveTimeoutMS limit a dial and a name
 	// resolution, in milliseconds, 100 to 10000; zero means the default.
@@ -290,8 +306,10 @@ func EncodeSpec(s Spec) ([]byte, error) {
 // entry or list over its bound, an identity with inode 0, an optional assertion
 // other than 4, a relative or unclean path, a control character, an address of
 // assertion 3 that is not loopback, a host name that is an address, an
-// other-runtime folder that is not the profile's, git paths that are not the
-// tree's three, and a claude spec without a marker or with another
+// other-runtime folder that is not the profile's, a workspace kind other than
+// the plain folder or one beside a policy with a network device, git paths that
+// are not the tree's three (or none, for a plain folder), and a claude spec
+// without a marker or with another
 // managed-settings path, and a place of the managed instruction file or of the
 // managed skills that is not the profile's for the runtime and the identity,
 // or that is left out there, and a machine id that is malformed, or missing in
@@ -303,7 +321,10 @@ func EncodeSpec(s Spec) ([]byte, error) {
 // without an egress proxy, one allowed IPv4 address that is not denied; for a
 // policy with an egress proxy, an allowed address, a provider host that is
 // not one of its tunnel hosts and a loopback port of assertion 3 that is one
-// of the proxy's two ports; and an address that is listed
+// of the proxy's ports; for one without a network device, a profile without a
+// seccomp filter and a list of open descriptors that is empty, too long, not
+// ascending or outside 3 to 1023, and for every other such a list; and an
+// address that is listed
 // twice, is not canonical text, has a zone, is an IPv4 address mapped into
 // IPv6, or is loopback, unspecified, multicast or broadcast. Whether the
 // addresses are the policy's own is the holder's comparison, not Validate's.
@@ -355,6 +376,9 @@ func (s Spec) Validate() error {
 		return err
 	}
 	if err := s.checkNetwork(); err != nil {
+		return err
+	}
+	if err := s.checkOpenDescriptors(); err != nil {
 		return err
 	}
 	if err := checkHostName(s.ProviderHost); err != nil {
@@ -519,7 +543,7 @@ func (s Spec) checkNet() error {
 func (s Spec) checkNetwork() error {
 	p, err := sandboxnet.LookupPolicy(s.NetworkPolicy)
 	if err != nil {
-		return refuse("network_policy", "must be %q, %q, %q or %q", sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal, sandboxnet.PolicyProviderOnly1, sandboxnet.PolicyProviderOnly)
+		return refuse("network_policy", "must be %q, %q, %q, %q or %q", sandboxnet.PolicyOpen, sandboxnet.PolicyDropLocal, sandboxnet.PolicyProviderOnly1, sandboxnet.PolicyProviderOnly, sandboxnet.PolicyProviderSocket)
 	}
 	if p.Name() == sandboxnet.PolicyOpen {
 		if len(s.NetworkDenied) != 0 {
@@ -571,11 +595,16 @@ func (s Spec) checkNetwork() error {
 // checkProxyPolicy checks what a policy with an egress proxy adds: there is no
 // allowed address, since the one way out is the proxy; the provider host is
 // one the proxy opens a tunnel to, so that assertion 12 asks for a tunnel the
-// policy allows; and neither loopback port of assertion 3 is one of the
-// proxy's, which pasta forwards and which would be reachable.
+// policy allows; without a network device a seccomp filter is part of the
+// profile; and neither loopback port of assertion 3 is one of the proxy's, which
+// would be reachable. A proxy behind a socket has no port on the host, only the
+// one that the forwarder inside listens on.
 func (s Spec) checkProxyPolicy(p sandboxnet.Policy) error {
 	if s.NetworkAllowed != "" {
 		return refuse("network_allowed", "must be empty: the policy %s has no allowed address", p.Name())
+	}
+	if p.NoDevice() && !s.SeccompExpected {
+		return refuse("seccomp_expected", "must be true: only the filter refuses packet and vsock sockets under the policy %s", p.Name())
 	}
 	hosts := p.TunnelHosts()
 	if !slices.Contains(hosts, s.ProviderHost) {
@@ -587,7 +616,7 @@ func (s Spec) checkProxyPolicy(p sandboxnet.Policy) error {
 		if err != nil {
 			continue
 		}
-		if port := ap.Port(); port == p.ProxyNSPort() || port == p.ProxyHostPort() {
+		if port := ap.Port(); port == p.ProxyNSPort() || p.ProxyHostPort() != 0 && port == p.ProxyHostPort() {
 			return refuse(f.field, "has the port %d of the egress proxy of the policy %s", port, p.Name())
 		}
 	}
@@ -665,6 +694,16 @@ func (s Spec) checkTree() error {
 	}
 	if s.Tree == "/" {
 		return refuse("tree", "must not be the root")
+	}
+	if s.Workspace != "" {
+		switch {
+		case s.Workspace != profile.WorkspacePlain:
+			return refuse("workspace", "must be left out or be %q", profile.WorkspacePlain)
+		case !s.noDevice():
+			return refuse("workspace", "must be left out for the policy %s", s.NetworkPolicy)
+		case len(s.GitReadOnly) == 0:
+			return nil
+		}
 	}
 	rels := profile.GitReadOnlyRel()
 	if len(s.GitReadOnly) != len(rels) {

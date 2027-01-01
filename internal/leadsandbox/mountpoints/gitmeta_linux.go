@@ -158,7 +158,7 @@ var beforeGitMetaMove = func() error { return nil }
 // synced. So the place never holds a folder that is only partly written, even
 // after an error part-way or a crash: it holds the whole folder or none. A
 // failure leaves the temporary sibling, which lookGitMeta refuses (naming it)
-// until it is removed by hand.
+// until it is removed by hand, and which is set aside for a plain workspace.
 func writeGitMeta(parent *safefile.Root, in profile.Inputs, m *metaCopy) *Problem {
 	tmp, final := gitMetaTmp(in.GitMeta), path.Base(in.GitMeta)
 	tmpHost := path.Join(path.Dir(in.GitMeta), tmp)

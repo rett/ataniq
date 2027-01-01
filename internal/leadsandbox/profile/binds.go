@@ -1,6 +1,11 @@
 package profile
 
-import "sort"
+import (
+	"slices"
+	"sort"
+
+	"ataniq/internal/leadsandbox/sandboxnet"
+)
 
 // Kind is the kind of one row of the bind table.
 type Kind string
@@ -49,6 +54,7 @@ const (
 	RoleProjection      = "projection"
 	RoleExtra           = "extra-placeholder"
 	RoleRenderGate      = "render-gate"
+	RoleEgressSocket    = "egress-socket"
 
 	// RoleEmptySkills and RoleEmptyInstructions are the empty folder and the
 	// empty file that cover the places in the config folder where ManagedPlaces
@@ -195,12 +201,17 @@ func (in Inputs) table(treeInside, mirrorInside string) []Bind {
 		// of a single file keeps the file it was made from when the holder
 		// replaces the file by rename.
 		ro(GitIdentityDirInside, in.GitIdentityDir, RoleGitIdentity, true),
-		rw(treeInside, l.Tree(), RoleTree),
+		rw(treeInside, in.TreeDir(), RoleTree),
 	)
 	// The three protected git paths keep their targets in the tree, but their
 	// sources are Ataniq's copies, in a folder the lead cannot write. The
-	// info folder comes from GitInfoDir when the inputs name one.
-	for _, rel := range GitReadOnlyRel() {
+	// info folder comes from GitInfoDir when the inputs name one. A plain
+	// folder without a .git has none of the three.
+	var gitRel []string
+	if in.HasGitRows() {
+		gitRel = GitReadOnlyRel()
+	}
+	for _, rel := range gitRel {
 		src, role := GitMetaSource(in.GitMeta, rel), RoleGitMeta
 		if rel == gitInfoRel && in.GitInfoDir != "" {
 			src, role = in.GitInfoDir, RoleGitInfo
@@ -236,6 +247,12 @@ func (in Inputs) table(treeInside, mirrorInside string) []Bind {
 	// cannot make, remove or replace a file there.
 	if in.RenderGateDir != "" {
 		t = append(t, ro(RenderGateInside, in.RenderGateDir, RoleRenderGate, true))
+	}
+	// The folder of the egress proxy's socket, only under a policy whose proxy is
+	// behind one: read-only, so the agent can connect and cannot put a socket of
+	// its own there. The error is Validate's to report.
+	if network, _ := in.NetworkPolicy(); network.ProxySocketDir() != "" {
+		t = append(t, ro(network.ProxySocketDir(), in.EgressSocketDir, RoleEgressSocket, true))
 	}
 	// The places of the user mode come last, so that no row before them moves.
 	// The two tmpfs rows are like the one of /tmp. Bubblewrap makes the folders
@@ -279,8 +296,8 @@ func markWritable(t []Bind) {
 // host, in a folder the lead writes, where nothing looked at the name first),
 // LeadWritable and Within say what they must, no row has a source that is, or
 // lies below, the source of a read-write row, that is, in a host folder the lead
-// can write, and the render gate row, if there is one, is exactly what
-// checkRenderGate allows.
+// can write, and the render gate row and the egress socket row, if there is one,
+// are exactly what checkSocketFolder allows.
 func ValidateTable(t []Bind) error {
 	n := len(t)
 	if n < 2 || t[0].Kind != KindTmpfs || t[0].Inside != rootInsidePath {
@@ -327,8 +344,15 @@ func ValidateTable(t []Bind) error {
 			return refuse("bind "+t[i].Inside, "the lead-writable flag does not match the table")
 		}
 	}
-	if err := checkRenderGate(t); err != nil {
+	if err := checkSocketFolder(t, renderGateFolder); err != nil {
 		return err
+	}
+	// Unlike the render gate's, this place is reserved only in a table that has
+	// the row: a policy without the socket refuses nothing new.
+	if slices.ContainsFunc(t, func(b Bind) bool { return b.SourceRole == RoleEgressSocket }) {
+		if err := checkSocketFolder(t, egressSocketFolder); err != nil {
+			return err
+		}
 	}
 	return checkSourcesNotWritable(t)
 }
@@ -349,48 +373,59 @@ func tmpfsInWritable(t []Bind) (tmpfs, writable int, ok bool) {
 	return 0, 0, false
 }
 
-// checkRenderGate refuses a table whose render gate row is not exactly the
-// one the profile makes, or that binds anything else at or below its place.
-// A table has at most one row of the role RoleRenderGate, and that row is a
-// read-only bind (never read-write) of a folder (never a file), at
-// RenderGateInside and nowhere else, not optional and not inside a folder the
-// lead can write. No other row lies at or below RenderGateInside, and no other
-// row has a source that is, lies in or contains the render gate folder: the
-// folder holds the broker's gate socket alone, and nothing else of the host
-// comes into the sandbox through it. The source itself is not judged here: the
-// profile does not know the host's layout, and the holder pins the source to
-// the layout's folder.
-func checkRenderGate(t []Bind) error {
-	gate := -1
+// socketFolder is a row that binds the folder of one socket of the host.
+type socketFolder struct {
+	name, role, inside string
+	// socket is the socket the folder holds, in words.
+	socket string
+}
+
+var (
+	renderGateFolder   = socketFolder{"render gate", RoleRenderGate, RenderGateInside, "the broker's gate socket"}
+	egressSocketFolder = socketFolder{"egress socket", RoleEgressSocket, sandboxnet.EgressSocketDirInside, "the egress proxy's socket"}
+)
+
+// checkSocketFolder refuses a table whose row of the socket folder is not
+// exactly the one the profile makes, or that binds anything else at or below its
+// place. A table has at most one row of the role, and that row is a read-only
+// bind (never read-write) of a folder (never a file), at the one place inside
+// and nowhere else, not optional and not inside a folder the lead can write. No
+// other row lies at or below that place, and no other row has a source that is,
+// lies in or contains the folder: the folder holds the socket alone, and nothing
+// else of the host comes into the sandbox through it. The source itself is not
+// judged here: the profile does not know the host's layout, and the caller pins
+// the source.
+func checkSocketFolder(t []Bind, s socketFolder) error {
+	row := -1
 	for i, b := range t {
 		field := "bind " + b.Inside
-		if b.SourceRole != RoleRenderGate {
-			if b.Inside == RenderGateInside || below(b.Inside, RenderGateInside) {
-				return refuse(field, "only the render gate row (%s) binds at or below %s", RoleRenderGate, RenderGateInside)
+		if b.SourceRole != s.role {
+			if b.Inside == s.inside || below(b.Inside, s.inside) {
+				return refuse(field, "only the %s row (%s) binds at or below %s", s.name, s.role, s.inside)
 			}
 			continue
 		}
 		switch {
-		case gate >= 0:
-			return refuse(field, "the table has a second render gate row (the first is bind %d)", gate)
+		case row >= 0:
+			return refuse(field, "the table has a second %s row (the first is bind %d)", s.name, row)
 		case b.Kind != KindRoBind:
-			return refuse(field, "the render gate row must be a read-only bind, not %s", b.Kind)
-		case b.Inside != RenderGateInside:
-			return refuse(field, "the render gate row must bind at %s", RenderGateInside)
+			return refuse(field, "the %s row must be a read-only bind, not %s", s.name, b.Kind)
+		case b.Inside != s.inside:
+			return refuse(field, "the %s row must bind at %s", s.name, s.inside)
 		case !b.IsDir:
-			return refuse(field, "the render gate row binds the socket's folder, not a file")
+			return refuse(field, "the %s row binds the socket's folder, not a file", s.name)
 		case b.Optional || b.LeadWritable || b.Within != "" || b.Target != "":
-			return refuse(field, "the render gate row is neither optional nor in a folder the lead can write")
+			return refuse(field, "the %s row is neither optional nor in a folder the lead can write", s.name)
 		}
-		gate = i
+		row = i
 	}
-	if gate < 0 {
+	if row < 0 {
 		return nil
 	}
-	src := t[gate].Source
+	src := t[row].Source
 	for i, b := range t {
-		if i != gate && b.Source != "" && related(b.Source, src) {
-			return refuse("bind "+b.Inside, "the source %s is, lies in or contains the render gate folder %s: the folder holds the broker's gate socket alone", b.Source, src)
+		if i != row && b.Source != "" && related(b.Source, src) {
+			return refuse("bind "+b.Inside, "the source %s is, lies in or contains the %s folder %s: the folder holds %s alone", b.Source, s.name, src, s.socket)
 		}
 	}
 	return nil

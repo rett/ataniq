@@ -209,7 +209,8 @@ func pollIn(fd int) error {
 // after a report that passes: compute the frame of this attempt, serve strict
 // delivery if selected, close the report descriptor, wait for the frame, close the
 // release descriptor, and only then launch the agent, with -1 for the report
-// descriptor, which is already closed. The release descriptor is closed
+// descriptor, which is already closed. Under a policy without a network device
+// the agent is launched under the forwarder. The release descriptor is closed
 // exactly once on every path, before anything else is done.
 func releaseThenLaunch(a insideArgs, spec assert.Spec, line []byte, stderr io.Writer, d insideDeps) int {
 	// With --release-expect the frame is bound to the command line's binding
@@ -249,6 +250,9 @@ func releaseThenLaunch(a insideArgs, spec assert.Spec, line []byte, stderr io.Wr
 	}
 	if a.StrictDeliveryV2 && closeErr != nil {
 		return fail(stderr, exitSetup, "cannot close the release descriptor: %v", closeErr)
+	}
+	if port, socket, ok := forwardPlace(spec); ok {
+		return d.forward(port, socket, a.Agent, stderr)
 	}
 	return d.launch(a.Agent, d.environ(), -1, stderr)
 }

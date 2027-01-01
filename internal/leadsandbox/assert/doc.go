@@ -28,16 +28,19 @@
 //     fake. The checks never create a file: writability is asked of the
 //     kernel with access(W_OK) and read from the read-only flag of the mount
 //     that statx names, and both must say read-only (or, for the two parent
-//     folders the lead writes, both must say writable). They never issue
-//     TIOCSTI and start no process: the package imports no os/exec.
+//     folders the lead writes, both must say writable). They issue
+//     TIOCSTI on no descriptor that exists and start no process: the package
+//     imports no os/exec.
 //     Under a policy without an egress proxy, assertion 12 sends one empty
 //     datagram to each sentinel of the network policy and asks for two vsock
 //     connections that must be refused; under a policy with one it asks more
-//     (see below). The one way a check sends bytes on a connection is
-//     [EgressSystem]'s Ask, under a policy with an egress proxy only, and only
-//     to that proxy on loopback.
+//     (see below). The only ways a check sends bytes on a connection are
+//     [EgressSystem]'s Ask and [SocketSystem]'s AskSocket, under a policy with
+//     an egress proxy only, and only to that proxy, on loopback or at its Unix
+//     socket.
 //   - The outside checks (assertions 9 and 10, and the outside halves of 1, 3,
-//     5 and 7): [CheckRoleLockAndLingering], [CheckQualification],
+//     5 and 7): [CheckRoleLockAndLingering] ([CheckAgentUnit] under a
+//     policy without a network device), [CheckQualification],
 //     [CheckHolderBinds], [CheckCanary], [CheckTIOCSTIOutside] and
 //     [CheckStartWalk], and [RunOutside] to run them, behind the interfaces
 //     [RoleLock], [Lingering] and [QualificationRecords], which the holder and
@@ -197,6 +200,13 @@
 //     owner path. The other
 //     runtime's config folder is ok only when it is absent, or an empty
 //     folder that is not a mount point and has nothing mounted below it.
+//   - Under a policy without a network device the inside half of assertion 1
+//     also lists the open descriptors. It fails one above 2 that the spec does
+//     not name ([Spec.OpenDescriptors]), but for the Go runtime's own poller,
+//     which is close-on-exec and so was not handed over. The check has its place
+//     there because such a descriptor shows what assertion 1 hides, and because
+//     the numbers and the format of the report stay as they are. It says nothing
+//     about what the listed descriptors are.
 //   - Assertion 7 is checked on both sides. The outside half is a fact the
 //     holder gives ([StartWalk]): it is ok only for a walk that ran to its
 //     end, with the previous instance proven stopped, and found no problem;
@@ -213,7 +223,10 @@
 //     access(W_OK). Where the kernel gives no mount ID (before Linux 5.8) the
 //     result is not-checked. That the tree is the lead's own
 //     clone, and not below another repository, is the check of the
-//     mountpoints package; the probe checks that .git is a folder.
+//     mountpoints package; the probe checks that .git is a folder. For a plain
+//     folder ([Spec.Workspace]) the spec claims the three paths or none. With
+//     none, a .git of any type fails the assertion. That holds for the start
+//     only: the lead can make one in the folder later, which nothing covers.
 //   - Assertion 8 shows that the managed-settings file is a regular file on a
 //     read-only mount and contains the marker text. It does not parse the
 //     file: a file that holds the text where it does not make the hook
@@ -240,7 +253,11 @@
 //     nothing else when the profile names no seccomp filter: a filter that
 //     something else loaded is not evidence that TIOCSTI is blocked. When the
 //     profile names a filter, the probe requires Seccomp: 2 and reports
-//     Seccomp_filters; it does not verify from inside which filter it is.
+//     Seccomp_filters; it does not verify from inside which filter it is. Under
+//     a policy without a network device a filter is required, and one harmless
+//     call, TIOCSTI on descriptor -1, must give EPERM and not the kernel's own
+//     EBADF. That and the socket answers of assertion 12 show what the filter
+//     does with these calls, not which filter it is.
 //   - Assertion 11 shows that each of the four parent folders (the requests
 //     folder, the mailbox, the mail folder and the published folder, at their
 //     fixed inside paths) is a folder and a mount of its own, that the mailbox
@@ -302,6 +319,20 @@
 //     The checks need [EgressSystem] for this: a [System] without it fails
 //     the assertion. Assertion 4 then requires that the provider host does
 //     not resolve: an address or a timeout fails it.
+//   - Under a policy without a network device ([sandboxnet.Policy.NoDevice])
+//     assertion 12 has five other parts, in this order in its detail. The
+//     kernel's tables of the namespace list the device lo and no route, but for
+//     the entries that every namespace has. Each denied address, IPv4 and IPv6,
+//     refuses the datagram with ENETUNREACH and nothing else. A packet and a
+//     vsock socket are refused with EAFNOSUPPORT, the answer of the seccomp
+//     filter, and a raw IPv4 socket with EPERM, the kernel's answer to a process
+//     without a capability: the filter lets that one through. The resolver file
+//     is the policy's, and 127.0.0.1:53 and the policy's outside loopback
+//     address refuse a connection. The proxy is asked as above, but over its
+//     Unix socket. Any other answer, and a table that cannot be read, fails the
+//     assertion. So does a host whose kernel puts a tunnel device (tunl0, sit0)
+//     into every new namespace, and one without IPv6. The mode of vsock is not
+//     read and no vsock connection is asked for.
 //   - What assertion 12 does not show. UDP gives no answer: sent means only
 //     that the kernel took the datagram. The check says nothing about the
 //     host's own address, which pasta copies inside, so that a send to it

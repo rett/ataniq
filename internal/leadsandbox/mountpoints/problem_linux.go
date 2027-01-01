@@ -33,6 +33,9 @@ var (
 	ErrUnreadable = errors.New("cannot be examined or read")
 	// ErrNotOwnClone: the tree is not the lead's own full clone.
 	ErrNotOwnClone = errors.New("not the lead's own clone")
+	// ErrPlainFolder: the user's folder cannot be a workspace: its place, or a
+	// .git that does not match the inputs.
+	ErrPlainFolder = errors.New("not usable as a plain workspace folder")
 	// ErrMode: a folder does not have mode 0700.
 	ErrMode = errors.New("not mode 0700")
 	// ErrOwner: a folder is not owned by the caller's user.
@@ -42,7 +45,7 @@ var (
 	ErrNeverMounted = errors.New("a never-mounted path")
 	// ErrIncomplete: a Prepare that failed or was interrupted left the
 	// temporary folder it builds the git metadata folder in. It is refused
-	// and never reused.
+	// and never reused. For a plain workspace it is set aside instead.
 	ErrIncomplete = errors.New("left by a Prepare that did not finish")
 	// ErrInclude: the clone's .git/config has an include or includeIf
 	// section, which makes git read another file as configuration; Prepare

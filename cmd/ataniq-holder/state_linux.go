@@ -67,13 +67,18 @@ type stateFile struct {
 	// 6). A scratch or canary holder writes neither, so its file is what it was.
 	Managed bool         `json:"managed,omitempty"`
 	Launch  *stateLaunch `json:"launch,omitempty"`
+	// Local is true in local mode, and Checks is then what the start says to the
+	// user of its checks, once the agent runs. No other mode writes either.
+	Local  bool   `json:"local,omitempty"`
+	Checks string `json:"checks,omitempty"`
 	// The fields below are canary mode's, which exists only in a build with
 	// the ataniq_canary tag; scratch mode leaves them out of the file.
 	//
 	// Canary is true in canary mode.
 	Canary bool `json:"canary,omitempty"`
 	// Waiver is the waiver of assertion 10, in full, once the start sequence of
-	// the sandbox has succeeded with it. Without a waiver it is absent.
+	// the sandbox has succeeded with it. Without a waiver it is absent. Local
+	// mode writes it too, and the next three.
 	Waiver string `json:"waiver,omitempty"`
 	// ProfileVersion is the version of the sandbox profile the start sequence
 	// used; ProfileDigest, above, is then the digest of the plan it launched,
@@ -200,13 +205,17 @@ func retireFinalRecord(dir string) error {
 }
 
 // removeStateFile removes holder.json from dir; a missing file is not an error.
-func removeStateFile(dir string) error {
+func removeStateFile(dir string) error { return removeStateEntry(dir, StateFileName) }
+
+// removeStateEntry removes the file name from dir; a missing file is not an
+// error.
+func removeStateEntry(dir, name string) error {
 	dfd, err := unix.Open(dir, unix.O_RDONLY|unix.O_DIRECTORY|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0)
 	if err != nil {
 		return err
 	}
 	defer unix.Close(dfd)
-	if err := unix.Unlinkat(dfd, StateFileName, 0); err != nil && !errors.Is(err, unix.ENOENT) {
+	if err := unix.Unlinkat(dfd, name, 0); err != nil && !errors.Is(err, unix.ENOENT) {
 		return err
 	}
 	return nil

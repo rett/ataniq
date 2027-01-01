@@ -23,6 +23,7 @@ const PastaProgram = "pasta"
 // managed starts, adds the words that turn IPv6 off and forward DNS.
 // [PolicyProviderOnly], the policy of managed starts, turns IPv6 off and
 // forwards one port of the namespace to the host's egress proxy.
+// [PolicyProviderSocket] runs no pasta and takes none of these words.
 //
 // Stated limits of open, which this function does not change:
 //

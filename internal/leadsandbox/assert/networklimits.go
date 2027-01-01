@@ -51,10 +51,11 @@ const (
 // 12. The network limits of the spec's policy hold. For the policy open there
 // is none, and the check asks nothing: it sends no datagram, reads no file and
 // makes no socket. For a policy with an egress proxy it asks what proxyLimits
-// says. For any other policy it asks the datagrams and then vsock, the second
-// whatever the first found. Each part has its own place in the detail, so that
-// many findings of the datagrams never hide the one of vsock, which comes
-// first because a long detail is cut at its end.
+// says, and for one without a network device what socketLimits says. For any
+// other policy it asks the datagrams and then vsock, the second whatever the
+// first found. Each part has its own place in the detail, so that many findings
+// of the datagrams never hide the one of vsock, which comes first because a long
+// detail is cut at its end.
 func (c *checker) networkLimits() Result {
 	policy, err := sandboxnet.LookupPolicy(c.spec.NetworkPolicy)
 	switch {
@@ -63,6 +64,8 @@ func (c *checker) networkLimits() Result {
 		return result(12, StatusNotChecked, "%v", err)
 	case policy.Name() == sandboxnet.PolicyOpen:
 		return result(12, StatusOK, "the network policy is %s: no limit asked for", policy.Name())
+	case policy.NoDevice():
+		return c.socketLimits(policy)
 	case policy.HasProxy():
 		return c.proxyLimits(policy)
 	}
@@ -171,8 +174,17 @@ func (c *checker) proxyLimits(policy sandboxnet.Policy) Result {
 	oks[3] = c.noDNS(&dns, policy)
 	if egress {
 		tallies = append(tallies, &proxy)
-		oks = append(oks, c.proxyTunnels(&proxy, policy, es))
+		addr := policy.ProxyNSAddr()
+		oks = append(oks, c.proxyTunnels(&proxy, policy, addr.String(), func(request []byte) ([]byte, error) {
+			return es.Ask(addr, request, maxProxyHeadBytes, sandboxnet.ProxyCheckTimeout)
+		}))
 	}
+	return joined(tallies, oks)
+}
+
+// joined is assertion 12 made of its parts, in their order: failed when a part
+// failed, else not-checked when a part could not be asked, else ok.
+func joined(tallies []*tally, oks []string) Result {
 	status := StatusOK
 	details := make([]string, 0, len(tallies))
 	for i, t := range tallies {
@@ -220,18 +232,8 @@ func (c *checker) rawSockets(t *tally, es EgressSystem) string {
 // byte for byte, the namespace's loopback DNS port refuses a connection, and
 // the host's stub resolver as the namespace would name it refuses a datagram.
 func (c *checker) noDNS(t *tally, policy sandboxnet.Policy) string {
-	switch data, err := c.sys.ReadFile(resolvConfFile, maxResolvConfBytes); {
-	case err != nil:
-		t.fail("DNS: %s cannot be read: %v", resolvConfFile, err)
-	case string(data) != policy.ResolvConf():
-		t.fail("DNS: %s is not the policy's", resolvConfFile)
-	}
-	switch err := c.sys.Dial("tcp", loopbackDNS, c.spec.ConnectTimeout()); {
-	case err == nil:
-		t.fail("DNS: a connection to %s was made", loopbackDNS)
-	case !errors.Is(err, syscall.ECONNREFUSED):
-		t.fail("DNS: %s did not refuse the connection: %v", loopbackDNS, err)
-	}
+	c.resolverFile(t, policy)
+	c.refusesDNS(t, loopbackDNS)
 	outside := policy.OutsideLoopback()
 	switch err := c.sys.SendDatagram(outside); {
 	case err == nil:
@@ -245,14 +247,33 @@ func (c *checker) noDNS(t *tally, policy sandboxnet.Policy) string {
 		resolvConfFile, loopbackDNS, outside)
 }
 
-// proxyTunnels asks the forwarded proxy port for a tunnel to the provider
-// host, which must be opened, and for each of the policy's refusals, which
-// must be refused, every answer signed for the policy. A finding names the
-// target and never quotes the answer.
-func (c *checker) proxyTunnels(t *tally, policy sandboxnet.Policy, es EgressSystem) string {
-	at := policy.ProxyNSAddr()
+// resolverFile records whether the resolver file is the policy's byte for byte.
+func (c *checker) resolverFile(t *tally, policy sandboxnet.Policy) {
+	switch data, err := c.sys.ReadFile(resolvConfFile, maxResolvConfBytes); {
+	case err != nil:
+		t.fail("DNS: %s cannot be read: %v", resolvConfFile, err)
+	case string(data) != policy.ResolvConf():
+		t.fail("DNS: %s is not the policy's", resolvConfFile)
+	}
+}
+
+// refusesDNS records whether the address refuses a TCP connection.
+func (c *checker) refusesDNS(t *tally, addr string) {
+	switch err := c.sys.Dial("tcp", addr, c.spec.ConnectTimeout()); {
+	case err == nil:
+		t.fail("DNS: a connection to %s was made", addr)
+	case !errors.Is(err, syscall.ECONNREFUSED):
+		t.fail("DNS: %s did not refuse the connection: %v", addr, err)
+	}
+}
+
+// proxyTunnels asks the proxy, which exchange reaches and place names, for a
+// tunnel to the provider host, which must be opened, and for each of the
+// policy's refusals, which must be refused, every answer signed for the policy.
+// A finding names the target and never quotes the answer.
+func (c *checker) proxyTunnels(t *tally, policy sandboxnet.Policy, place string, exchange func(request []byte) ([]byte, error)) string {
 	ask := func(target string, status int) {
-		head, err := es.Ask(at, sandboxnet.ProxyRequest(target), maxProxyHeadBytes, sandboxnet.ProxyCheckTimeout)
+		head, err := exchange(sandboxnet.ProxyRequest(target))
 		switch {
 		case err != nil:
 			t.fail("proxy: the tunnel to %s got no answer: %v", target, err)
@@ -268,7 +289,7 @@ func (c *checker) proxyTunnels(t *tally, policy sandboxnet.Policy, es EgressSyst
 		ask(target, 403)
 	}
 	return fmt.Sprintf("proxy: %s opened a tunnel to the provider host with the policy's signature and refused %d others",
-		at, len(refusals))
+		place, len(refusals))
 }
 
 // send sends one empty datagram to an address of the spec.

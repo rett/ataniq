@@ -31,6 +31,10 @@ import (
 // existing one-shot strict receiver and measurement checks on the inherited
 // gate. No other mode needs them or direct access to the underlying transport.
 //
+// Only forward_linux.go may import sandboxforward, the parent of the agent
+// under a network policy without a network device. It brings net and os/exec in,
+// which no file of the command may import itself.
+//
 // The pass-through file, passfds_linux.go, may also import sockpin and
 // startwire: two leaves over the standard library and golang.org/x/sys/unix
 // that start no process and use no net. sockpin is the one way a managed
@@ -54,6 +58,8 @@ const (
 	managedFile     = "managed_linux.go"
 	insideFile      = "inside_linux.go"
 	deliveryWire    = "ataniq/internal/leadsandbox/deliverywire"
+	forwardFile     = "forward_linux.go"
+	forwardPackage  = "ataniq/internal/sandboxforward"
 )
 
 // importAllowed is the one rule: whether the file named may import p.
@@ -74,6 +80,8 @@ func importAllowed(file, p string) bool {
 			return file == managedFile
 		case deliveryWire:
 			return file == insideFile
+		case forwardPackage:
+			return file == forwardFile
 		}
 		return false
 	case strings.Contains(first, "."):
@@ -187,6 +195,9 @@ func TestImportGuard(t *testing.T) {
 				if name == insideFile && p == deliveryWire {
 					continue
 				}
+				if name == forwardFile && p == forwardPackage {
+					continue
+				}
 				if strings.HasPrefix(p, "ataniq/") && !slices.Contains([]string{assert, profile, safefile}, p) {
 					t.Errorf("%s imports %s outside its inside-mode allowance", name, p)
 				}
@@ -240,6 +251,22 @@ func TestStrictProbeImports(t *testing.T) {
 	for _, p := range []string{wire + "/other", "ataniq/internal/leadsandbox/delivery", "ataniq/internal/leadsandbox/evidencelink"} {
 		if importAllowed("inside_linux.go", p) {
 			t.Errorf("inside_linux.go may import %s", p)
+		}
+	}
+}
+
+func TestForwarderImports(t *testing.T) {
+	if !importAllowed(forwardFile, forwardPackage) || !slices.Contains(importsOf(t, forwardFile), forwardPackage) {
+		t.Errorf("%s must use %s", forwardFile, forwardPackage)
+	}
+	for _, file := range []string{insideFile, managedFile, passThroughFile, "release_linux.go", "session_linux.go", "args.go", "other_linux.go"} {
+		if importAllowed(file, forwardPackage) {
+			t.Errorf("%s may import %s", file, forwardPackage)
+		}
+	}
+	for _, p := range []string{deliveryWire, "ataniq/internal/sockpin", "ataniq/internal/leadholder/sandboxstart", "net", "os/exec"} {
+		if importAllowed(forwardFile, p) {
+			t.Errorf("%s may import %s", forwardFile, p)
 		}
 	}
 }

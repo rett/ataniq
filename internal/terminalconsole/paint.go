@@ -85,6 +85,28 @@ func (p *painter) fill(r uv.Rectangle) {
 	}
 }
 
+// settle gives the cells of r that have no colour of their own the base colours,
+// and dims them all when dim is true.
+func (p *painter) settle(r uv.Rectangle, dim bool) {
+	for y := r.Min.Y; y < r.Max.Y; y++ {
+		for x := r.Min.X; x < r.Max.X; x++ {
+			c := p.buf.CellAt(x, y)
+			if c == nil {
+				continue
+			}
+			if c.Style.Fg == nil {
+				c.Style.Fg = p.pal.fg
+			}
+			if c.Style.Bg == nil {
+				c.Style.Bg = p.pal.bg
+			}
+			if dim {
+				c.Style.Attrs |= uv.AttrFaint
+			}
+		}
+	}
+}
+
 // text draws s from (x, y), at most maxw cells wide, and returns the width
 // drawn. A text that does not fit ends in an ellipsis. A cluster that an outer
 // terminal without mode 2027 would measure differently is drawn as a

@@ -37,6 +37,12 @@
 //     folder are 0700 folders of the caller's user. A tree whose .git names
 //     alternates (objects of another repository) is refused. The file
 //     .git/config is not parsed.
+//   - [CheckPlainFolder] is the same check for a workspace that is an ordinary
+//     folder of the user (see "The plain workspace folder").
+//   - [AddGitMeta] fills the git metadata folder for a repository that came into
+//     such a folder after the agent was made, by the rules of [Prepare], and
+//     [SetGitMetaAside] puts the folder away when the repository is gone. No
+//     agent runs at either time.
 //   - [CheckBindSources] takes the rows [ResolveSources] gave and walks, for
 //     each, to the path bubblewrap will bind, by handle and without following a
 //     link in any component (see below): a source below the state root from the
@@ -233,7 +239,8 @@
 // temporary sibling and no folder in the place, so [Check] refuses the start
 // (the folder is missing), and the next [Prepare] refuses the leftover with a
 // reason that names it ([ErrIncomplete]), never reusing it: remove it (nothing
-// in it is the lead's) and call [Prepare] again before the first run. [Check]
+// in it is the lead's) and call [Prepare] again before the first run. For a
+// plain workspace [Prepare] sets the leftover aside and builds anew. [Check]
 // makes sure on every start that the folder and its three entries
 // exist with the right types, modes and no link, and that info/exclude lists
 // every placeholder; what the lead does to the clone's own .git/config,
@@ -256,13 +263,35 @@
 // whether Qargi's flow verbs need to write git configuration (branch
 // tracking): qualification case S5 settles it.
 //
+// # The plain workspace folder
+//
+// With [profile.WorkspacePlain] the tree is a folder of the user, outside the
+// state root. The folder that holds it is looked up from the root of the file
+// system, in one lookup that follows no link, and the folder itself beneath that
+// handle, without a link and without crossing a mount point. Everything in it is
+// then beneath its own handle, as for a clone. [Check] and [Prepare] first look
+// at its place on real paths and at its .git: a .git folder needs the git
+// metadata folder in the inputs, no .git needs none, and a .git file, a link or
+// a commondir is refused. The copy of config and info is the one described
+// above, made once from the folder's own files, with an empty hooks folder; the
+// folder's own hooks stay as they are and do not run inside.
+//
+// Links in the folder are the agent's to make. No code here follows one: a
+// lookup beneath the handle refuses it, and a link in .git/info is not copied.
+//
+// The folder is the only one a lead writes that lies outside the state root, so
+// no rule about another lead's state covers it. The caller keeps every source
+// of every other lead, and every other lead's folder, out of it.
+//
 // # What the holder must do
 //
 // The package checks; the holder of the lead's launch (the probe command, the
 // harness, the runner) must make the checks mean something. Its obligations,
 // in order:
 //
-//  1. Call [CheckOwnClone] when the tree is made. Then call [Prepare], only
+//  1. Call [CheckOwnClone] when the tree is made. (For a plain folder call
+//     [CheckPlainFolder] instead, here and before [Check] at every start: the
+//     user can change the folder at any time.) Then call [Prepare], only
 //     before the lead's first run, with the statement that no lead has run.
 //     Prepare does not run [CheckOwnClone] itself. At every start after that
 //     call [Check], [ResolveSources] and [CheckBindSources], not [Prepare].

@@ -11,7 +11,10 @@ import (
 	"net"
 	"net/netip"
 	"os"
+	"slices"
 	"sort"
+	"strconv"
+	"strings"
 	"time"
 
 	"golang.org/x/sys/unix"
@@ -25,8 +28,8 @@ const DefaultMountInfoPath = "/proc/self/mountinfo"
 // HostSystem is the real System, for Linux. The zero value is ready to use.
 // It starts no process and creates no file. For assertion 12 it sends empty
 // datagrams, asks for vsock connections and opens and closes raw sockets. The
-// one way it sends bytes on a connection is Ask, which sends one request to a
-// loopback address only: the policy's egress proxy.
+// only ways it sends bytes on a connection are Ask, which sends one request to a
+// loopback address only, and AskSocket, which sends one to a Unix socket.
 type HostSystem struct {
 	// MountInfoPath overrides DefaultMountInfoPath (tests give a file).
 	MountInfoPath string
@@ -34,7 +37,7 @@ type HostSystem struct {
 
 var _ System = HostSystem{}
 
-var _ EgressSystem = HostSystem{}
+var _ SocketSystem = HostSystem{}
 
 // Lstat reports on the path without following a link.
 func (HostSystem) Lstat(path string) (FileInfo, error) {
@@ -237,12 +240,77 @@ func (HostSystem) Ask(addr netip.AddrPort, request []byte, limit int, timeout ti
 	if !addr.Addr().IsLoopback() {
 		return nil, errAskNotLoopback
 	}
+	return exchange("tcp", addr.String(), request, limit, timeout)
+}
+
+// errAskNotAbsolute is AskSocket's refusal of a path that is not absolute.
+var errAskNotAbsolute = errors.New("assert: ask: only the absolute path of a socket")
+
+// AskSocket is Ask over the Unix socket at an absolute path.
+func (HostSystem) AskSocket(path string, request []byte, limit int, timeout time.Duration) ([]byte, error) {
+	if !strings.HasPrefix(path, "/") {
+		return nil, errAskNotAbsolute
+	}
+	return exchange("unix", path, request, limit, timeout)
+}
+
+// TIOCSTINowhere makes one ioctl(2) with TIOCSTI on descriptor -1.
+func (HostSystem) TIOCSTINowhere() error {
+	if _, _, errno := unix.Syscall(unix.SYS_IOCTL, ^uintptr(0), unix.TIOCSTI, 0); errno != 0 {
+		return fmt.Errorf("assert: ioctl TIOCSTI on -1: %w", errno)
+	}
+	return nil
+}
+
+// Descriptors lists /proc/self/fd.
+func (HostSystem) Descriptors(limit int) ([]Descriptor, error) {
+	const dir = "/proc/self/fd"
+	f, err := os.Open(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	// One more for the descriptor of the folder itself, and one to see that
+	// there are too many.
+	names, err := f.Readdirnames(limit + 2)
+	if err != nil && err != io.EOF {
+		return nil, &fs.PathError{Op: "readdir", Path: dir, Err: err}
+	}
+	if len(names) > limit+1 {
+		return nil, fmt.Errorf("assert: list %s: %w (limit %d descriptors)", dir, ErrTooLarge, limit)
+	}
+	var out []Descriptor
+	for _, name := range names {
+		n, err := strconv.Atoi(name)
+		if err != nil {
+			return nil, fmt.Errorf("assert: list %s: an entry is not a number", dir)
+		}
+		if n == int(f.Fd()) {
+			continue
+		}
+		flags, err := unix.FcntlInt(uintptr(n), unix.F_GETFD, 0)
+		if err != nil {
+			return nil, fmt.Errorf("assert: descriptor %d: %w", n, err)
+		}
+		target, err := os.Readlink(dir + "/" + name)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Descriptor{Number: n, CloseOnExec: flags&unix.FD_CLOEXEC != 0, Target: target})
+	}
+	slices.SortFunc(out, func(a, b Descriptor) int { return a.Number - b.Number })
+	return out, nil
+}
+
+// exchange writes the request on a new connection and reads the head of the
+// answer, all before one deadline.
+func exchange(network, address string, request []byte, limit int, timeout time.Duration) ([]byte, error) {
 	if limit < 1 {
 		return nil, fmt.Errorf("assert: ask: the limit %d is not positive", limit)
 	}
 	deadline := time.Now().Add(timeout)
 	d := net.Dialer{Deadline: deadline}
-	conn, err := d.Dial("tcp", addr.String())
+	conn, err := d.Dial(network, address)
 	if err != nil {
 		return nil, err
 	}

@@ -51,6 +51,18 @@
 // each listed host is for, and what the list does not stop, is said beside
 // the list in provider_hosts.go.
 //
+// [PolicyProviderSocket] (provider-socket/1) has the same list of hosts and no
+// network device ([Policy.NoDevice]): the namespace has loopback only and no
+// pasta runs, so there are no pasta words. The proxy listens on a Unix socket
+// ([EgressSocketName]) whose folder is bound read-only at
+// [EgressSocketDirInside]. A forwarder inside listens on 127.0.0.1:NSPORT
+// ([EgressNSPort]) and connects each connection to that socket, so the
+// workload's HTTPS clients name the same [Policy.ProxyURL]. It has no port on
+// the host, so [CheckPortFloor] refuses it. Who can reach the socket on the
+// host is a matter of the folder's permissions, which this package does not
+// set or check. This package only says what the policy is: it starts no
+// forwarder and no proxy. Only a start of the one-machine mode selects it.
+//
 // The -T word follows passt(1) of pasta 2026_10_02.cba3570:
 //
 //	-T, --tcp-ns spec

@@ -1041,23 +1041,73 @@ AWK_HITS='
 END { if (bad || rc == "") print "rc bad"; else print "rc " rc }
 '
 
-# run_find WORDS: runs find with WORDS (one per line) and sets HITS to its hit
-# lines; status 1 when find failed.
+# run_find WORDS [POINTS]: runs find with WORDS (one per line) and sets HITS to
+# its hit lines; status 1 when find failed. POINTS are user-space mount points
+# (one per line) that the search does not enter. Root may be refused the look at
+# such a point itself, and find then ends with status 1: when that is its status
+# and each line it wrote to stderr is this refusal for one of POINTS, the search
+# did finish. After status 1, any other line or none is a failure, and so is every
+# status above 1.
 run_find() {
   _rf_ifs=$IFS
+  _rf_points=${2:-}
   IFS=$NL
   set -- $1
   IFS=$_rf_ifs
+  # stderr of find alone, then its status, go to _rf_err, the hits to
+  # descriptor 4.
   HITS=$({
-    find "$@" && _rf_r=0 || _rf_r=$?
-    printf 'rc %s\000' "$_rf_r"
-  } | tr -c '\000 -~' '?' | tr '\000' '\n' | awk -v rootp="$ROOTP" -v sample="$SAMPLE" -v rec="$L_RECORDINGS" "$AWK_HITS") || return 1
+    _rf_err=$({
+      {
+        find "$@" 2>&3 3>&- 4>&- && _rf_r=0 || _rf_r=$?
+        printf 'rc %s\n' "$_rf_r" >&3
+        printf 'rc %s\000' "$_rf_r"
+      } | tr -c '\000 -~' '?' | tr '\000' '\n' | awk -v rootp="$ROOTP" -v sample="$SAMPLE" -v rec="$L_RECORDINGS" "$AWK_HITS" >&4
+    } 3>&1) || exit 1
+    _rf_r=${_rf_err##*"$NL"}
+    case $_rf_err in
+      *"$NL"*) _rf_err=${_rf_err%"$NL"*} ;;
+      *) _rf_err='' ;;
+    esac
+    if [ "$_rf_r" = 'rc 1' ] && refused_points "$_rf_err" "$_rf_points"; then
+      echo points
+    else
+      if [ -n "$_rf_err" ]; then printf '%s\n' "$_rf_err" >&2; fi
+      echo errors
+    fi
+  } 4>&1) || return 1
+  _rf_say=${HITS##*"$NL"}
+  HITS=${HITS%"$NL"*}
   _rf_last=${HITS##*"$NL"}
   case $HITS in
     *"$NL"*) HITS=${HITS%"$NL"*} ;;
     *) HITS='' ;;
   esac
-  [ "$_rf_last" = 'rc 0' ]
+  case "$_rf_last $_rf_say" in
+    'rc 0 errors' | 'rc 1 points') return 0 ;;
+  esac
+  return 1
+}
+
+# refused_points ERR POINTS: ERR has a line, and each is find's refusal of one of
+# POINTS.
+refused_points() {
+  if [ -z "$1" ] || [ -z "$2" ]; then return 1; fi
+  _rp_l=''
+  while IFS= read -r _rp; do
+    [ -n "$_rp" ] || continue
+    _rp_l="${_rp_l}find: '$ROOTP$_rp': Permission denied$NL"
+  done <<EOF
+$2
+EOF
+  while IFS= read -r _rp; do
+    case "$NL$_rp_l" in
+      *"$NL$_rp$NL"*) ;;
+      *) return 1 ;;
+    esac
+  done <<EOF
+$1
+EOF
 }
 
 # esc_list LINES: ESC, each line with \ * ? [ and ] escaped, for find -path.
@@ -1214,7 +1264,11 @@ EOF
 
 search_one() {
   "$1_words" "$2" "$3" || return 1
-  run_find "$WORDS" || {
+  # The user-space mounts below this one, which the plan lists as skipped.
+  _so_points=$(printf '%s\n=\n%s\n' "$3" "$M_PLAN" | awk '
+    !s { if ($0 == "=") s = 1; else nest[$0] = 1; next }
+    /^skipped fuse(\.[^ ]*)? / { sub(/^skipped [^ ]* /, ""); if ($0 in nest) print }') || return 1
+  run_find "$WORDS" "$_so_points" || {
     fail foreign-files "the search of the mount $(printf '%s' "$2" | tr -c ' -~' '?') did not finish: nothing changed; run the plan again"
     return 1
   }
