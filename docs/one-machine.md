@@ -45,6 +45,9 @@ with `Shift` held if need be, and open it in your own browser. Copying by a key
 of the client is blocked. Take out any line breaks. Every agent has its own
 sign-in and never uses yours.
 
+The same screen offers an account that you pay by use: an API key account at the
+provider's console. Ataniq never sees a key.
+
 ## See and stop your agents
 
 ```sh
@@ -150,8 +153,8 @@ After an update of Ataniq the next start brings each agent up to date:
 
 > "notes" was made with another version of Ataniq and is up to date now.
 
-An agent that runs during the update goes on as before, but you may have to stop
-it before you can see it again:
+Stop an agent that ran during the update, and open it again once. Until then you
+may see:
 
 > the agent "notes" still runs with another version of Ataniq …: stop it with:
 > ataniq stop notes, and open it again
