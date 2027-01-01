@@ -26,7 +26,7 @@ ataniq new thesis ~/Documents/thesis
 ```
 
 Each start checks the sandbox first, which can take a minute. Then you type to
-the agent. Press `Ctrl+\`, and then one of these:
+the agent. Press `Ctrl+\`, then one of these:
 
 | Key | What it does |
 | --- | --- |
@@ -56,8 +56,7 @@ ataniq stop notes
 ```
 
 A stopped agent keeps its files and sign-in, and goes on with its last
-conversation when you open it. For a new one, also after a web page misled the
-agent:
+conversation when you open it. For a new one:
 
 ```sh
 ataniq open notes --fresh
@@ -91,7 +90,7 @@ At first this is off. You choose for each agent:
 | `ataniq access notes web on` | Search, and open every public website |
 | `ataniq access notes add example.org` | Open this website, also with the web off |
 
-Only exactly this name counts: `www.example.org` is another website.
+Only this exact name counts, not `www.example.org`.
 `ataniq access notes remove example.org` takes it away.
 
 A change counts from the next start. To see what `notes` may reach, or make an
@@ -107,7 +106,8 @@ it runs a command.
 
 **A web page can mislead an agent, and an agent that reaches the web can send out
 what is in its folder.** So give the web to an agent whose folder holds nothing
-secret, and use a second agent for the rest.
+secret, and use a second agent for the rest. After a page misled it, stop it, look
+at its files and begin a new conversation.
 
 Even with the web on, an agent opens only encrypted websites (https), and never
 reaches your computer itself or your home network. Two known limits: the public
@@ -118,7 +118,7 @@ addresses that you reach through a VPN or an office network.
 
 It can read and change everything in its folder, so keep secrets out. It sees the
 programs of your system, but none of your other files, SSH keys or windows. It
-may use half of the computer's memory.
+may use half of the memory.
 
 On the network it reaches the servers of its provider, and no others but
 [those you allow](#let-an-agent-use-the-web). The provider gets what the agent
@@ -155,7 +155,7 @@ After an update of Ataniq the next start brings each agent up to date:
 
 > "notes" was made with another version of Ataniq and is up to date now.
 
-Stop an agent that ran during the update, and open it again once. Until then you
+Stop an agent that ran during the update, and open it again. Until then you
 may see:
 
 > the agent "notes" still runs with another version of Ataniq …: stop it with:
@@ -190,7 +190,7 @@ The agent starts. See [what nobody promises](#what-nobody-promises).
 
 > the agent "notes" did not start, because …; nothing of it is left running.
 
-If the reason names check 12, see whether you are online. At another check, try
+If the reason names check 12, see whether you are online. At another, try
 once more, then report the whole message.
 
 > "notes" is already open in another window. This one shows it, and you cannot
@@ -205,14 +205,14 @@ Remove the agent and make a new one.
 ## Remove an agent
 
 If you signed in, first type `/logout` to the client, to end the sign-in at the
-provider too. Then:
+provider. Then:
 
 ```sh
 ataniq stop notes
 ataniq remove notes
 ```
 
-This deletes what Ataniq keeps for the agent, with its sign-in and its
+This deletes what Ataniq keeps for the agent, with its sign-in and
 conversations, once you have typed its name. The folder that it worked in stays.
 
 Remove your agents before you uninstall Ataniq with `sudo apt remove ataniq`.
