@@ -733,7 +733,14 @@ func (a *app) stop(ctx context.Context, name string) error {
 		return err
 	}
 	if loadErr != nil { // and ag is empty
-		ag, err = a.store.Places(name)
+		if ag, err = a.store.Places(name); err == nil {
+			var lock *os.File
+			if lock, err = a.lock(ctx, ag); err == nil {
+				defer lock.Close()
+			} else if errors.Is(err, errNoLock) {
+				err = nil // no other command can have it either
+			}
+		}
 	}
 	if err == nil {
 		err = a.settleStopped(ctx, ag)

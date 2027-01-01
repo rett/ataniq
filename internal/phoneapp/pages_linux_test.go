@@ -76,12 +76,20 @@ func TestState(t *testing.T) {
 	if got := shown.FindStringSubmatch(b.get("/?done=stopped").Body.String()); got == nil || got[1] != state("/") {
 		t.Errorf("the page says %v, the state is %s", got, state("/"))
 	}
+	// Otherwise the page would load itself again and again, under the finger on Allow.
+	agree := func(when, path string) {
+		t.Helper()
+		if got := shown.FindStringSubmatch(b.get(path).Body.String()); got == nil || got[1] != state(path) {
+			t.Errorf("%s: the page %s says %v, its state is %s", when, path, got, state(path))
+		}
+	}
 	old := state("/")
 	p, end, result := w.ask("notes", "Bash", `{"command":"true"}`)
 	if state("/") == old {
 		t.Error("a new question did not change the state")
 	}
 	old = state("/question/" + p.ID)
+	agree("open", "/question/"+p.ID)
 	w.pass(time.Hour)
 	w.ask("site", "Bash", `{"command":"true"}`)
 	if state("/question/"+p.ID) != old {
@@ -92,6 +100,7 @@ func TestState(t *testing.T) {
 	if state("/question/"+p.ID) == old {
 		t.Error("the end of the question did not change its page")
 	}
+	agree("ended", "/question/"+p.ID)
 }
 
 func TestQuestionPage(t *testing.T) {

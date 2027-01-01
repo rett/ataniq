@@ -610,6 +610,61 @@ func TestJobWithoutRunnerAndTimer(t *testing.T) {
 		m.write(settings, string(was))
 		settled(m, id)
 	})
+	// The next look at the jobs can be at work on the same run.
+	t.Run("the agent is damaged and another command has its lock", func(t *testing.T) {
+		m, id := at(t)
+		kill(m)
+		ag := m.agent("notes")
+		settings := ag.State + "/settings.json"
+		was, err := os.ReadFile(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.write(settings, "{}")
+		lock, err := m.app(nil, nil).lock(context.Background(), ag)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer lock.Close()
+		patient := m.lim.lock
+		m.lim.lock = 20 * time.Millisecond
+		s := m.ok("stop", "notes")
+		has(t, s.out, `"notes" is stopped`)
+		has(t, s.errout, "Waiting for it", `How the last job of "notes" ended cannot be recorded`, "try again when it is done")
+		if m.entry(id).Begun == nil {
+			t.Error("the run has its end, and another command had the lock")
+		}
+		lock.Close()
+		m.lim.lock = patient
+		m.ok("stop", "notes")
+		m.write(settings, string(was))
+		settled(m, id)
+	})
+	t.Run("the agent is damaged and has no lock", func(t *testing.T) {
+		m, id := at(t)
+		kill(m)
+		ag := m.agent("notes")
+		settings, file := ag.State+"/settings.json", ag.State+"/"+lockFile
+		was, err := os.ReadFile(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.write(settings, "{}")
+		if err := errors.Join(os.Remove(file), os.Mkdir(file, 0o700)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.app(nil, nil).lock(context.Background(), ag); !errors.Is(err, errNoLock) {
+			t.Fatalf("the lock gives %v, want %v", err, errNoLock)
+		}
+		if s := m.ok("stop", "notes"); s.errout != "" {
+			t.Errorf("it says %s", s.errout)
+		}
+		if err := os.Remove(file); err != nil {
+			t.Fatal(err)
+		}
+		m.write(settings, string(was))
+		settled(m, id)
+	})
 	t.Run("the jobs cannot be written", func(t *testing.T) {
 		m, id := at(t)
 		kill(m)

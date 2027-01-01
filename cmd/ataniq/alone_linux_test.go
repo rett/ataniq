@@ -580,6 +580,17 @@ func standinLooksForATrace(t *testing.T, bin, dir string) {
 			t.Fatal(err)
 		}
 	}
+	other := exec.Command("/bin/sh", "-c", "read nothing")
+	other.Env = []string{"OTHER=word-of-another-process"}
+	input, err := other.StdinPipe()
+	if err == nil {
+		err = other.Start()
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer other.Wait()
+	defer input.Close()
 	w := openWindow(t, t, []string{"STANDIN_SETTINGS=" + settings, "SOME=word-in-a-variable"},
 		"/usr/bin/env", "-C", root, filepath.Join(bin, standin))
 	standinID(t, w, answerLimit)
@@ -588,6 +599,7 @@ func standinLooksForATrace(t *testing.T, bin, dir string) {
 		{"word-in-a-variable", "found in the environment"},
 		{"word-in-a-file", "found in " + file},
 		{"word-in-no-place", "no trace"},
+		{"word-of-another-process", "no trace"},
 	} {
 		if got := w.ask(t, answerLimit, "trace "+root+" nothing "+backwards(tc.word)); got != tc.want {
 			t.Errorf("%s: %q, want %q", tc.word, got, tc.want)
@@ -632,6 +644,10 @@ func packageUnitsLeftAlone(t *testing.T, bin, dir string) {
 	runs("turned off", jobsTimer, false)
 	if err := sys.Stop(jobsTimer); err == nil {
 		t.Error("a call that the stand-in does not know is no error")
+	}
+	t.Setenv("HOME", dir)
+	if got, err := sys.Getenv("HOME"); got != dir || err != nil {
+		t.Errorf("the HOME of systemd is %q (%v), want %q", got, err, dir)
 	}
 	b, err := os.ReadFile(filepath.Join(stubs, "turned"))
 	if want := "enable " + jobsTimer + "\ndisable " + jobsTimer + "\ndisable " + phone + "\n"; string(b) != want {

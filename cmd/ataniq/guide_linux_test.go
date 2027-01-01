@@ -1,8 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
 	"errors"
+	"fmt"
+	"io"
+	"net"
 	"os"
 	"os/exec"
 	"regexp"
@@ -11,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"ataniq/internal/agentegress"
 	"ataniq/internal/leadholder/buildid"
 	"ataniq/internal/localask"
 	"ataniq/internal/localjobs"
@@ -219,6 +224,31 @@ func TestGuideTimes(t *testing.T) {
 	} {
 		if !is || !strings.Contains(text, says) {
 			t.Errorf("the guide does not say %q, or that is not so", says)
+		}
+	}
+}
+
+// The network helper refuses a longer question before the phone has it.
+func TestGuideLongestQuestion(t *testing.T) {
+	const says, most = "A question of more than 256 KiB does not come to the phone at all.", 256 << 10
+	if !strings.Contains(oneLine(readGuide(t, aloneFile).text), says) {
+		t.Errorf("the guide does not say %q", says)
+	}
+	m := newMachine(t)
+	address := strings.TrimPrefix(serveHelper(t, m.base+"/r", m.base+"/no-phone"), "http://")
+	for size, want := range map[int]string{most: "HTTP/1.1 200 ", most + 1: "HTTP/1.1 413 "} {
+		c, err := net.Dial("tcp", address)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer c.Close()
+		c.SetDeadline(time.Now().Add(20 * time.Second))
+		fmt.Fprintf(c, "POST %s HTTP/1.1\r\nHost: x\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n", agentegress.AskPath, size)
+		if size == most { // the other one is refused for its length alone
+			io.WriteString(c, strings.Repeat("x", size))
+		}
+		if got, err := bufio.NewReader(c).ReadString('\n'); !strings.HasPrefix(got, want) {
+			t.Errorf("a question of %d bytes gets %q (%v), want %q", size, got, err, want)
 		}
 	}
 }

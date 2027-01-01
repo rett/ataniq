@@ -39,7 +39,9 @@ import (
 // begin with "e2e-" and a random number. That user can have other agents, so
 // "ataniq" gets a stand-in for systemctl (testdata/systemctl) that answers each call
 // about ataniq-jobs.timer and ataniq-phone.service itself: "schedule NAME add" would
-// turn the timer on for the user's agents, and "remove" would turn it off.
+// turn the timer on for the user's agents, and "remove" would turn it off. It also
+// says that systemd has the HOME of the test, without which "remove" leaves the timer
+// on.
 //
 // The steps 9 to 14 are in alone_linux_test.go. They are an agent that works without a
 // window, and each has an agent of its own.

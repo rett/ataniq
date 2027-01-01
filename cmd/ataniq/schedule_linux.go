@@ -249,22 +249,43 @@ func (a *app) addJob(ag localagent.Agent, j localjobs.Job) error {
 	return nil
 }
 
+const stateHome = "XDG_STATE_HOME"
+
+// stateFolders are the folders below which this command and the service of the timer
+// look for jobs. An error means that the second is not known.
+func (a *app) stateFolders() (here, there string, err error) {
+	below := func(state, home string) string {
+		if !path.IsAbs(state) { // which counts as unset
+			return path.Join(home, ".local/state")
+		}
+		return path.Clean(state)
+	}
+	here = below(a.getenv(stateHome), a.getenv("HOME"))
+	state, err := a.units.Getenv(stateHome)
+	if err != nil {
+		return here, "", err
+	}
+	home := ""
+	if !path.IsAbs(state) {
+		if home, err = a.units.Getenv("HOME"); err == nil && !path.IsAbs(home) {
+			err = errors.New("it has no HOME")
+		}
+	}
+	return here, below(state, home), err
+}
+
 // sayOtherState warns when the timer's service would look for the jobs in another
 // place than this command, and so never find one.
 func (a *app) sayOtherState() {
-	const name = "XDG_STATE_HOME"
-	here := a.getenv(name)
-	there, err := a.units.Getenv(name)
-	usual := path.Join(a.getenv("HOME"), ".local/state")
-	same := func(p string) string {
-		if !path.IsAbs(p) { // which counts as unset
-			return usual
-		}
-		return path.Clean(p)
+	here, there, err := a.stateFolders()
+	if err != nil || here == there {
+		return
 	}
-	if err == nil && same(here) != same(there) {
-		fmt.Fprintf(a.out, "It will not start by itself yet, because %s in this shell is not that of your systemd. Put this line into a file in ~/.config/environment.d, such as ataniq.conf, and restart the computer: %s=%s\n", name, name, printable(same(here)))
+	if home, err := a.units.Getenv("HOME"); err == nil && path.Clean(home) != path.Clean(a.getenv("HOME")) {
+		fmt.Fprintf(a.out, "It will not start by itself, because HOME in this shell is not that of your systemd, which looks for jobs in %s.\n", printable(there))
+		return
 	}
+	fmt.Fprintf(a.out, "It will not start by itself yet, because %s in this shell is not that of your systemd. Put this line into a file in ~/.config/environment.d, such as ataniq.conf, and restart the computer: %s=%s\n", stateHome, stateHome, printable(here))
 }
 
 // anyJobs says that an agent has a job. What cannot be read counts as one.
@@ -276,9 +297,18 @@ func anyJobs(jobs *localjobs.Store) bool {
 	})
 }
 
-// letSleep turns the timer off when no agent has a job any more.
+// letSleep turns the timer off when no agent has a job any more. A timer whose
+// service looks in another folder stays on: there can be jobs that are not seen here.
 func (a *app) letSleep(jobs *localjobs.Store) {
 	if anyJobs(jobs) {
+		return
+	}
+	switch here, there, err := a.stateFolders(); {
+	case err != nil:
+		fmt.Fprintf(a.out, "%s is left as it is, because your systemd does not say where it looks for jobs (%s).\n", jobsTimer, visible(err.Error(), ""))
+		return
+	case here != there:
+		fmt.Fprintf(a.out, "%s is left as it is, because it looks for jobs in another folder, %s.\n", jobsTimer, printable(there))
 		return
 	}
 	if err := a.units.Disable(jobsTimer); err != nil {

@@ -54,7 +54,8 @@ What to know:
 
 - An answer never widens what the agent can reach.
 - The phone shows at most 64 KiB of text for a question. To a longer one you can
-  only say no, and the agent hears that it can do it in smaller parts.
+  only say no, and the agent hears that it can do it in smaller parts. A question
+  of more than 256 KiB does not come to the phone at all.
 - Notices go through the phone's maker (Apple, Google or Mozilla). It learns the
   address, but never the question.
 - No agent reaches the phone's address by its name, also with the web on. But with
