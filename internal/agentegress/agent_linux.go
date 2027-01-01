@@ -31,8 +31,18 @@ type Config struct {
 	// egressproxy.Config: the EgressSignature of the network policy that Hosts
 	// come from. It has no default.
 	Signature string
+	// APIHost is the one host of the provider route, as an exact DNS name. The
+	// route asks nothing of Hosts and adds nothing to it. It exists only with
+	// both APIHost and APIKey.
+	APIHost string
+	// APIKey returns the key for APIHost, without a line end. Each request calls
+	// it, also several at once. Its error is not shown to anyone.
+	APIKey func() (string, error)
 	// Log takes the agent's journal lines, one at a time.
 	Log func(line string)
+
+	// Tests change the provider route with it.
+	tuneProvider func(*provider)
 }
 
 // Agent is one agent's listening socket and proxy.
@@ -54,6 +64,14 @@ func Listen(c Config) (*Agent, error) { return listen(c, NewDialer(), peerUID) }
 
 func listen(c Config, d egressproxy.Dialer, peer func(net.Conn) (uint32, error)) (*Agent, error) {
 	self := uint32(os.Geteuid())
+	var plain func(context.Context, *egressproxy.PlainConn)
+	if c.APIHost != "" || c.APIKey != nil {
+		p, err := newProvider(c, d)
+		if err != nil {
+			return nil, err
+		}
+		plain = p.serve
+	}
 	server, err := egressproxy.New(egressproxy.Config{
 		Hosts:     c.Hosts,
 		AnyName:   c.AnyName,
@@ -76,6 +94,7 @@ func listen(c Config, d egressproxy.Dialer, peer func(net.Conn) (uint32, error))
 			}
 			return self, nil
 		},
+		Plain: plain,
 	})
 	if err != nil {
 		return nil, err
