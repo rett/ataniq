@@ -40,6 +40,10 @@ func publicName(h string) bool {
 	return !specialEnds[last]
 }
 
+// PublicName tells whether h is an exact lower-case DNS name of a public host,
+// as AnyName lets it pass.
+func PublicName(h string) bool { return publicName(h) }
+
 // SpecialEnds are the last labels that a listed host must not have either. The
 // proxy does not ask this for a listed host, so the maker of the list does.
 func SpecialEnds() []string { return slices.Sorted(maps.Keys(specialEnds)) }
