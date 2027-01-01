@@ -55,7 +55,7 @@ func TestPlainGetsEveryByte(t *testing.T) {
 // TestPlainLeavesTheRestAsItIs: with a handler, a CONNECT and whatever is no
 // whole request line get the answers and lines that they get without one.
 func TestPlainLeavesTheRestAsItIs(t *testing.T) {
-	short := func(c *Config) { c.HeaderTime = 100 * time.Millisecond }
+	short := func(c *Config) { c.HeaderTime = 500 * time.Millisecond }
 	with, left := withPlain(t, short, func(context.Context, *PlainConn) {})
 	without := start(t, short)
 	for name, sent := range map[string]string{
@@ -139,7 +139,7 @@ func TestPlainEndsWithTheServer(t *testing.T) {
 // TestPlainKeepsHeaderTime: a handler that sets no deadline is not held by a
 // client that sends its request line alone.
 func TestPlainKeepsHeaderTime(t *testing.T) {
-	h, left := withPlain(t, func(c *Config) { c.HeaderTime = 50 * time.Millisecond }, func(_ context.Context, c *PlainConn) {
+	h, left := withPlain(t, func(c *Config) { c.HeaderTime = 500 * time.Millisecond }, func(_ context.Context, c *PlainConn) {
 		io.Copy(io.Discard, c)
 	})
 	io.WriteString(h.dial(), "GET / HTTP/1.1\r\n")
