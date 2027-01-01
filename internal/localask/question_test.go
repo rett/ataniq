@@ -219,7 +219,7 @@ func TestLines(t *testing.T) {
 	// The second command only looks like the first one.
 	a := parse(t, hook("Bash", object1("command", "echo a\nrm b")))
 	b := parse(t, hook("Bash", object1("command", `echo a\nrm b`)))
-	if !slices.Equal(a.Fields[0].Lines, []string{`echo a\n`, "rm b"}) || a.summary != `echo a\nrm b` || !a.Escaped {
+	if !slices.Equal(a.Fields[0].Lines, []string{"echo a", "rm b"}) || a.summary != `echo a\nrm b` || a.Escaped {
 		t.Errorf("line feed: %+v", a)
 	}
 	if !slices.Equal(b.Fields[0].Lines, []string{`echo a\\nrm b`}) || !b.Escaped {
@@ -254,11 +254,82 @@ func TestEdges(t *testing.T) {
 	}
 }
 
+// A line feed ends a line and is no reason for a warning. Everything else that
+// ends or moves a line keeps its mark, also a carriage return before a line feed.
+func TestLineEnds(t *testing.T) {
+	for _, c := range []struct {
+		in      string
+		lines   []string
+		escaped bool
+		summary string
+	}{
+		{"a\nb", []string{"a", "b"}, false, `a\nb`},
+		{"a\r\nb\r\n", []string{`a\r`, `b\r`, ""}, true, `a\r\nb\r\n`},
+		// A shell takes the carriage return as a part of the folder's name.
+		{"cd build\r\nrm -rf x", []string{`cd build\r`, "rm -rf x"}, true, `cd build\r\nrm -rf x`},
+		{"a\n\n\n\nb", []string{"a", "", "", "", "b"}, false, `a\n\n\n\nb`},
+		{"\n", []string{"", ""}, false, `\n`},
+		{"a\n  b", []string{"a", "  b"}, false, `a\n  b`},
+		{"a\rb", []string{`a\rb`}, true, `a\rb`},
+		{"a\r", []string{`a\r`}, true, `a\r`},
+		{"a\r\r\nb", []string{`a\r\r`, "b"}, true, `a\r\r\nb`},
+		{"a\n\rb", []string{"a", `\rb`}, true, `a\n\rb`},
+		{"a\tb\nc", []string{`a\tb`, "c"}, true, `a\tb\nc`},
+		{"a\vb\fc", []string{`a\x0bb\x0cc`}, true, `a\x0bb\x0cc`},
+		{"a\u2028b\u2029c\u0085d", []string{`a\u{2028}b\u{2029}c\u{85}d`}, true, `a\u{2028}b\u{2029}c\u{85}d`},
+		// Blanks at the end of a line are marked, in the middle they are not.
+		{"a  b \\ \nc", []string{`a  b \\\x20`, "c"}, true, `a  b \\ \nc`},
+		{"a \r\nc", []string{`a \r`, "c"}, true, `a \r\nc`},
+		{"a\n   \nb", []string{"a", `\x20\x20\x20`, "b"}, true, `a\n   \nb`},
+		{"a \rb", []string{`a \rb`}, true, `a \rb`},
+		// A mark that would join what is before it does not start a line.
+		{"a\n\u0301b", []string{"a", `\u{301}b`}, true, "a\\n\u0301b"},
+		// Text that looks like the marks of a page is only text.
+		{"a\n2. rm b\n20 empty lines", []string{"a", "2. rm b", "20 empty lines"}, false, `a\n2. rm b\n20 empty lines`},
+		{`a\nb`, []string{`a\\nb`}, true, `a\\nb`},
+	} {
+		q := parse(t, hook("Bash", object1("command", c.in)))
+		if got := q.Fields[0].Lines; !slices.Equal(got, c.lines) || q.Escaped != c.escaped || q.summary != c.summary {
+			t.Errorf("%q: lines %q, escaped %v, summary %q", c.in, got, q.Escaped, q.summary)
+		}
+	}
+
+	// Inside a nested string a line ends too, and blanks before the end are
+	// marked. Blanks before the closing quote can be seen.
+	q := parse(t, hook("x", `{"a":["b \n c \r\nd "]}`))
+	if got := q.Fields[0].Lines; !slices.Equal(got, []string{`["b\x20`, ` c \r`, `d "]`}) || !q.Escaped {
+		t.Errorf("nested: %q, escaped %v", got, q.Escaped)
+	}
+	q = parse(t, hook("x", `{"a":["b\nc "]}`))
+	if got := q.Fields[0].Lines; !slices.Equal(got, []string{`["b`, `c "]`}) || q.Escaped {
+		t.Errorf("nested, plain: %q, escaped %v", got, q.Escaped)
+	}
+}
+
+// Every line feed costs one byte of the limit. Blanks that are only text take
+// no long look ahead.
+func TestLineLimit(t *testing.T) {
+	fixed := len("Bash") + len("/work") + len("command")
+	for extra, cut := range []bool{false, true} {
+		q := parse(t, hook("Bash", object1("command", strings.Repeat("\n", MaxShown-fixed+extra))))
+		if n := len(q.Fields[0].Lines); q.Cut != cut || q.Escaped || n != MaxShown-fixed+1 {
+			t.Errorf("%d over: cut %v, %d lines", extra, q.Cut, n)
+		}
+		if len(q.summary) > maxSummary+len("…") || !strings.HasSuffix(q.summary, "…") {
+			t.Errorf("summary = %q", q.summary)
+		}
+	}
+	q := parse(t, hook("Bash", object1("command", "a"+strings.Repeat(" ", MaxInput/2)+"b")))
+	if !q.Cut || q.Escaped {
+		t.Errorf("a long run of blanks: cut %v, escaped %v", q.Cut, q.Escaped)
+	}
+}
+
 // The shown command holds the whole command: it can be turned back.
 func TestCommandIsWhole(t *testing.T) {
 	in := "cat <<'E' > a.txt\n\tx \\n \u202egnp.exe\u2066\n\n \u00e9\u4e2d\nE\n"
 	q := parse(t, hook("Bash", object1("command", in)))
-	back, err := leadtext.Unescape(strings.Join(q.Fields[0].Lines, ""))
+	back, err := leadtext.Unescape(strings.Join(q.Fields[0].Lines, "\n"))
 	if err != nil || back != in || q.Cut {
 		t.Errorf("back = %q, %v", back, err)
 	}
@@ -316,7 +387,7 @@ func TestShownLimit(t *testing.T) {
 }
 
 func TestFileTool(t *testing.T) {
-	long := strings.Repeat("\n", MaxShown-100)
+	long := strings.Repeat("\n", MaxShown)
 	q := parse(t, hook("Write", `{"content":`+string(must(json.Marshal(long)))+`,"mode":"x","file_path":"a/b.txt"}`))
 	if q.Cut || q.summary != "a/b.txt" || len(q.Fields) != 3 ||
 		q.Fields[0].Name != "file_path" || q.Fields[0].Lines[0] != "a/b.txt" ||

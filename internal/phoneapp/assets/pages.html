@@ -25,11 +25,13 @@
 
 {{define "text"}}{{range parts .}}{{if .Mark}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}{{end}}
 
+{{define "lines"}}{{if .One}}<div class="line">{{template "text" (index .Rows 0).Text}}</div>{{else}}<ol class="lines{{if .Wide}} wide{{end}}">{{range .Rows}}{{if .Empty}}<li class="gap" value="{{.N}}">{{.Empty}} empty lines</li>{{else}}<li class="line" value="{{.N}}">{{template "text" .Text}}</li>{{end}}{{end}}{{if .More}}<li class="gap">More lines</li>{{end}}</ol>{{end}}{{end}}
+
 {{define "home"}}<div data-live>
 <h1>Questions</h1>
 {{range .Data.Questions}}<a class="card" href="/question/{{.ID}}">
 <span class="row"><strong>{{.Agent}}</strong><span>{{.Left}}</span></span>
-<span class="agent short"><strong>{{want .Tool}}</strong> <span class="raw">{{template "text" .Tool}}</span>{{with .Start}}<br>{{template "text" .}}{{end}}</span>
+<div class="agent short"><strong>{{want .Tool}}</strong> <span class="raw">{{template "text" .Tool}}</span>{{if .Start.Rows}}{{template "lines" .Start}}{{end}}</div>
 </a>
 {{else}}<p class="quiet">No question waits.</p>
 {{end}}
@@ -75,7 +77,7 @@
 {{with .Folder}}<h3>Folder</h3><div class="line">{{template "text" .}}</div>
 {{end}}{{range .Fields}}<h3>{{with fieldWords .Name}}{{.}} {{end}}<span class="raw">{{template "text" .Name}}</span></h3>
 {{if .NotShown}}<div class="line"><mark>{{.NotShown}} bytes are not shown here</mark></div>
-{{else}}{{range .Lines}}<div class="line">{{template "text" .}}</div>{{end}}
+{{else}}{{template "lines" (number .Lines)}}
 {{end}}{{end}}{{if .Cut}}<div class="line"><mark>The rest is not shown</mark></div>
 {{end}}</div>
 <p id="end" class="quiet">End of the text</p>

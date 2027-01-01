@@ -38,8 +38,9 @@ type Question struct {
 	Folder string // where the client works, empty if it did not say
 	Fields []Field
 
-	// Escaped says that a character is shown as an escape: \n, \t, \r, \xNN,
-	// \u{HEX}, \\ for a backslash, or \" for a quote inside a nested string.
+	// Escaped says that a character is shown as an escape: \t, \r, \xNN,
+	// \u{HEX}, \\ for a backslash, \" for a quote inside a nested string, or \n
+	// for a line feed in the tool's name, the folder or a field's name.
 	Escaped bool
 	// Cut says that the text is over MaxShown and ends early. Such a question
 	// cannot be allowed.
@@ -51,7 +52,9 @@ type Question struct {
 // Field is one input of the tool.
 type Field struct {
 	Name string
-	// Lines is the value. A line that ended with a line feed shows it as \n.
+	// Lines is the value, split at each line feed, which is not shown. A
+	// carriage return is shown, also before a line feed: a shell takes it as
+	// part of the command.
 	Lines []string
 	// NotShown is the size in bytes of a value that is left out, or 0. Only a
 	// known file tool has one, and never for the path.
@@ -189,9 +192,9 @@ func newQuestion(tool, folder string, input object) Question {
 	}
 	q.Escaped, q.Cut = t.escaped, t.cut
 	if len(input) > 0 {
-		s := text{left: maxSummary}
+		s := text{left: maxSummary, flat: true}
 		s.value(input[0].value)
-		q.summary = strings.ReplaceAll(s.String(), "\n", "")
+		q.summary = s.String()
 		if s.cut {
 			q.summary += "…"
 		}

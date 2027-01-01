@@ -127,6 +127,27 @@ a { color: var(--link); }
 }
 .line { min-height: 1.5em; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.9rem; }
 .short { display: block; margin-top: 8px; font-size: 0.9rem; }
+
+/* Text of an agent is read sign by sign: no two of them are drawn as one. This
+   stands after .raw, whose font shorthand would turn ligatures on again. */
+.agent, .agent * { font-variant-ligatures: none; }
+
+/* The lines of a value that has two or more. A number marks where a line of the
+   agent starts, and a long one that wraps gets none. No text of an agent gets
+   left of the rule. */
+.lines { margin: 0; padding: 0 0 0 2.2rem; white-space: normal; }
+.lines.wide { padding-left: 3.6rem; }
+.lines li { padding-left: 8px; border-left: 1px solid var(--bubble-line); }
+.lines li::marker { color: var(--muted); font-size: 0.8em; font-variant-numeric: tabular-nums; }
+/* A note of the app, in the app's own colours and type. */
+.lines .gap {
+  background: var(--panel);
+  color: var(--muted);
+  font: italic 0.85rem/1.8 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  list-style: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
 summary { cursor: pointer; }
 details:not([open]) summary::after { content: " Show all"; color: var(--link); font-weight: 700; }
 #end { margin-top: 8px; }

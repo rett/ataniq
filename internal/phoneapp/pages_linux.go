@@ -17,6 +17,8 @@ import (
 const (
 	maxResults = 10
 	maxStart   = 160 // characters of a text in a list
+	maxRows    = 3   // rows of a question in a list
+	manyEmpty  = 3   // empty lines in a row that the page counts instead
 	stopWait   = 20 * time.Second
 )
 
@@ -57,6 +59,63 @@ func start(s string) string {
 	return s
 }
 
+// row is a line of a field, or a run of empty lines.
+type row struct {
+	N     int    // the number of the line, or of the first line of the run
+	Text  string // the agent's
+	Empty int    // how many lines the run has, 0 for a line
+}
+
+// numbered is a field as the page shows it. The numbers stand left of the text
+// of the agent, so that the end of a line and a wrap look different.
+type numbered struct {
+	Rows []row
+	One  bool // the field is one line, which gets no number
+	Wide bool // a number has three digits or more
+	More bool // the rows are only the first ones
+}
+
+func number(lines []string) numbered {
+	v := numbered{One: len(lines) == 1}
+	for i := 0; i < len(lines); i++ {
+		end := i
+		for end < len(lines) && lines[end] == "" {
+			end++
+		}
+		if end-i >= manyEmpty {
+			v.Rows = append(v.Rows, row{N: i + 1, Empty: end - i})
+			i = end - 1
+			continue
+		}
+		v.Rows = append(v.Rows, row{N: i + 1, Text: lines[i]})
+	}
+	v.Wide = len(v.Rows) > 0 && v.Rows[len(v.Rows)-1].N > 99
+	return v
+}
+
+// preview is the beginning of a field for the list of questions.
+func preview(lines []string) numbered {
+	if len(lines) == 1 && lines[0] == "" {
+		return numbered{}
+	}
+	v := number(lines)
+	room := maxStart
+	for i := range v.Rows {
+		r := []rune(v.Rows[i].Text)
+		if i == maxRows || room == 0 && len(r) > 0 {
+			v.Rows, v.More = v.Rows[:i], true
+			break
+		}
+		if len(r) > room {
+			v.Rows[i].Text = string(r[:room]) + "…"
+			v.Rows, v.More = v.Rows[:i+1], i+1 < len(v.Rows)
+			break
+		}
+		room -= len(r)
+	}
+	return v
+}
+
 // wants says in plain words what a question is about. The names are those of the
 // client's own tools, and they come from the agent: the words only help to read a
 // question, and the answer is for the whole text below them.
@@ -89,7 +148,8 @@ var fieldWords = map[string]string{
 }
 
 type questionRow struct {
-	ID, Agent, Tool, Start, Left string
+	ID, Agent, Tool, Left string
+	Start                 numbered
 }
 
 type agentRow struct {
@@ -117,7 +177,7 @@ func (a *App) home(w http.ResponseWriter, r *http.Request, _ session) {
 	for _, p := range a.cfg.Questions.List() {
 		row := questionRow{ID: p.ID, Agent: p.Agent, Tool: p.Tool, Left: left(p.Ends.Sub(now))}
 		if len(p.Fields) > 0 {
-			row.Start = start(strings.Join(p.Fields[0].Lines, " "))
+			row.Start = preview(p.Fields[0].Lines)
 		}
 		v.Questions = append(v.Questions, row)
 	}
