@@ -137,13 +137,9 @@ Most refusals say what to do. Below, … stands for varying words.
 
 > … is version … of the client, and Ataniq needs version 2.1.351 or newer.
 
-Install a newer one and put its folder first in your `PATH`.
-
 > … is not version … of the client, although it says so.
 
 > … does not say which version of the client it is, so it may be another program
-
-Install the client again from its provider.
 
 > the folder … is the home folder itself: choose a folder in it
 
@@ -164,8 +160,6 @@ whole message.
 > type here.
 
 > the systemd of your login does not answer …
-
-Log in to the computer, not with `su` or `sudo`.
 
 > … it is not what Ataniq wrote
 
