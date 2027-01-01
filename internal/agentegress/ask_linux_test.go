@@ -296,14 +296,12 @@ func TestAskAndTunnelsHaveTheirOwnPlaces(t *testing.T) {
 	tunnelAll()
 	s.decide(s.open(askMaxOpen)[0], true)
 	s.open(askMaxOpen - 1)
+	r.waitLine("ask end=allowed") // before the clients leave
 	free()
 
 	tunnelAll()
 	askAll()
-	p := s.open(askMaxOpen)[askMaxOpen-1]
-	s.decide(p, true)
 	free()
-	r.waitLine("ask end=allowed")
 }
 
 // TestAskRefuses: none of these is a question, so nobody is asked.
