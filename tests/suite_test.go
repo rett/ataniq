@@ -13,6 +13,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -329,6 +330,104 @@ func TestSuiteGroups(t *testing.T) {
 	for _, name := range suiteMakeNames {
 		if rules := managedBuildRuleLines(mk, name); !slices.Equal(rules, []string{name + ": doctor"}) {
 			t.Errorf("the rules of %s are %q, want doctor as its sole prerequisite", name, rules)
+		}
+	}
+}
+
+// TestSuiteQuick: make quick runs doctor, the quick tests of ./tests/ and every
+// package of the group code with the patched ones, and nothing that judges a
+// push or a release uses it, because it takes results from Go's test cache.
+func TestSuiteQuick(t *testing.T) {
+	mk := readFile(t, filepath.Join(root(t), "Makefile"))
+	if rules := managedBuildRuleLines(mk, "quick"); !slices.Equal(rules, []string{"quick: doctor"}) {
+		t.Errorf("the rules of quick are %q, want doctor as its sole prerequisite", rules)
+	}
+	if !managedBuildPhonyHas(mk, "quick") {
+		t.Error("quick is not phony")
+	}
+	path := os.Getenv("PATH")
+	lines := suiteMakeDry(t, path, "quick")
+	if len(lines) != 4 || lines[0] != suiteDoctorLine {
+		t.Fatalf("make quick runs %q, want doctor and three go tests", lines)
+	}
+	test := "sh scripts/go-tool.sh test -timeout=" + suiteTimeout + " "
+	expr, ok := strings.CutPrefix(lines[1], test+"./tests/ -run ")
+	if !ok {
+		t.Fatalf("make quick runs %q second, want a run of ./tests/", lines[1])
+	}
+	re, err := regexp.Compile(strings.Trim(expr, "'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := suiteTestNames(t)
+	for _, want := range []string{"TestRepositoryDocumentationLinks", "TestSuiteGroups", "TestSuiteQuick"} {
+		if !slices.Contains(names, want) || !re.MatchString(want) {
+			t.Errorf("make quick does not run %s", want)
+		}
+	}
+
+	var code []string
+	for _, g := range suiteList(t) {
+		if g.name == "code" {
+			for _, field := range strings.Fields(g.command) {
+				if strings.HasPrefix(field, "./") {
+					code = append(code, field)
+				}
+			}
+		}
+	}
+	patched := suiteMakeDry(t, path, "test-patched")
+	tail := strings.Fields(patched[len(patched)-1])
+	at := slices.IndexFunc(tail, func(f string) bool { return strings.HasPrefix(f, "github.com/") })
+	if len(code) == 0 || at < 0 {
+		t.Fatalf("the group code names %q, make test-patched runs %q", code, patched)
+	}
+	if want := test + strings.Join(append(code, tail[at:]...), " "); lines[3] != want {
+		t.Errorf("make quick runs %q last, want %q", lines[3], want)
+	}
+
+	// The cache does not see what a go command started by a test reads. The
+	// list is kept by hand; held here are the packages that start "go" by that
+	// name and those that build the fixtures of buildtagstest.
+	fresh, ok := strings.CutPrefix(lines[2], strings.Replace(test, "test ", "test -count=1 ", 1))
+	if !ok {
+		t.Fatalf("make quick runs %q third, want a run with -count=1", lines[2])
+	}
+	goCommand := regexp.MustCompile(`exec\.Command(Context)?\((ctx, )?"go"|buildtagstest\.Fixtures\(`)
+	var want []string
+	for _, pattern := range code {
+		top := strings.TrimSuffix(pattern, "/...")
+		err := filepath.WalkDir(filepath.Join(root(t), top), func(name string, d fs.DirEntry, err error) error {
+			if d != nil && d.IsDir() && strings.HasPrefix(d.Name(), ".settlement-") {
+				return fs.SkipDir // made and removed by tests that run beside this one
+			}
+			if err != nil || d.IsDir() || !strings.HasSuffix(name, "_test.go") {
+				return err
+			}
+			if goCommand.MatchString(readFile(t, name)) {
+				dir, err := filepath.Rel(root(t), filepath.Dir(name))
+				want = append(want, "./"+dir+"/")
+				return err
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := strings.Fields(fresh)
+	if len(want) == 0 {
+		t.Error("no test of code starts go")
+	}
+	for _, pkg := range want {
+		if !slices.Contains(got, pkg) {
+			t.Errorf("make quick runs %q without the cache, and not %s, whose tests start go", got, pkg)
+		}
+	}
+
+	for _, name := range []string{".github/workflows/test.yml", "scripts/suite.sh"} {
+		if strings.Contains(readFile(t, filepath.Join(root(t), name)), "make quick") {
+			t.Errorf("%s uses make quick, which takes results from the test cache", name)
 		}
 	}
 }
