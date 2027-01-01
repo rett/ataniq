@@ -103,8 +103,8 @@ Keep no socket file in the folder: the agent could talk to its program.
 
 ## Updates
 
-An agent runs a copy of the client. When yours is newer, the next start brings
-the agent to your version, and never back to an older one.
+When your client is newer than the agent's, the next start gives the agent a copy
+of yours:
 
 > "notes" uses version … of the client now, as you do.
 
@@ -152,9 +152,8 @@ The agent starts. See [what nobody promises](#what-nobody-promises).
 
 > the agent "notes" did not start, because …; nothing of it is left running.
 
-If the reason names check 12, see whether you are online: a start needs the
-provider. At another check the agent never ran: try once more, then report the
-whole message.
+If the reason names check 12, see whether you are online. At another check, try
+once more, then report the whole message.
 
 > "notes" is already open in another window. This one shows it, and you cannot
 > type here.
@@ -163,8 +162,7 @@ whole message.
 
 > … it is not what Ataniq wrote
 
-A file that Ataniq keeps for the agent was changed. Remove the agent and make a
-new one.
+Remove the agent and make a new one.
 
 ## Remove an agent
 
