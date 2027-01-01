@@ -1,0 +1,269 @@
+package phoneapp
+
+import (
+	"context"
+	"errors"
+	"html"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"ataniq/internal/localask"
+	"ataniq/internal/localjobs"
+)
+
+func has(t *testing.T, page string, words ...string) {
+	t.Helper()
+	for _, s := range words {
+		if !strings.Contains(page, s) {
+			t.Errorf("the page does not have %q:\n%s", s, page)
+		}
+	}
+}
+
+func hasNot(t *testing.T, page string, words ...string) {
+	t.Helper()
+	for _, s := range words {
+		if strings.Contains(page, s) {
+			t.Errorf("the page has %q:\n%s", s, page)
+		}
+	}
+}
+
+func TestHome(t *testing.T) {
+	w := newWorld(t, nil)
+	b, _ := w.signedIn()
+	has(t, b.get("/").Body.String(), "No question waits.", "No job has run yet.", "working on a job", "Read inbox/ and write today.md", "Stop site")
+	hasNot(t, b.get("/").Body.String(), "Stop books", `id="notices"`)
+
+	w.ask("notes", "Bash", `{"command":"echo `+strings.Repeat("long ", 100)+`THE-END"}`)
+	w.agents.results = []Result{
+		{"notes", localjobs.Run{End: w.now, Outcome: localjobs.Done, Text: "First <b>line</b>.\nSecond \u202eline."}},
+		{"site", localjobs.Run{End: w.now.Add(-48 * time.Hour), Outcome: localjobs.TimeLimit}},
+	}
+	page := b.get("/").Body.String()
+	has(t, page, "12 h left", "echo long", "…", "First &lt;b&gt;line&lt;/b&gt;.", `<mark>\u{202E}</mark>`, `class="bad">time limit`)
+	hasNot(t, page, "THE-END", "<b>", "\u202e")
+	if q, a, r := strings.Index(page, "Questions"), strings.Index(page, ">Agents"), strings.Index(page, "Last results"); q > a || a > r {
+		t.Error("the questions are not first")
+	}
+	w.pass(11*time.Hour + 30*time.Minute)
+	has(t, b.get("/").Body.String(), "30 min left")
+
+	w.agents.err = errors.New("no answer")
+	has(t, b.get("/").Body.String(), "The agents cannot be read now.", "The results cannot be read now.")
+}
+
+// An open page is told when something changed, and only then.
+func TestState(t *testing.T) {
+	w := newWorld(t, nil)
+	b, _ := w.signedIn()
+	shown := regexp.MustCompile(`data-state="([0-9a-f]{64})"`)
+	state := func(path string) string {
+		r := request(http.MethodGet, path, "")
+		r.Header.Set("X-State", "1")
+		return b.send(r).Body.String()
+	}
+	if got := shown.FindStringSubmatch(b.get("/?done=stopped").Body.String()); got == nil || got[1] != state("/") {
+		t.Errorf("the page says %v, the state is %s", got, state("/"))
+	}
+	old := state("/")
+	p, end, result := w.ask("notes", "Bash", `{"command":"true"}`)
+	if state("/") == old {
+		t.Error("a new question did not change the state")
+	}
+	old = state("/question/" + p.ID)
+	w.pass(time.Hour)
+	w.ask("site", "Bash", `{"command":"true"}`)
+	if state("/question/"+p.ID) != old {
+		t.Error("the open question changed without a reason")
+	}
+	end()
+	<-result
+	if state("/question/"+p.ID) == old {
+		t.Error("the end of the question did not change its page")
+	}
+}
+
+func TestQuestionPage(t *testing.T) {
+	w := newWorld(t, nil)
+	b, _ := w.signedIn()
+	p, _, _ := w.ask("notes", "Bash", `{"command":"echo \"<script>alert(1)</script>\"\nrm \u202e-rf  x\u200b","note":"</div><form action=//evil.test>"}`)
+	page := b.get("/question/" + p.ID).Body.String()
+	has(t, page, "notes asks", "This comes from the agent", "/work/notes", "It waits until", p.Digest,
+		"&lt;script&gt;alert(1)&lt;/script&gt;", `<mark>\n</mark>`, `<mark>\u{202E}</mark>`, `<mark>\u{200B}</mark>`, "-rf  x",
+		"Some characters were replaced", `id="allow"`, "disabled")
+	hasNot(t, page, "<script>alert", "\u202e", "\u200b", "<form action=//evil", "not shown", "only say no")
+	if strings.Index(page, "This comes from the agent") > strings.Index(page, "/work/notes") {
+		t.Error("the agent's text stands above its label")
+	}
+
+	p, _, _ = w.ask("notes", "Write", `{"file_path":"/work/a","content":"`+strings.Repeat("y", 20000)+`"}`)
+	has(t, b.get("/question/"+p.ID).Body.String(), "<mark>20000 bytes are not shown here</mark>", "Something is not shown", `id="allow"`)
+
+	p, _, _ = w.ask("notes", "Bash", `{"command":"`+strings.Repeat("z", 20000)+`"}`)
+	page = b.get("/question/" + p.ID).Body.String()
+	has(t, page, "you can only say no", "<mark>The rest is not shown</mark>", `value="no"`)
+	hasNot(t, page, `id="allow"`)
+}
+
+// Taking the marks off a page gives the shown text, nothing more and nothing less.
+func TestPartsKeepTheText(t *testing.T) {
+	for _, s := range []string{"", "plain", `\\n`, `a\u{202E}b\x20\n`, `\"`, `\`, `c:\\dir\\x41`, `\u{}`, "ü\\tü"} {
+		var all strings.Builder
+		for _, p := range parts(s) {
+			all.WriteString(p.Text)
+		}
+		if all.String() != s {
+			t.Errorf("parts(%q) are %q", s, all.String())
+		}
+	}
+	want := []part{{`c:`, false}, {`\\`, true}, {`x41`, false}, {`\x20`, true}}
+	if got := parts(`c:\\x41\x20`); !slices.Equal(got, want) {
+		t.Errorf("the parts are %v", got)
+	}
+}
+
+func TestAnswer(t *testing.T) {
+	w := newWorld(t, nil)
+	b, _ := w.signedIn()
+	for word, want := range map[string]localask.Result{"allow": localask.Allowed, "no": localask.Refused} {
+		p, _, result := w.ask("notes", "Bash", `{"command":"true"}`)
+		b.get("/question/" + p.ID)
+		rec := b.post("/answer", "id", p.ID, "digest", p.Digest, "answer", word)
+		if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/?done="+word {
+			t.Errorf("%s: %d %s", word, rec.Code, rec.Header().Get("Location"))
+		}
+		if got := <-result; got != want {
+			t.Errorf("%s: the agent got %v", word, got)
+		}
+		has(t, b.get("/question/"+p.ID).Body.String(), "on the phone", "Nothing to answer")
+		// The same answer once more changes nothing.
+		rec = b.post("/answer", "id", p.ID, "digest", p.Digest, "answer", "allow")
+		if got := rec.Header().Get("Location"); got != "/question/"+p.ID+"?done=not-taken" {
+			t.Errorf("a second answer: %s", got)
+		}
+	}
+	has(t, b.get("/?done=allow").Body.String(), `<p class="said" role="status">Allowed.</p>`)
+	hasNot(t, b.get("/?done=%3Cb%3Ehello").Body.String(), "said", "hello")
+}
+
+func TestAnswerRefusals(t *testing.T) {
+	w := newWorld(t, nil)
+	b, _ := w.signedIn()
+	p, _, _ := w.ask("notes", "Bash", `{"command":"true"}`)
+	other, _, _ := w.ask("notes", "Bash", `{"command":"false"}`)
+	cut, _, _ := w.ask("notes", "Bash", `{"command":"`+strings.Repeat("z", 20000)+`"}`)
+	for name, f := range map[string][3]string{
+		"the digest of another question": {p.ID, other.Digest, "allow"},
+		"no digest":                      {p.ID, "", "allow"},
+		"no with a wrong digest":         {p.ID, "00", "no"},
+		"a text that is not whole":       {cut.ID, cut.Digest, "allow"},
+		"no such question":               {strings.Repeat("0", 32), p.Digest, "allow"},
+		"another word":                   {p.ID, p.Digest, "yes"},
+		"no word":                        {p.ID, p.Digest, ""},
+		"a line in the id":               {p.ID + "\r\nSet-Cookie: a=b", p.Digest, "allow"},
+		"a path as the id":               {"/evil.test", p.Digest, "allow"},
+	} {
+		rec := b.post("/answer", "id", f[0], "digest", f[1], "answer", f[2])
+		if rec.Code != http.StatusBadRequest && rec.Header().Get("Location") != "/question/"+f[0]+"?done=not-taken" {
+			t.Errorf("%s: %d %q", name, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+	if n := len(w.queue.List()); n != 3 {
+		t.Errorf("%d questions wait, want 3", n)
+	}
+	if rec := b.post("/answer", "id", cut.ID, "digest", cut.Digest, "answer", "no"); rec.Header().Get("Location") != "/?done=no" {
+		t.Errorf("no to a text that is not whole: %d", rec.Code)
+	}
+}
+
+func TestEndedQuestion(t *testing.T) {
+	w := newWorld(t, nil)
+	b, _ := w.signedIn()
+	page := func(id string) string { return html.UnescapeString(b.get("/question/" + id).Body.String()) }
+
+	p, _, result := w.ask("notes", "Bash", `{"command":"true"}`)
+	_ = w.queue.Answer(p.ID, p.Digest, true, "terminal")
+	<-result
+	has(t, page(p.ID), "This was allowed on the computer.", "Back to the list")
+
+	p, _, result = w.ask("notes", "Bash", `{"command":"true"}`)
+	_ = w.queue.Answer(p.ID, p.Digest, false, "terminal")
+	<-result
+	has(t, page(p.ID), "The answer was no, given on the computer.")
+
+	p, end, result := w.ask("notes", "Bash", `{"command":"true"}`)
+	end()
+	<-result
+	has(t, page(p.ID), "The agent took it back")
+
+	p, _, _ = w.ask("notes", "Bash", `{"command":"true"}`)
+	w.pass(localask.Wait)
+	b, _ = w.signedIn()
+	has(t, page(p.ID), "Nobody answered in time. That counts as no.")
+	hasNot(t, page(p.ID), `id="answer"`)
+}
+
+func TestStop(t *testing.T) {
+	w := newWorld(t, nil)
+	b, _ := w.signedIn()
+	w.agents.list = append(w.agents.list, Agent{Name: "stuck", State: Running})
+	has(t, b.get("/stop?agent=site").Body.String(), "Stop site?", `action="/stop"`)
+	if len(w.agents.stopped) != 0 {
+		t.Fatal("the question alone stopped it")
+	}
+	for name, to := range map[string]string{
+		"books": "/", "nobody": "/", "": "/", "../site": "/", "stuck": "/?done=not-stopped", "site": "/?done=stopped",
+	} {
+		if rec := b.post("/stop", "agent", name); rec.Header().Get("Location") != to {
+			t.Errorf("stop %q: %d %s", name, rec.Code, rec.Header().Get("Location"))
+		}
+	}
+	if !slices.Equal(w.agents.stopped, []string{"site"}) {
+		t.Errorf("stopped are %v", w.agents.stopped)
+	}
+	if rec := b.get("/stop?agent=%3Cscript%3E"); rec.Code != http.StatusSeeOther {
+		t.Errorf("a made-up agent: %d", rec.Code)
+	}
+}
+
+// Nothing that an agent writes gets into a header or into the log.
+func TestAgentTextStaysInThePage(t *testing.T) {
+	w := newWorld(t, nil)
+	b, _ := w.signedIn()
+	p, _, _ := w.ask("notes", "Canary7", `{"canary8":"canary9"}`)
+	w.agents.results = []Result{{"notes", localjobs.Run{End: w.now, Outcome: localjobs.Done, Text: "canary5"}}}
+	for _, path := range []string{"/", "/question/" + p.ID} {
+		rec := b.get(path)
+		for name, values := range rec.Header() {
+			if strings.Contains(strings.ToLower(strings.Join(values, " ")), "canary") {
+				t.Errorf("%s: %s has agent text", path, name)
+			}
+		}
+		if m := regexp.MustCompile(`(?i)<[^>]*canary`).FindString(rec.Body.String()); m != "" {
+			t.Errorf("%s: agent text in a tag: %s", path, m)
+		}
+	}
+	rec := b.post("/answer", "id", p.ID, "digest", p.Digest, "answer", "no")
+	if strings.Contains(strings.ToLower(rec.Header().Get("Location")+w.logText()), "canary") {
+		t.Error("agent text in an address or in the log")
+	}
+}
+
+func TestRunWithoutNotices(t *testing.T) {
+	w := newWorld(t, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { w.app.Run(ctx); close(done) }()
+	w.ask("notes", "Bash", `{"command":"true"}`)
+	cancel()
+	<-done
+	b, _ := w.signedIn()
+	if rec := b.post("/notices/on", "endpoint", "x"); rec.Code != http.StatusBadRequest {
+		t.Errorf("notices on without notices: %d", rec.Code)
+	}
+}

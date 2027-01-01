@@ -1,0 +1,121 @@
+{{define "layout"}}<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="format-detection" content="telephone=no, date=no, address=no, email=no">
+<meta name="color-scheme" content="light dark">
+<meta name="apple-mobile-web-app-title" content="Ataniq">
+<title>{{.Title}}</title>
+<link rel="stylesheet" href="/app.css">
+<link rel="manifest" href="/app.webmanifest">
+<link rel="icon" href="/icon-180.png">
+<link rel="apple-touch-icon" href="/icon-180.png">
+<script src="/app.js" defer></script>
+</head>
+<body data-state="{{.State}}">
+<header>Ataniq</header>
+<main>
+<p id="offline" class="warn" role="status" hidden>No connection to the computer. This page may be old.</p>
+{{with .Say}}<p class="said" role="status">{{.}}</p>
+{{end}}{{.Content}}</main>
+</body>
+</html>
+{{end}}
+
+{{define "text"}}{{range parts .}}{{if .Mark}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}{{end}}
+
+{{define "home"}}<div data-live>
+<h1>Questions</h1>
+{{range .Data.Questions}}<a class="card" href="/question/{{.ID}}">
+<span class="row"><strong>{{.Agent}}</strong><span>{{.Left}}</span></span>
+<span class="agent short">{{template "text" .Tool}}{{with .Start}}: {{template "text" .}}{{end}}</span>
+</a>
+{{else}}<p class="quiet">No question waits.</p>
+{{end}}
+<h2>Agents</h2>
+{{if .Data.NoAgents}}<p class="warn">The agents cannot be read now.</p>
+{{else}}{{range .Data.Agents}}<div class="card row">
+<div><strong>{{.Shown}}</strong><br>{{.State}}{{with .Job}}: {{template "text" .}}{{end}}</div>
+{{if .Busy}}<form action="/stop"><input type="hidden" name="agent" value="{{.Name}}"><button class="plain" aria-label="Stop {{.Shown}}">Stop</button></form>
+{{end}}</div>
+{{else}}<p class="quiet">There is no agent.</p>
+{{end}}{{end}}
+<h2>Last results</h2>
+{{if .Data.NoResults}}<p class="warn">The results cannot be read now.</p>
+{{else}}{{range .Data.Results}}<div class="card">
+<div class="row"><span><strong>{{.Agent}}</strong> <span{{if not .Good}} class="bad"{{end}}>{{.Outcome}}</span></span><span>{{.When}}</span></div>
+{{if .Lines}}<details><summary class="agent short">{{template "text" .Start}}</summary>
+<div class="agent">{{range .Lines}}<div class="line">{{template "text" .}}</div>{{end}}</div></details>
+{{else if .Start}}<div class="agent short">{{template "text" .Start}}</div>
+{{end}}</div>
+{{else}}<p class="quiet">No job has run yet.</p>
+{{end}}{{end}}
+{{with .Data.NoticeKey}}<section id="notices" data-key="{{.}}" data-token="{{$.Token}}">
+<h2>Notices</h2>
+<p id="notices-say" role="status"></p>
+<button id="notices-on" class="plain" type="button" hidden>Turn on</button>
+<button id="notices-off" class="plain" type="button" hidden>Turn off</button>
+</section>
+{{end}}<form method="post" action="/sign-out" class="last"><input type="hidden" name="token" value="{{.Token}}"><button class="plain">Sign out</button></form>
+</div>{{end}}
+
+{{define "question"}}<div data-live>
+{{if .Data.Over}}<h1>Nothing to answer</h1>
+<p>{{.Data.Over}}</p>
+<p><a href="/">Back to the list</a></p>
+{{else}}{{with .Data}}<h1>{{.Agent}} asks</h1>
+<p class="quiet">It waits until {{.Until}}. Then the answer is no.</p>
+{{if .Cut}}<p class="warn">This is too long to show. The text ends early, so you can only say no.</p>
+{{end}}{{if .NotShown}}<p class="warn">Something is not shown. It is marked in the text.</p>
+{{end}}{{if .Escaped}}<p class="warn">Some characters were replaced. They look <mark>\like this</mark>.</p>
+{{end}}<h2 id="from">This comes from the agent</h2>
+<div class="agent" role="group" aria-labelledby="from">
+<h3>Tool</h3><div class="line">{{template "text" .Tool}}</div>
+{{with .Folder}}<h3>Folder</h3><div class="line">{{template "text" .}}</div>
+{{end}}{{range .Fields}}<h3 class="name">{{template "text" .Name}}</h3>
+{{if .NotShown}}<div class="line"><mark>{{.NotShown}} bytes are not shown here</mark></div>
+{{else}}{{range .Lines}}<div class="line">{{template "text" .}}</div>{{end}}
+{{end}}{{end}}{{if .Cut}}<div class="line"><mark>The rest is not shown</mark></div>
+{{end}}</div>
+<p id="end" class="quiet">End of the text</p>
+<form id="answer" class="bar" method="post" action="/answer">
+<input type="hidden" name="token" value="{{$.Token}}">
+<input type="hidden" name="id" value="{{.ID}}">
+<input type="hidden" name="digest" value="{{.Digest}}">
+{{if not .Cut}}<p id="hint" role="status">To allow, turn on script.</p>
+{{end}}<div class="row"><button name="answer" value="no" class="plain">No</button>
+{{if not .Cut}}<button id="allow" type="button" aria-describedby="hint" disabled><span class="fill"></span><span class="word">Allow</span></button>
+{{end}}</div>
+</form>
+{{end}}{{end}}</div>{{end}}
+
+{{define "stop"}}<h1>Stop {{.Data.Shown}}?</h1>
+<p>It ends what it is doing now. You can start it again on the computer.</p>
+<form method="post" action="/stop" class="row">
+<input type="hidden" name="token" value="{{.Token}}"><input type="hidden" name="agent" value="{{.Data.Name}}">
+<a class="button plain" href="/">Back</a>
+<button class="danger">Stop</button>
+</form>{{end}}
+
+{{define "sign-in"}}<h1>Sign in</h1>
+<p>Use the passkey of this phone. A sign-in lasts 12 hours.</p>
+<form id="sign-in" data-rp="{{.Data}}" data-token="{{.Token}}"><button disabled>Sign in</button></form>
+<p id="say" role="status"></p>
+<noscript><p>This page needs script.</p></noscript>{{end}}
+
+{{define "pair"}}<h1>Pair this phone</h1>
+{{if .Token}}<form id="pair" data-rp="{{.Data}}" data-token="{{.Token}}">
+<label for="code">The code from the computer</label>
+<input id="code" autocomplete="off" autocapitalize="characters" autocorrect="off" spellcheck="false" maxlength="40" required>
+<button disabled>Make a passkey</button></form>
+<p id="say" role="status"></p>
+<noscript><p>This page needs script.</p></noscript>
+<div id="paired" hidden>
+<h2>Compare these words</h2>
+<ol id="words"></ol>
+<p>Does the computer show the same words? Then say yes there, and <a href="/sign-in">sign in here</a>.</p>
+<p>If they are different, say no there.</p>
+</div>
+{{else}}<p>Pairing is not open. Start it on the computer, then load this page again.</p>
+{{end}}{{end}}
