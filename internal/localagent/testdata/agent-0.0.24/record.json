@@ -1,0 +1,34 @@
+{
+  "version": 1,
+  "name": "notes",
+  "folder": "@BASE@/h/notes",
+  "git": false,
+  "client_version": "9.9.9",
+  "client_sha256": "79434daa52f9a625762841203af8cc0aeb9dc2ba4dde9fa6d731e96e61f3dd04",
+  "profile_digest": "59e0ebb397a3c1b14a202a5d80dfccc7fd5e4b6b04d7cd0b51e382f78f5ad73f",
+  "access": {
+    "web": "search",
+    "sites": [
+      "example.org"
+    ]
+  },
+  "revision": 3,
+  "files": {
+    "filter.bpf": [
+      "1bf3e1438dff5570b49c93d79e259b6fba635a422f76583967bc2b99268d5172"
+    ],
+    "git/config": [
+      "246a2ed0d24a87a969dc91d82bfc17aad86922a433c16168def1832ad04e985f"
+    ],
+    "inputs.json": [
+      "@INPUTS@"
+    ],
+    "instructions.md": [
+      "6bc79095835964a69954de751d768e9e481fc5c949097ad558a0faa5a97d3952"
+    ],
+    "settings.json": [
+      "6d02d37d93bfef84281f34d806111cbe9e5d501374fab0f67b65149063e77171"
+    ]
+  },
+  "seal": "@SEAL@"
+}

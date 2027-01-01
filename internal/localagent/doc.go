@@ -14,6 +14,7 @@
 //	clients/PROGRAM/VERSION/     a copy of the client, with no write permission
 //	clients/PROGRAM.json         what was learnt of the user's own client
 //	mirrors, mailbox, pub        empty folders that the sandbox profile asks for
+//	keys/NAME                    the agent's API key, if it has one; never mounted
 //
 // Everything is made without following a link. New writes the record last and
 // never replaces one, so an interrupted New leaves no agent, and the next New
@@ -32,7 +33,13 @@
 // It says too what the agent may reach besides its provider: nothing, unless
 // [Store.SetAccess] was called. The client's settings and the agent's instructions
 // follow from that, and the profile digest with them. The network helper reads it
-// with [Store.Access], and [Access.Digest] tells the helper which one was meant.
+// with [Store.Helper], and [Agent.HelperDigest] tells the helper which one was meant.
+//
+// And it says how the client signs in: with the user's subscription, or after
+// [Store.SetKey] with an API key. The key is in its own file and nowhere else, and
+// only the network helper reads it ([Store.Key]). The sandbox gets a placeholder
+// and the address of the helper, which puts the key into the requests. So the agent
+// can use the key at the provider, and cannot read it.
 //
 // [Store.Remove] deletes an agent, and never the folder that it works in. After it
 // and after a Renew, copies of the client that no record names are deleted.
@@ -54,9 +61,10 @@
 // # The client
 //
 // client.json holds what is the provider's: the name of the program, its usual
-// places, its managed settings, its rules for the web, and how it goes on with its
-// last conversation. No Go file of core may name a provider. The settings turn off connectors, remote control, updates and
-// telemetry, and the web tools that the agent's [Access] does not allow. They
+// places, its managed settings, its rules for the web, how it goes on with its last
+// conversation, and how it uses an API key. No Go file of core may name a provider.
+// The settings turn off connectors, remote control, updates and telemetry, and the
+// web tools that the agent's [Access] does not allow. Without an API key they
 // restrict none of the client's ways to sign in, because the provider's terms
 // forbid that. Ataniq copies the client unchanged.
 //

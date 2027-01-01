@@ -47,5 +47,14 @@
   "continue": {
     "word": "--continue",
     "stored": "projects/*/*.jsonl"
+  },
+  "key": {
+    "host": "api.anthropic.com",
+    "settings": {
+      "apiKeyHelper": "echo not-a-key-ataniq-adds-it-outside"
+    },
+    "env": {
+      "ANTHROPIC_BASE_URL": "@LOOPBACK@/provider"
+    }
   }
 }

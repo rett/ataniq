@@ -1,0 +1,47 @@
+{
+  "version": 1,
+  "canary": false,
+  "project": "notes",
+  "layout_role": "notes-lead",
+  "state_root": "@BASE@/h/.local/state/ataniq/local",
+  "runtime_root": "@BASE@/r/ataniq/local",
+  "runtime": "claude",
+  "runtime_version": "9.9.9",
+  "identity": "user",
+  "executables": {
+    "pasta": "/nonexistent/pasta",
+    "bwrap": "@BASE@/tools/bwrap",
+    "probe": "/usr/lib/ataniq/ataniq-probe"
+  },
+  "sources": {
+    "agent_install": "@BASE@/h/.local/state/ataniq/local/clients/claude/9.9.9",
+    "managed_settings": "@BASE@/h/.local/state/ataniq/local/agents/notes/settings.json",
+    "managed_settings_sha256": "6d02d37d93bfef84281f34d806111cbe9e5d501374fab0f67b65149063e77171",
+    "managed_marker": "ataniq-local-settings/1",
+    "lead_skills": "@BASE@/h/.local/state/ataniq/local/agents/notes/skills",
+    "instruction_file": "@BASE@/h/.local/state/ataniq/local/agents/notes/instructions.md",
+    "git_identity_dir": "@BASE@/h/.local/state/ataniq/local/agents/notes/git",
+    "qargi_install": "@BASE@/h/.local/state/ataniq/local/agents/notes/qargi",
+    "qargi_records_inside": "/ataniq/records",
+    "assignment_dir": "@BASE@/h/.local/state/ataniq/local/agents/notes/assignment",
+    "projection_dir": "@BASE@/h/.local/state/ataniq/local/agents/notes/projection",
+    "seccomp": {
+      "file": "@BASE@/h/.local/state/ataniq/local/agents/notes/filter.bpf",
+      "sha256": "1bf3e1438dff5570b49c93d79e259b6fba635a422f76583967bc2b99268d5172",
+      "reviewed_bpf": true
+    }
+  },
+  "never_mounted": [
+    "@BASE@/h/.ssh",
+    "@BASE@/h/.gnupg",
+    "@BASE@/h/.claude",
+    "@BASE@/h/.codex"
+  ],
+  "provider_host": "api.anthropic.com",
+  "terminal": {
+    "term": "xterm-256color",
+    "colorterm": "truecolor",
+    "lang": "C.UTF-8"
+  },
+  "time_limit_seconds": 60
+}

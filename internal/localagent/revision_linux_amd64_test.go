@@ -8,7 +8,7 @@ import (
 )
 
 // written is the digest of all that the present revision writes for one agent.
-const written = "7c9ce99bb233b542413a07573537b178ca2cafdd29ee2185d3ac509fe133151c"
+const written = "91bef7aa974366d82eb5f8b0881a5e82ea222bbfcef695b9cc9cd258c2fd0c60"
 
 // An agent of an older Ataniq is brought up to date only when its revision is
 // lower. So what is written may not change without a new revision.

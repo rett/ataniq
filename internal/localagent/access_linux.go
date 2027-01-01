@@ -137,15 +137,21 @@ func (a Access) instructions() string {
 // Ataniq is good enough, and no other file matters. A record that is damaged, or
 // from before records had a seal, is refused.
 func (s *Store) Access(name string) (Access, error) {
+	r, err := s.sealedRecord(name)
+	return r.Access, err
+}
+
+// sealedRecord is the agent's record when its seal is right.
+func (s *Store) sealedRecord(name string) (record, error) {
 	if err := CheckName(name); err != nil {
-		return Access{}, err
+		return record{}, err
 	}
 	t, err := s.openState(openTree)
 	if errors.Is(err, fs.ErrNotExist) {
-		return Access{}, refuse(ErrNoAgent, "there is no agent %q", name)
+		return record{}, refuse(ErrNoAgent, "there is no agent %q", name)
 	}
 	if err != nil {
-		return Access{}, err
+		return record{}, err
 	}
 	defer t.Close()
 	r, err := s.readRecord(t, name)
@@ -153,9 +159,9 @@ func (s *Store) Access(name string) (Access, error) {
 		err = checkSeal(t, r)
 	}
 	if err != nil {
-		return Access{}, err
+		return record{}, err
 	}
-	return r.Access, nil
+	return r, nil
 }
 
 // SetAccess changes what the agent may reach from its next start on. The name, the
@@ -186,19 +192,39 @@ func (s *Store) SetAccess(name string, access Access) (Agent, error) {
 		return Agent{}, err
 	}
 	defer unlock()
-	a, err := s.Load(name)
+	return s.alter(t, name, "access", func(r *record) { r.Access = access }, nil)
+}
+
+// alter writes the agent anew with what set changes in its record: its access or
+// its sign-in, which what names for the user. ready, if there is one, is called when
+// nothing of the agent stands against the change, and before the record changes. It
+// is called also when there is nothing to change. The caller holds the lock.
+func (s *Store) alter(t *tree, name, what string, set func(*record), ready func() error) (Agent, error) {
+	// A key can be missing here: this is how the agent gets one again.
+	a, err := s.loadFiles(name, s.client.check)
 	outdated := errors.Is(err, ErrOutdated)
-	if err != nil && !outdated || err == nil && a.Access.equal(access) {
+	if err != nil && !outdated {
 		return a, err
 	}
 	old, err := s.readRecord(t, name)
 	if err != nil {
 		return Agent{}, err
 	}
+	if ready == nil {
+		ready = func() error { return nil }
+	}
+	r := old
+	set(&r)
+	if !outdated && r.Access.equal(old.Access) && r.SignIn == old.SignIn {
+		if err := ready(); err != nil {
+			return Agent{}, err
+		}
+		return a, nil
+	}
 	tools := a.tools()
 	if outdated { // Load has read the files of every other agent
 		if err := s.untouched(t, old); err != nil {
-			return Agent{}, refuse(err, "the access of the agent %q cannot be changed: %v. Ataniq mends no such file: make a new agent", name, err)
+			return Agent{}, refuse(err, "the %s of the agent %q cannot be changed: %v. Ataniq mends no such file: make a new agent", what, name, err)
 		}
 		in, err := sandboxstart.ReadInputs(path.Join(a.State, inputsFile))
 		if err != nil {
@@ -206,11 +232,12 @@ func (s *Store) SetAccess(name string, access Access) (Agent, error) {
 		}
 		tools = Tools{Bwrap: in.Executables.Bwrap, Probe: in.Executables.Probe}
 	}
-	r := old
-	r.Access = access
 	a, r, files, err := s.write(r, tools)
 	if err != nil {
-		return Agent{}, refuse(err, "the access of the agent %q cannot be changed: %v", name, placeErr(old.Folder, err))
+		return Agent{}, refuse(err, "the %s of the agent %q cannot be changed: %v", what, name, placeErr(old.Folder, err))
+	}
+	if err := ready(); err != nil {
+		return Agent{}, err
 	}
 	if err := s.rewrite(t, old, r, files); err != nil {
 		return Agent{}, err
