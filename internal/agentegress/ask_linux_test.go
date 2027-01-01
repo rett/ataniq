@@ -204,6 +204,25 @@ func TestAskClientGone(t *testing.T) {
 	}
 }
 
+// TestAskMoreAfterTheBody: what comes after the body is dropped, and the question
+// stays open until its answer.
+func TestAskMoreAfterTheBody(t *testing.T) {
+	folder := privateFolder(t)
+	s := startAnswerer(t, folder)
+	r := newAskRoute(t, through(folder))
+	c := r.open(post(question))
+	p := s.open(1)[0]
+	// More than all buffers on the way hold, so at the end of the write the route
+	// has read some of it.
+	if _, err := io.WriteString(c, strings.Repeat(post(question), 20000)); err != nil {
+		t.Fatal(err)
+	}
+	s.decide(p, true)
+	if got := rest(t, c); got != given(yes) {
+		t.Errorf("the answer is %q", got)
+	}
+}
+
 // TestAskServiceGone: without the service, and when it ends in the middle, the
 // client decides itself. After a restart the next question is answered.
 func TestAskServiceGone(t *testing.T) {
