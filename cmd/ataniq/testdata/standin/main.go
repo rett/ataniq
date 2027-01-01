@@ -15,6 +15,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -53,6 +54,10 @@ func answer(id, verb string, args []string) string {
 		return strings.ToUpper(strings.Join(args, " "))
 	case verb == "write" && len(args) > 1:
 		return outcome("written", add(args[0], strings.Join(args[1:], " ")))
+	case verb == "folder" && len(args) == 1:
+		return outcome("made", os.MkdirAll(args[0], 0o700))
+	case verb == "arguments" && len(args) == 0:
+		return fmt.Sprintf("%q", os.Args[1:])
 	case verb == "look" && len(args) == 1:
 		_, err := os.Lstat(args[0])
 		return outcome("it is there", err)
@@ -108,6 +113,10 @@ func tunnel(target string) string {
 	conn.SetDeadline(time.Now().Add(limit))
 	fmt.Fprintf(conn, "CONNECT %s HTTP/1.1\r\nHost: %s\r\n\r\n", target, target)
 	head, err := http.ReadResponse(bufio.NewReader(conn), &http.Request{Method: http.MethodConnect})
+	// Which of the two it is depends on how much of the request the other end read.
+	if errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, syscall.ECONNRESET) {
+		return "the connection was closed without an answer"
+	}
 	if err != nil {
 		return outcome("", err)
 	}

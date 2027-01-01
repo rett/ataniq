@@ -28,9 +28,11 @@ import (
 
 // The end-to-end test walks the way of a user with the real programs, the real
 // bubblewrap and the real systemd of the user who runs it. Only the client is a
-// stand-in (testdata/standin). It makes one connection to the provider of its
-// own, a TLS handshake without a request. The checks of every start open a
-// tunnel there too.
+// stand-in (testdata/standin).
+//
+// The test connects to two outside hosts, the client's provider and example.com.
+// The stand-in makes TLS handshakes with them and sends no request. The checks of
+// every start open a tunnel to the provider too.
 //
 // The agents have a home, a state folder and a runtime folder of their own in a
 // temporary folder. Their units are in the user's one systemd, under names that
@@ -58,7 +60,7 @@ type e2e struct {
 
 func TestEndToEnd(t *testing.T) {
 	if os.Getenv(e2eSwitch) != "1" {
-		t.Skip("this test starts real sandboxes and units and connects to the provider. To run it: " + e2eCommand)
+		t.Skip("this test starts real sandboxes and units and connects to the provider and to example.com. To run it: " + e2eCommand)
 	}
 	e := newE2E(t)
 	d := &demo{e2e: e, whole: t, name: e.agent("demo")}
@@ -90,12 +92,17 @@ func TestEndToEnd(t *testing.T) {
 	if err := e.sys.Stop(agentUnit(d.name), egressUnit(d.name)); err != nil {
 		t.Error(err)
 	}
-	t.Run("8 starts that must fail", e.refusedStarts)
+	if ok {
+		t.Run("8 two agents side by side", e.sideBySide)
+	} else {
+		t.Log("step \"8 two agents side by side\" was not run, because an earlier one failed")
+	}
+	t.Run("9 starts that must fail", e.refusedStarts)
 	if t.Failed() {
-		t.Log("step \"9 remove\" was not run, because an earlier one failed")
+		t.Log("step \"10 remove\" was not run, because an earlier one failed")
 		return
 	}
-	t.Run("9 remove", e.remove)
+	t.Run("10 remove", e.remove)
 }
 
 func newE2E(t *testing.T) *e2e {
@@ -116,7 +123,7 @@ func newE2E(t *testing.T) *e2e {
 	var random [2]byte
 	rand.Read(random[:]) // which never fails
 	e.prefix = "e2e-" + hex.EncodeToString(random[:]) + "-"
-	for _, n := range []string{"demo", "filter", "proxy", "client"} {
+	for _, n := range []string{"demo", "web", "plain", "filter", "proxy", "client"} {
 		e.agents = append(e.agents, e.agent(n))
 	}
 
@@ -233,9 +240,9 @@ func (e *e2e) ok(t *testing.T, args ...string) said {
 	return s
 }
 
-func (e *e2e) open(t, owner *testing.T, name string) *window {
+func (e *e2e) open(t, owner *testing.T, name string, options ...string) *window {
 	t.Helper()
-	return openWindow(t, owner, e.env, e.path("bin/ataniq"), "open", name)
+	return openWindow(t, owner, e.env, append([]string{e.path("bin/ataniq"), "open", name}, options...)...)
 }
 
 // state is the agent's state in the list.
@@ -373,7 +380,7 @@ func copyFile(t *testing.T, from, to string) {
 	}
 }
 
-// demo is the one agent of the steps 1 to 7.
+// demo is the one agent of the steps 1 to 7, and each of the two of step 8.
 type demo struct {
 	*e2e
 	whole *testing.T // of all steps: a window outlives the step that opens it
