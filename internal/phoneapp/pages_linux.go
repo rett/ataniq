@@ -166,8 +166,10 @@ func (a *App) question(w http.ResponseWriter, r *http.Request, _ session) {
 		v.Data = questionView{Over: a.ended(id)}
 	} else {
 		v.Data = questionView{
-			Pending:  list[i],
-			Until:    clock(list[i].Ends, a.cfg.Clock.Now()),
+			Pending: list[i],
+			// Always with the day: text that changes at midnight would load the
+			// page again under the finger.
+			Until:    list[i].Ends.Local().Format("Mon 15:04"),
 			NotShown: slices.ContainsFunc(list[i].Fields, func(f localask.Field) bool { return f.NotShown > 0 }),
 		}
 	}

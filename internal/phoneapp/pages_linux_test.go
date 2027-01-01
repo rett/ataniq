@@ -59,7 +59,11 @@ func TestHome(t *testing.T) {
 
 // An open page is told when something changed, and only then.
 func TestState(t *testing.T) {
+	local := time.Local
+	time.Local = time.UTC
+	t.Cleanup(func() { time.Local = local })
 	w := newWorld(t, nil)
+	w.pass(16*time.Hour + 30*time.Minute) // so that the hour below goes over midnight
 	b, _ := w.signedIn()
 	shown := regexp.MustCompile(`data-state="([0-9a-f]{64})"`)
 	state := func(path string) string {
