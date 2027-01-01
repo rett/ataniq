@@ -52,8 +52,8 @@ ataniq list
 ataniq stop notes
 ```
 
-A stopped agent keeps its files and sign-in, and goes on with your last
-conversation. For a new one:
+A stopped agent keeps its files and sign-in, and goes on with its last
+conversation when you open it. For a new one:
 
 ```sh
 ataniq open notes --fresh
