@@ -82,18 +82,32 @@ func (a *app) open(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
-	if epoch == 0 {
-		// The command that had the lock before can have changed the agent. All of the
-		// start comes from this one, and the lock keeps its record as it is.
-		ag, err = a.load(name)
-		if outdated = errors.Is(err, localagent.ErrOutdated); err != nil && !outdated {
-			return err
-		}
+	// The command that had the lock before can have changed the agent. All of the
+	// start comes from this one, and the lock keeps its record as it is.
+	ag, err = a.load(name)
+	if outdated = errors.Is(err, localagent.ErrOutdated); err != nil && !outdated {
+		return err
+	}
+	if epoch != 0 {
+		a.sayRunning(ag)
+	} else {
 		if epoch, err = a.start(ctx, ag, outdated, progs, cols, rows); err != nil {
 			return err
 		}
 	}
 	return a.show(ag, epoch, progs[consoleProgram])
+}
+
+// sayRunning says what an agent that runs already may reach, if that is more than its
+// provider or another thing than the user wants by now.
+func (a *app) sayRunning(ag localagent.Agent) {
+	what, has := more(ag.Access), a.runsWith(ag)
+	switch {
+	case has == hasThis && what != "":
+		fmt.Fprintf(a.out, "%q %s.\n", ag.Name, what)
+	case has == hasOther, has == notSure && what != "":
+		fmt.Fprintf(a.out, "%q %s\n%s:\n%s", ag.Name, reach(ag.Access), has, restart(ag.Name))
+	}
 }
 
 // lock keeps the other commands for the agent out.
@@ -288,7 +302,11 @@ func (a *app) start(ctx context.Context, ag localagent.Agent, outdated bool, pro
 	if err := ag.MakeRuntimeFolders(); err != nil {
 		return 0, err
 	}
-	fmt.Fprintf(a.out, "Starting %q. Its sandbox is checked first, which can take a minute.\n", ag.Name)
+	what := more(ag.Access)
+	if what != "" {
+		what = ", which " + what
+	}
+	fmt.Fprintf(a.out, "Starting %q%s. Its sandbox is checked first, which can take a minute.\n", ag.Name, what)
 
 	epoch, err := a.launch(ctx, ag, ch, progs, cols, rows)
 	if err != nil {

@@ -128,10 +128,11 @@ func (a Access) instructions() string {
 		strings.Join(a.Sites, "\n- ") + "\n" + search + last
 }
 
-// Access reads from the agent's record alone what the agent may reach. It is for the
-// network helper, which can start again while the agent runs and Ataniq was updated.
-// So a record of an older Ataniq is good enough, and no other file matters. A record
-// that is damaged, or from before records had a seal, is refused.
+// Access reads from the agent's record alone what the agent may reach. It is for a
+// command that only shows or changes that, and for the network helper, which can
+// start again while the agent runs and Ataniq was updated. So a record of an older
+// Ataniq is good enough, and no other file matters. A record that is damaged, or
+// from before records had a seal, is refused.
 func (s *Store) Access(name string) (Access, error) {
 	if err := CheckName(name); err != nil {
 		return Access{}, err

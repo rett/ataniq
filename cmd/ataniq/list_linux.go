@@ -10,6 +10,7 @@ import (
 	"path"
 	"slices"
 	"strconv"
+	"strings"
 	"text/tabwriter"
 
 	"golang.org/x/sys/unix"
@@ -46,7 +47,7 @@ func (a *app) list() error {
 	}
 	w := tabwriter.NewWriter(a.out, 0, 0, 3, ' ', 0)
 	fmt.Fprintln(w, "NAME\tSTATE\tFOLDER")
-	var notes []string
+	var notes, reaches []string
 	checked := false
 	load := a.store.Loader()
 	for _, e := range all {
@@ -55,9 +56,18 @@ func (a *app) list() error {
 		if note != "" && !slices.Contains(notes, note) {
 			notes = append(notes, note)
 		}
+		// Not the access of e: a record that is damaged can have one too.
+		if access, err := a.store.Access(e.Name); err != nil {
+			reaches = append(reaches, "What "+e.Name+" may reach cannot be read.")
+		} else if what := more(access); what != "" {
+			reaches = append(reaches, e.Name+" "+what+".")
+		}
 		checked = checked || state == stateRunning || state == stateOpen
 	}
 	w.Flush()
+	if len(reaches) > 0 {
+		fmt.Fprintf(a.out, "\n%s\n", strings.Join(reaches, "\n"))
+	}
 	if checked {
 		fmt.Fprintf(a.out, "\nAt the start of each running agent: %s.\n", checksLine)
 	}
@@ -103,10 +113,13 @@ func (a *app) doing(ag localagent.Agent, running bool) (state, note string) {
 	if running {
 		if err == nil {
 			if st, err := client(ag).Status(epoch); err == nil {
-				if st.WriterPresent {
-					return stateOpen, ""
+				if a.runsWith(ag) == hasOther {
+					note = ag.Name + " runs with what it was allowed to reach before you changed that. To restart it: ataniq stop " + ag.Name + ", and then ataniq open " + ag.Name + "."
 				}
-				return stateRunning, ""
+				if st.WriterPresent {
+					return stateOpen, note
+				}
+				return stateRunning, note
 			}
 		}
 		return stateSilent, ag.Name + " runs but does not answer. Stop it with: ataniq stop " + ag.Name

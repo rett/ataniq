@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -22,7 +23,8 @@ type notReady string
 
 func (e notReady) Error() string { return string(e) }
 
-func (a *app) newAgent(name, folder string) error {
+// newAgent makes an agent, and then gives it the level web.
+func (a *app) newAgent(ctx context.Context, name, folder, web string) error {
 	if err := localagent.CheckName(name); err != nil {
 		return err
 	}
@@ -68,8 +70,27 @@ Before you start it:
 `, ag.Name, printable(ag.Folder), ag.Inputs.Runtime, ag.ClientVersion,
 		printable(ag.Inputs.Sources.AgentInstall), printable(a.store.ClientFrom()), ag.ClientSHA256)
 	a.untested(ag)
+	if web != localagent.WebOff {
+		c := change{"web", web}
+		changed, _, err := a.changeAccess(ctx, name, c)
+		if err != nil {
+			return a.madeOnly(name, web, err)
+		}
+		fmt.Fprintln(a.out)
+		a.sayChange(changed, c)
+	}
 	fmt.Fprintf(a.out, "\nStart it with:  ataniq open %s\n", ag.Name)
 	return nil
+}
+
+// madeOnly is the error of a new agent whose web could not be set as the user wants.
+func (a *app) madeOnly(name, web string, err error) error {
+	again := fmt.Sprintf("ataniq access %s web %s", name, web)
+	now, unread := a.store.Access(name)
+	if unread != nil || now.Web != localagent.WebOff {
+		return fmt.Errorf("the agent %q is made, but the change for the web did not come to its end: %w. To end it: %s", name, err, again)
+	}
+	return fmt.Errorf("the agent %q is made, with the web off, because the change for the web failed: %w. To try that again: %s. To use the agent as it is: ataniq open %s", name, err, again, name)
 }
 
 // prerequisites finds the programs of a start and names all that the machine
