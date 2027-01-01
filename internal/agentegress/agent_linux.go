@@ -7,12 +7,15 @@ import (
 	"net"
 	"os"
 	"path/filepath"
-	"sync"
 	"sync/atomic"
 
+	"ataniq/internal/agentegress/ownsocket"
 	"ataniq/internal/egressproxy"
 	"ataniq/internal/leadsandbox/sandboxnet"
 )
+
+// SocketName is the name of an agent's socket in its folder.
+const SocketName = "egress.sock"
 
 const port = 443
 
@@ -48,19 +51,17 @@ type Config struct {
 // Agent is one agent's listening socket and proxy.
 type Agent struct {
 	path   string
-	folder *os.File
-	l      net.Listener
-	id     entry
+	socket *ownsocket.Socket
 	server *egressproxy.Server
 	served atomic.Bool
-
-	closing  sync.Once
-	closeErr error
 }
 
 // Listen makes the socket of one agent. The caller then calls Serve, or Close
 // when it does not serve.
 func Listen(c Config) (*Agent, error) { return listen(c, NewDialer(), peerUID) }
+
+// peerUID is the user of the process that made the connection c.
+func peerUID(c net.Conn) (uint32, error) { return ownsocket.PeerUID(c) }
 
 func listen(c Config, d egressproxy.Dialer, peer func(net.Conn) (uint32, error)) (*Agent, error) {
 	self := uint32(os.Geteuid())
@@ -99,16 +100,11 @@ func listen(c Config, d egressproxy.Dialer, peer func(net.Conn) (uint32, error))
 	if err != nil {
 		return nil, err
 	}
-	folder, err := openFolder(c.Folder)
+	socket, err := ownsocket.Listen(c.Folder, SocketName)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("agentegress: %w", err)
 	}
-	l, id, err := listenIn(folder)
-	if err != nil {
-		folder.Close()
-		return nil, err
-	}
-	return &Agent{path: filepath.Join(c.Folder, SocketName), folder: folder, l: l, id: id, server: server}, nil
+	return &Agent{path: filepath.Join(c.Folder, SocketName), socket: socket, server: server}, nil
 }
 
 // Path is the socket's path.
@@ -120,17 +116,15 @@ func (a *Agent) Serve(ctx context.Context) error {
 	if a.served.Swap(true) {
 		return errors.New("agentegress: the agent already served")
 	}
-	err := a.server.Serve(ctx, a.l)
+	err := a.server.Serve(ctx, a.socket.Listener)
 	return errors.Join(err, a.Close())
 }
 
 // Close stops listening, removes the socket and gives the folder free. It is
 // for an agent that does not serve: the context of Serve ends one that does.
 func (a *Agent) Close() error {
-	a.closing.Do(func() {
-		a.l.Close()
-		a.closeErr = removeOwn(a.folder, a.id)
-		a.folder.Close()
-	})
-	return a.closeErr
+	if err := a.socket.Close(); err != nil {
+		return fmt.Errorf("agentegress: %w", err)
+	}
+	return nil
 }
