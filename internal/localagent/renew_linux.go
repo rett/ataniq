@@ -21,7 +21,7 @@ import (
 // not take such an agent back to the one that it knows. The revision 3 writes the
 // same files as 2 for an agent without access to the web, which is all that 2
 // knows. The revision 4 never mounts the folder of the keys, and knows the sign-in
-// with one.
+// with one. It also has the hook for the client's questions.
 //
 // It is a variable for the tests of the command.
 var revision = 4

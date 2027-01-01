@@ -9,9 +9,11 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"ataniq/internal/leadholder/sandboxstart"
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 func TestFindClient(t *testing.T) {
@@ -370,8 +372,22 @@ func decode(t *testing.T, data []byte) map[string]any {
 	return v
 }
 
+// theHook is the one hook that an agent has: it hands the client's questions to the
+// network helper, and waits for ten minutes more than the user has to answer.
+func theHook(t *testing.T) any {
+	t.Helper()
+	policy, err := sandboxnet.LookupPolicy(network)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seconds := (12*time.Hour + 10*time.Minute).Seconds()
+	return map[string]any{"PermissionRequest": []any{map[string]any{"hooks": []any{
+		map[string]any{"type": "http", "url": policy.ProxyURL() + "/ask", "timeout": seconds},
+	}}}}
+}
+
 // The settings are the managed kit's, but for what belongs to Qargi and to a
-// lead that nobody sits beside.
+// lead that nobody sits beside, and for the hook.
 func TestSettings(t *testing.T) {
 	c := theClient()
 	data := c.settings(pinVersion)
@@ -387,8 +403,8 @@ func TestSettings(t *testing.T) {
 	}
 	got, kit := decode(t, data), decode(t, kitFile)
 	rules, kitRules := got["permissions"].(map[string]any), kit["permissions"].(map[string]any)
-	if _, ok := got["hooks"]; ok {
-		t.Error("the settings have a hook")
+	if hooks := got["hooks"]; !reflect.DeepEqual(hooks, theHook(t)) {
+		t.Errorf("the hooks are %v", hooks)
 	}
 	for _, k := range []string{"hooks", "env", "permissions"} {
 		delete(got, k)

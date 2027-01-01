@@ -68,6 +68,10 @@
 // restrict none of the client's ways to sign in, because the provider's terms
 // forbid that. Ataniq copies the client unchanged.
 //
+// The settings have one hook. When the client would ask the user for permission, it
+// sends the question to the network helper too, and the first answer counts. When
+// the helper gives none, the client does as it would without the hook.
+//
 // An agent runs the client in the version 2.1.351 or a newer one. For a version
 // that Ataniq was tested with, the SHA-256 is built in, and another file that says
 // it is that version is refused. For any other version, nobody but the user's

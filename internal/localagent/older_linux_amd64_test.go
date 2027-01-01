@@ -69,10 +69,26 @@ func (f *fixture) insert(files map[string]string, name, after, more string) {
 	files[name] = strings.Replace(files[name], after, after+more, 1)
 }
 
-// brought is the files of a release after an update, which changes nothing else.
+// brought is the files of a release after an update, which changes nothing else: the
+// settings get the hook, and the inputs follow.
 func (f *fixture) brought(files map[string]string) map[string]string {
 	f.t.Helper()
 	out := maps.Clone(files)
+	f.insert(out, "settings.json", `    "DISABLE_UPDATES": "1"`+"\n  },\n", `  "hooks": {
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "timeout": 43800,
+            "type": "http",
+            "url": "http://127.0.0.1:21443/ask"
+          }
+        ]
+      }
+    ]
+  },
+`)
+	out["inputs.json"] = strings.Replace(out["inputs.json"], sum([]byte(files["settings.json"])), sum([]byte(out["settings.json"])), 1)
 	f.insert(out, "inputs.json", `    "`+f.home+`/.gnupg",`+"\n", `    "`+f.state()+`/keys",`+"\n")
 	return out
 }
@@ -82,7 +98,7 @@ func TestAgentOfRelease0024(t *testing.T) { testRelease(t, release0024) }
 
 func testRelease(t *testing.T, rel release) {
 	f := newFixture(t)
-	a, files, record := f.put(rel)
+	a, files, _ := f.put(rel)
 	got, err := f.open().Load("notes")
 	if !errors.Is(err, ErrOutdated) || got.Folder != a.Folder || !got.Access.equal(rel.access) {
 		t.Fatalf("loaded %+v (%v)", got, err)
@@ -90,8 +106,14 @@ func testRelease(t *testing.T, rel release) {
 	if got, err = f.open().Renew("notes", f.tools); err != nil {
 		t.Fatal(err)
 	}
-	if !got.Access.equal(rel.access) || got.SignIn != Subscription || got.ProfileDigest != record.ProfileDigest {
-		t.Errorf("the access is %+v, the sign-in %q and the digest %s, was %s", got.Access, got.SignIn, got.ProfileDigest, record.ProfileDigest)
+	other := newFixture(t)
+	other.new("notes", other.home+"/notes")
+	made, err := other.open().SetAccess("notes", rel.access)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.Access.equal(rel.access) || got.SignIn != Subscription || got.ProfileDigest != made.ProfileDigest {
+		t.Errorf("the access is %+v, the sign-in %q and the digest %s, and that of a new agent %s", got.Access, got.SignIn, got.ProfileDigest, made.ProfileDigest)
 	}
 	for name, want := range f.brought(files) {
 		if b, err := os.ReadFile(a.State + "/" + name); err != nil || string(b) != want {

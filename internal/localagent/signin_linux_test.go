@@ -134,6 +134,8 @@ func TestSettingsWithAKey(t *testing.T) {
 		}
 		if got := decode(t, c.withKey(c.settingsFor(testVersion, access))); !reflect.DeepEqual(got, want) {
 			t.Errorf("%s: the settings are %v, want %v", kind, got, want)
+		} else if !reflect.DeepEqual(got["hooks"], theHook(t)) {
+			t.Errorf("%s: the hooks are %v", kind, got["hooks"])
 		}
 	}
 	if !strings.Contains(policy.ProxyURL(), "//127.0.0.1:") || !slices.Contains(policy.TunnelHosts(), c.Key.Host) {

@@ -58,7 +58,9 @@ type client struct {
 	// file there that has a version for its name.
 	Places []string `json:"places"`
 	// Settings are those of an agent that may not use the web: they deny every
-	// tool for it.
+	// tool for it. Their one hook hands each question of the client to the network
+	// helper, for as long as the user has to answer. Where nothing answers it, the
+	// client goes on as without a hook.
 	Settings json.RawMessage `json:"settings"`
 	// Web has the rules that each level of the web but [WebOff] allows, and Site
 	// the rule for one website, named by @SITE@.
@@ -96,7 +98,7 @@ func (c client) settings(version string) []byte {
 		panic(err)
 	}
 	b.WriteByte('\n')
-	return bytes.ReplaceAll(b.Bytes(), []byte(versionSlot), []byte(version))
+	return []byte(strings.NewReplacer(versionSlot, version, loopbackSlot, loopback()).Replace(b.String()))
 }
 
 // settingsFor is settings with what the access allows. To the client a denied tool
