@@ -18,7 +18,8 @@
 // keeps the agent off the host and its private networks.
 //
 // The Dialer also refuses the public addresses in the networks of the host's
-// interfaces, for IPv6 the whole /48 around each. It cannot see the public
-// address of the user's router in front of a private IPv4 network, so that
-// address passes.
+// interfaces, for IPv6 the whole /48 around each. It sees neither
+// the public address of the user's router in front of a private IPv4 network nor
+// the public addresses that a route leads to, through a VPN or in an office
+// network. Those pass.
 package agentegress

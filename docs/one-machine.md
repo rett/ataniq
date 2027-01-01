@@ -5,8 +5,8 @@ The [README](../README.md) says how to get Ataniq.
 
 ## What you need
 
-- Linux on a 64-bit Intel or AMD processor, and an ordinary login of your own,
-  not root.
+- Linux on a 64-bit Intel or AMD processor, and an ordinary login, not
+  root.
 - systemd 254 or later, and the package `bubblewrap`.
 - The agent's client: Claude Code, in version 2.1.351 or newer. You install it
   yourself from its provider, which did not make Ataniq, and need an account
@@ -45,8 +45,8 @@ with `Shift` held if need be, and open it in your own browser. Copying by a key
 of the client is blocked. Take out any line breaks. Every agent has its own
 sign-in and never uses yours.
 
-The same screen offers an account that you pay by use: an API key account at the
-provider's console. Ataniq never sees a key.
+There you can also choose an account that you pay by use, at the provider's
+console.
 
 ## See and stop your agents
 
@@ -56,7 +56,8 @@ ataniq stop notes
 ```
 
 A stopped agent keeps its files and sign-in, and goes on with its last
-conversation when you open it. For a new one:
+conversation when you open it. For a new one, also after a web page misled the
+agent:
 
 ```sh
 ataniq open notes --fresh
@@ -93,8 +94,8 @@ At first this is off. You choose for each agent:
 Only exactly this name counts: `www.example.org` is another website.
 `ataniq access notes remove example.org` takes it away.
 
-A change counts from the next start. To see what `notes` may reach, and to make an
-agent with the web on at once:
+A change counts from the next start. To see what `notes` may reach, or make an
+agent with the web on:
 
 ```sh
 ataniq access notes
@@ -102,15 +103,16 @@ ataniq new research --web on
 ```
 
 With "on" the client does not ask you for each website. It may still ask before
-it runs a command of its own, also one that downloads.
+it runs a command.
 
 **A web page can mislead an agent, and an agent that reaches the web can send out
 what is in its folder.** So give the web to an agent whose folder holds nothing
 secret, and use a second agent for the rest.
 
 Even with the web on, an agent opens only encrypted websites (https), and never
-reaches your computer itself or your home network. One known limit: the public
-address of your router, where that answers from inside.
+reaches your computer itself or your home network. Two known limits: the public
+address of your router, where that answers from inside, and machines with public
+addresses that you reach through a VPN or an office network.
 
 ## What the agent can reach
 
@@ -128,7 +130,7 @@ Keep no socket file in the folder: the agent could talk to its program.
 ## What nobody promises
 
 - The agent runs under your own account. One that broke out of the sandbox would
-  reach all that you can reach.
+  reach all that you can.
 - Nobody outside the project has audited the sandbox.
 - Look at the agent's files before you open or run them, as with a download.
 - **Run no git command in the agent's folder**, not even `git status`, and not in
