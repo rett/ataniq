@@ -73,6 +73,8 @@ const (
 	holderEnds    = "ends"
 	holderSilent  = "silent"
 	holderRefuses = "refuses"
+	// holderEndsSoon answers, and its agent ends before a window is there.
+	holderEndsSoon = "ends soon"
 )
 
 // machine is a user's computer: the home, the user's systemd and the programs.
@@ -477,6 +479,10 @@ func (p *process) answer(req wire.Request) wire.Response {
 		}
 		return wire.Response{OK: true, Status: &st}
 	case wire.OpTicket:
+		if p.m.holder == holderEndsSoon {
+			p.end()
+			return wire.Response{Code: wire.CodeDisabled, Text: "the agent has ended"}
+		}
 		if p.present[req.Role] || p.tickets[req.Role] != "" {
 			return wire.Response{Code: wire.CodeBusy, Text: "taken"}
 		}

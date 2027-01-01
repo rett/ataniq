@@ -265,7 +265,7 @@ func TestGuideWords(t *testing.T) {
 	names := []string{
 		"ataniq", "notes", "bubblewrap", "su", "sudo", "PATH", "XDG_STATE_HOME", "ataniq/local",
 		"~/ataniq/notes", ".git/config", ".git/hooks", "git status", "git clone --no-local",
-		"loginctl disable-linger", "/logout", "sudo apt remove ataniq",
+		"loginctl disable-linger", "/logout", "/resume", "sudo apt remove ataniq",
 		`Ctrl+\`, "q", "?", "PgUp", "Esc", "Shift", // TestEndToEndParts and the console's tests press them
 	}
 	for _, span := range readGuide(t).spans {

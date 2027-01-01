@@ -11,6 +11,7 @@ import (
 	"os"
 	"path"
 	"reflect"
+	"regexp"
 	"strings"
 	"time"
 
@@ -33,9 +34,12 @@ type LocalConfig struct {
 	// it, because the inputs file cannot say them; all else must be what the
 	// inputs give.
 	Profile profile.Inputs
-	// Argv and Env are the agent's command line and extra environment.
+	// Argv is the client's program alone, and Env its extra environment.
 	Argv []string
 	Env  []profile.EnvVar
+	// Continue is the client's own flag for going on with its last conversation, or
+	// "" for a plain start. Nothing else can follow Argv on the command line.
+	Continue string
 	// ProfileDigest is the pinned digest of the profile, and ClientSHA256 that
 	// of the client's file.
 	ProfileDigest string
@@ -47,6 +51,9 @@ type LocalConfig struct {
 
 	limits localLimits // zero but in tests
 }
+
+// continueFlag is the form of LocalConfig.Continue: one flag without a value.
+var continueFlag = regexp.MustCompile(`^--[a-z]+(-[a-z]+)*$`)
 
 // localLimits bound the waits on the gate.
 type localLimits struct{ admit, report, end time.Duration }
@@ -170,6 +177,9 @@ func RunLocal(ctx context.Context, cfg LocalConfig, sys LocalSystem, launch Loca
 	}
 	in.Network, in.EgressSocketDir = localPolicy, cfg.Profile.EgressSocketDir
 	in.AgentArgv = append([]string(nil), cfg.Argv...)
+	if cfg.Continue != "" {
+		in.AgentArgv = append(in.AgentArgv, cfg.Continue)
+	}
 	in.AgentEnv = append([]profile.EnvVar(nil), cfg.Env...)
 	in.ExpectedDigest = cfg.ProfileDigest
 	in.HolderPaths = append(append([]string(nil), in.HolderPaths...), path.Join(RuntimeFolder(in.RuntimeRoot, in.LayoutRole), startSockName))
@@ -274,6 +284,10 @@ func (l *localStart) validateLocal() error {
 		return inputsErr("sources.render_gate_dir", "is given, and this mode has no render gate")
 	case !given.PlainWorkspace():
 		return inputsErr("profile", "the workspace is not a plain folder")
+	case len(l.cfg.Argv) != 1:
+		return inputsErr("agent command line", "is not the client's program alone")
+	case l.cfg.Continue != "" && !continueFlag.MatchString(l.cfg.Continue):
+		return inputsErr("agent command line", "what follows the client's program is not one flag without a value")
 	}
 	if err := checkDigest("the pinned profile digest", l.cfg.ProfileDigest); err != nil {
 		return err

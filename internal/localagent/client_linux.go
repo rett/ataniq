@@ -60,6 +60,13 @@ type client struct {
 	// the rule for one website, named by @SITE@.
 	Web  map[string][]string `json:"web"`
 	Site string              `json:"site"`
+	// Continue has the word on the command line with which the client goes on with
+	// its last conversation, and the pattern of the files that it stores them in,
+	// below its config folder. With the word and no such file it ends at once.
+	Continue struct {
+		Word   string `json:"word"`
+		Stored string `json:"stored"`
+	} `json:"continue"`
 }
 
 func theClient() client {

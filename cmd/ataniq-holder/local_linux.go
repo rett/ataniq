@@ -4,9 +4,9 @@ package main
 
 // Local mode: one agent of the user on the user's own machine, in a sandbox
 // that the start sequence RunLocal of package sandboxstart checks at every
-// start. The command line gives the agent's name, the epoch, the launch intent
-// and the size of the terminal. All else follows from the name, through
-// package localagent.
+// start. The command line gives the agent's name, the epoch, the launch intent,
+// the size of the terminal, and whether the client goes on with its last
+// conversation. All else follows from the name, through package localagent.
 //
 // The control socket is made only when the agent was released, so a holder that
 // answers has an agent that runs. A start that is refused ends the holder with
@@ -32,11 +32,12 @@ import (
 )
 
 const localUsageText = `
-  ataniq-holder --local NAME --epoch N --launch-intent ID --cols C --rows R
+  ataniq-holder --local NAME --epoch N --launch-intent ID --cols C --rows R [--continue]
 
 --local starts the agent NAME of this user in its sandbox. The agent's folders,
 its sandbox and its command follow from NAME, and no other flag is accepted. ID
-is 32 lower-case hex digits. The command ataniq builds this line.
+is 32 lower-case hex digits. With --continue the client goes on with its last
+conversation. The command ataniq builds this line.
 
 Exit status 5: the agent was not started or was stopped again, and none is left.
 The last line on stderr is the reason.
@@ -45,7 +46,7 @@ The last line on stderr is the reason.
 // localHint ends the refusal of a command line that names no mode.
 const localHint = "; an agent of this user starts with --local NAME"
 
-// localFlags are the flags of local mode. Each is required.
+// localFlags are the flags of local mode that take a value. Each is required.
 var localFlags = []string{"local", "epoch", "launch-intent", "cols", "rows"}
 
 // localDeps are the seams of local mode, for tests. The zero value is the real
@@ -63,12 +64,37 @@ type localDeps struct {
 	cgroupRoot string
 }
 
+// bare is a flag that says all by being there. The flag package sets it to "true",
+// and no other value is taken.
+type bare struct {
+	p    *flagParser
+	name string
+	set  bool
+}
+
+func (b *bare) String() string   { return "" }
+func (b *bare) IsBoolFlag() bool { return true }
+
+func (b *bare) Set(s string) error {
+	if b.set {
+		b.p.dup = b.name
+		return errors.New("given twice")
+	}
+	if s != "true" {
+		return errors.New("takes no value")
+	}
+	b.set = true
+	return nil
+}
+
 // parseLocal reads a command line that carries --local.
 func parseLocal(before []string, dash bool) (config, error) {
 	p := newParser()
 	name := &value{p: p, name: "local"}
 	p.vals["local"] = name
 	p.fs.Var(name, "local", "")
+	continues := &bare{p: p, name: "continue"}
+	p.fs.Var(continues, continues.name, "")
 	err := p.fs.Parse(before)
 	if p.dup != "" {
 		return config{}, localRefusal("--" + p.dup + " was given twice")
@@ -78,12 +104,12 @@ func parseLocal(before []string, dash bool) (config, error) {
 		only = only && (!v.set || slices.Contains(localFlags, n))
 	}
 	if !only {
-		return config{}, localRefusal("--local goes with --epoch, --launch-intent, --cols and --rows, and with nothing else")
+		return config{}, localRefusal("--local goes with --epoch, --launch-intent, --cols and --rows, and with nothing else but --continue")
 	}
 	if err := localagent.CheckName(name.s); err != nil {
 		return config{}, localRefusal(err.Error())
 	}
-	cfg := config{local: name.s, launchIntent: p.vals["launch-intent"].s}
+	cfg := config{local: name.s, continues: continues.set, launchIntent: p.vals["launch-intent"].s}
 	var ok bool
 	if cfg.epoch, ok = epochNumber(p.vals["epoch"].s); !ok {
 		return config{}, localRefusal(epochText)
@@ -133,7 +159,7 @@ func loadLocal(cfg *config, d deps, out holderOut) (holderMode, int) {
 	}
 	cfg.role = a.Name + "/lead"
 	cfg.runtime, cfg.runtimeVersion = a.Inputs.Runtime, a.Inputs.RuntimeVersion
-	cfg.profileDigest, cfg.argv = a.ProfileDigest, a.Argv
+	cfg.profileDigest, cfg.argv = a.ProfileDigest, a.CommandLine(cfg.continues)
 	cfg.tree, cfg.stateDir, cfg.runtimeDir = a.Folder, a.HolderState, a.Runtime
 	cfg.roleLock = filepath.Join(a.State, "role.lock")
 	cfg.daemonLock = filepath.Join(a.State, "daemon.lock")
@@ -213,9 +239,13 @@ func (m *localMode) start(sc startContext) (*session.Session, int) {
 		return refuse(exitLocal, "lead-has-run-mark-failed", "the mark "+leadHasRunMark+" of an earlier start cannot be read: "+err.Error())
 	}
 
+	goOn := ""
+	if cfg.continues {
+		goOn = a.Continue
+	}
 	st, stop, err := awaitStart(sc.sigc, func(ctx context.Context) (sandboxstart.LocalStarted, error) {
 		return sandboxstart.RunLocal(ctx, sandboxstart.LocalConfig{
-			Name: a.Name, Inputs: in, Profile: a.Profile, Argv: a.Argv, Env: a.Env,
+			Name: a.Name, Inputs: in, Profile: a.Profile, Argv: a.Argv, Env: a.Env, Continue: goOn,
 			ProfileDigest: a.ProfileDigest, ClientSHA256: a.ClientSHA256,
 			Epoch: cfg.epoch, Intent: cfg.launchIntent,
 		}, sys, localLauncher{launch})

@@ -55,7 +55,9 @@ func client(ag localagent.Agent) holderctl.Client {
 	return holderctl.Client{State: ag.State, Runtime: ag.Runtime}
 }
 
-func (a *app) open(ctx context.Context, name string) error {
+// open shows the agent and starts it first if it does not run. With fresh it starts
+// it with a new conversation.
+func (a *app) open(ctx context.Context, name string, fresh bool) error {
 	ag, err := a.load(name)
 	outdated := errors.Is(err, localagent.ErrOutdated)
 	if err != nil && !outdated {
@@ -88,15 +90,27 @@ func (a *app) open(ctx context.Context, name string) error {
 	if outdated = errors.Is(err, localagent.ErrOutdated); err != nil && !outdated {
 		return err
 	}
-	if epoch != 0 {
-		a.sayRunning(ag)
-	} else {
-		if epoch, err = a.start(ctx, ag, outdated, progs, cols, rows); err != nil {
+	goesOn := false
+	switch {
+	case epoch == 0:
+		if epoch, goesOn, err = a.start(ctx, ag, outdated, fresh, progs, cols, rows); err != nil {
 			return err
 		}
+	case fresh:
+		return fmt.Errorf("the agent %q is running, and only a start can begin a new conversation: stop it with: ataniq stop %s, and then type: %s", ag.Name, ag.Name, openFresh(ag.Name))
+	default:
+		a.sayRunning(ag)
 	}
-	return a.show(ag, epoch, progs[consoleProgram])
+	err = a.show(ag, epoch, progs[consoleProgram])
+	if err != nil && goesOn {
+		if running, rerr := a.units.Running(agentUnit(ag.Name)); rerr == nil && !running {
+			return fmt.Errorf("the agent %q ended as soon as it had started, so it may not be able to go on with your last conversation. Start it with a new one: %s", ag.Name, openFresh(ag.Name))
+		}
+	}
+	return err
 }
+
+func openFresh(name string) string { return "ataniq open " + name + " --fresh" }
 
 // sayRunning says what an agent that runs already may reach, if that is more than its
 // provider or another thing than the user wants by now.
@@ -279,42 +293,55 @@ func (a *app) renewGit(ag localagent.Agent) (localagent.Agent, error) {
 }
 
 // start starts the two units and waits for the holder. When it fails it leaves
-// neither behind. An agent that does not fit this Ataniq is renewed first.
-func (a *app) start(ctx context.Context, ag localagent.Agent, outdated bool, progs map[string]string, cols, rows int) (uint64, error) {
+// neither behind. An agent that does not fit this Ataniq is renewed first. Unless
+// fresh is set, the client goes on with its last conversation if it has one, which
+// goesOn says.
+func (a *app) start(ctx context.Context, ag localagent.Agent, outdated, fresh bool, progs map[string]string, cols, rows int) (epoch uint64, goesOn bool, err error) {
 	ch, err := a.build()
 	if err == nil {
 		err = ch.BeforeLaunch(progs[holderProgram])
 	}
 	if err != nil {
-		return 0, fmt.Errorf("the parts of Ataniq on this computer do not belong together (%w): install the package of Ataniq again", err)
+		return 0, false, fmt.Errorf("the parts of Ataniq on this computer do not belong together (%w): install the package of Ataniq again", err)
 	}
 	if ag, err = a.renew(ag, outdated); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if ag.GitChanged() {
 		if ag, err = a.renewGit(ag); err != nil {
-			return 0, err
+			return 0, false, err
 		}
 	}
 	if err := ag.CheckFolder(); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	if err := ag.MakeRuntimeFolders(); err != nil {
-		return 0, err
+		return 0, false, err
 	}
 	what := more(ag.Access)
 	if what != "" {
 		what = ", which " + what
 	}
-	fmt.Fprintf(a.out, "Starting %q%s. Its sandbox is checked first, which can take a minute.\n", ag.Name, what)
+	goesOn = !fresh && a.store.HasConversation(ag)
+	last := ""
+	if goesOn {
+		last = " It goes on with your last conversation."
+	}
+	fmt.Fprintf(a.out, "Starting %q%s.%s Its sandbox is checked first, which can take a minute.\n", ag.Name, what, last)
 
-	epoch, err := a.launch(ctx, ag, ch, progs, cols, rows)
+	epoch, err = a.launch(ctx, ag, ch, goesOn, progs, cols, rows)
 	if err != nil {
 		left := "nothing of it is left running"
 		if serr := a.units.Stop(agentUnit(ag.Name), egressUnit(ag.Name)); serr != nil {
 			left = fmt.Sprintf("it may still be running (%v), so run: ataniq stop %s", serr, ag.Name)
 		}
-		return 0, fmt.Errorf("the agent %q did not start, because %w; %s. Try again with: ataniq open %s", ag.Name, err, left, ag.Name)
+		again := "ataniq open " + ag.Name
+		if fresh {
+			again = openFresh(ag.Name)
+		} else if goesOn && errors.Is(err, errEnded) {
+			again += ". If that ends too, start it with a new conversation: " + openFresh(ag.Name)
+		}
+		return 0, false, fmt.Errorf("the agent %q did not start, because %w; %s. Try again with: %s", ag.Name, err, left, again)
 	}
 	until, linger := " or you", ""
 	if !a.host.Lingers() {
@@ -324,11 +351,15 @@ func (a *app) start(ctx context.Context, ag localagent.Agent, outdated bool, pro
 	if epoch == 1 {
 		fmt.Fprintln(a.out, "The first time, sign in on the client's own screen.")
 	}
-	return epoch, nil
+	if goesOn {
+		// The window takes this command's place, so nothing can be said after it.
+		fmt.Fprintf(a.out, "If its window closes at once, start it with a new conversation: %s\n", openFresh(ag.Name))
+	}
+	return epoch, goesOn, nil
 }
 
 // launch leaves what it started running when it fails.
-func (a *app) launch(ctx context.Context, ag localagent.Agent, ch *buildid.Checker, progs map[string]string, cols, rows int) (uint64, error) {
+func (a *app) launch(ctx context.Context, ag localagent.Agent, ch *buildid.Checker, goesOn bool, progs map[string]string, cols, rows int) (uint64, error) {
 	helper := egressUnit(ag.Name)
 	// One that is left from a crash still has the name.
 	if left, err := a.units.Running(helper); err != nil {
@@ -362,7 +393,7 @@ func (a *app) launch(ctx context.Context, ag localagent.Agent, ch *buildid.Check
 	if err := os.Remove(path.Join(ag.State, logFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return 0, also(fmt.Errorf("the last words of its earlier start cannot be removed: %w", err), hold.Undo())
 	}
-	if err := a.units.Start(a.agentService(ag, progs[holderProgram], hold.N, intent, cols, rows)); err != nil {
+	if err := a.units.Start(a.agentService(ag, progs[holderProgram], hold.N, intent, cols, rows, goesOn)); err != nil {
 		return 0, also(fmt.Errorf("systemd cannot run it: %w", err), hold.Undo())
 	}
 	err = a.await(ctx, ag, hold.N, a.lim.start)
@@ -494,7 +525,11 @@ func (a *app) placesEnv(runtime string) []string {
 // agentService is the holder's unit. The time to stop leaves the holder room to
 // end the agent and to write its last record: without that record the end looks
 // like a crash.
-func (a *app) agentService(ag localagent.Agent, program string, epoch uint64, intent string, cols, rows int) unit {
+func (a *app) agentService(ag localagent.Agent, program string, epoch uint64, intent string, cols, rows int, goesOn bool) unit {
+	argv := append([]string{program}, holderArgs(ag.Name, epoch, intent, cols, rows)...)
+	if goesOn {
+		argv = append(argv, "--continue")
+	}
 	return unit{
 		Name: agentUnit(ag.Name), Description: "Ataniq agent " + ag.Name,
 		Properties: []string{
@@ -504,12 +539,12 @@ func (a *app) agentService(ag localagent.Agent, program string, epoch uint64, in
 			"ExecStopPost=/usr/bin/systemctl --user --no-block stop " + egressUnit(ag.Name),
 		},
 		Env:  a.placesEnv(a.getenv("XDG_RUNTIME_DIR")),
-		Argv: append([]string{program}, holderArgs(ag.Name, epoch, intent, cols, rows)...),
+		Argv: argv,
 	}
 }
 
-// holderArgs is the holder's whole command line in this mode. The holder loads
-// the agent by its name and takes everything else from it.
+// holderArgs is the holder's command line in this mode, but for --continue. The
+// holder loads the agent by its name and takes everything else from it.
 func holderArgs(name string, epoch uint64, intent string, cols, rows int) []string {
 	within := func(n, unset, least, most int) string {
 		if n == 0 {

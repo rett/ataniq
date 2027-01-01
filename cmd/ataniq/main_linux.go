@@ -44,6 +44,7 @@ const usageText = `Ataniq runs an AI agent on this computer, locked into one fol
   ataniq new NAME [FOLDER]   make an agent that may work in FOLDER, which must
                              exist (without FOLDER: in a new one, ~/ataniq/NAME)
   ataniq open NAME           start the agent if it is not running, and show it
+  ataniq open NAME --fresh   start it with a new conversation, not the last one
   ataniq access NAME         show what the agent may reach on the web
   ataniq access NAME web off|search|on   let it search, or open every website
   ataniq access NAME add|remove SITE     let it open one website, or no longer
@@ -60,8 +61,7 @@ Closing the window leaves the agent running. You sign in there the first time.
 The agent sees its folder and none of your other files. It reaches only its
 provider's servers, unless you allow more: see above, or new --web search|on.
 Treat its files like a download, and run no git command in its folder. Nobody
-outside the project has audited the sandbox. Ataniq is not made by the provider
-of the client.
+outside the project has audited the sandbox. The provider did not make Ataniq.
 `
 
 // limits are the waits of the command. Tests shorten them.
@@ -148,7 +148,7 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		}
 	}
 	least, most, wrong := 1, 1, usageError(`"`+verb+`" needs one agent's name`)
-	web := localagent.WebOff
+	web, fresh := localagent.WebOff, false
 	var c change
 	var err error
 	switch verb {
@@ -164,7 +164,11 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 			}
 			most = len(rest)
 		}
-	case "open", "stop", "remove":
+	case "open":
+		if rest, fresh, err = openOptions(rest); err != nil {
+			return err
+		}
+	case "stop", "remove":
 	case "list", "version", "--version":
 		least, most, wrong = 0, 0, `"list" and "version" take nothing after them`
 	default:
@@ -204,13 +208,30 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 	case "access":
 		return a.access(ctx, rest[0], c)
 	case "open":
-		return a.open(ctx, rest[0])
+		return a.open(ctx, rest[0], fresh)
 	case "stop":
 		return a.stop(ctx, rest[0])
 	case "remove":
 		return a.remove(ctx, rest[0])
 	}
 	return a.list()
+}
+
+// openOptions takes the option out of the words after "open".
+func openOptions(words []string) (names []string, fresh bool, err error) {
+	for _, word := range words {
+		switch {
+		case !strings.HasPrefix(word, "-"):
+			names = append(names, word)
+		case word != "--fresh":
+			return nil, false, usageError(`"open" has no option but --fresh`)
+		case fresh:
+			return nil, false, usageError("--fresh is there twice")
+		default:
+			fresh = true
+		}
+	}
+	return names, fresh, nil
 }
 
 // newOptions takes the options out of the words after "new".
