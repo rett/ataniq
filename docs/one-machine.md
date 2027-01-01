@@ -74,7 +74,7 @@ Some states in the list:
   again.
 - `did not start the last time`: open it again and read the reason.
 - `running, but does not answer`: stop it, then open it.
-- `cannot be used`: the line below the list says why.
+- `cannot be used`: the line below the list says why. You can still remove it.
 
 ## What the agent can reach
 
@@ -104,16 +104,14 @@ Keep no socket file in the folder: the agent could talk to its program.
 ## Updates
 
 An agent runs a copy of the client. When yours is newer, the next start brings
-the agent to your version. It never goes back to an older one, and keeps its copy
-when yours cannot be used.
+the agent to your version, and never back to an older one.
 
 > "notes" uses version … of the client now, as you do.
 
 > Ataniq was not tested with version … of the client.
 
-Ataniq can tell a false client only for the versions that it was tested with.
-For all others it trusts your installation: install the client from its provider
-only.
+Ataniq can tell a false client only for the versions that it was tested with, so
+install the client from its provider only.
 
 After an update of Ataniq the next start brings each agent up to date:
 
@@ -154,14 +152,13 @@ Install the client again from its provider.
 
 > There is a new Git repository in the folder.
 
-The agent starts. Run no git command there: see
-[what nobody promises](#what-nobody-promises).
+The agent starts. See [what nobody promises](#what-nobody-promises).
 
 > the agent "notes" did not start, because …; nothing of it is left running.
 
 If the reason names check 12, see whether you are online: a start needs the
-provider. At another check, the sandbox was not as it must be, and the agent
-never ran. Try once more, then report the whole message.
+provider. At another check the agent never ran: try once more, then report the
+whole message.
 
 > "notes" is already open in another window. This one shows it, and you cannot
 > type here.
@@ -172,8 +169,8 @@ Log in to the computer, not with `su` or `sudo`.
 
 > … it is not what Ataniq wrote
 
-A file that Ataniq keeps for the agent was changed, and Ataniq does not mend it.
-Remove the agent and make a new one.
+A file that Ataniq keeps for the agent was changed. Remove the agent and make a
+new one.
 
 ## Remove an agent
 
@@ -186,7 +183,6 @@ ataniq remove notes
 ```
 
 This deletes what Ataniq keeps for the agent, with its sign-in and its
-conversations, once you have typed its name. It also works for an agent that
-`cannot be used`. The folder that the agent worked in stays until you remove it.
+conversations, once you have typed its name. The folder that it worked in stays.
 
 Remove your agents before you uninstall Ataniq with `sudo apt remove ataniq`.
