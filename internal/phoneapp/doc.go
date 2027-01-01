@@ -13,9 +13,10 @@
 // [App.Pairing] has words, it shows them, and the user compares them with the
 // words on the phone. Only [App.ConfirmPairing] puts the key on the list. A
 // phone that is lost is revoked in the key list, which ends its sessions and its
-// notices with the next request.
+// notices with the next request. Then [App.ForgetNotices] deletes its addresses.
 //
-// [App.Run] sends the notices. It is the only part that reaches the network.
+// [App.Run] sends the notices, and [App.TestNotice] one that says it is a test.
+// Nothing else reaches the network.
 //
 // # What holds
 //

@@ -149,6 +149,52 @@ func TestSubscriptionFile(t *testing.T) {
 	}
 }
 
+func TestTestNotice(t *testing.T) {
+	w, s := noticeWorld(t)
+	if phones, taken, err := w.app.TestNotice(t.Context()); phones != 0 || taken != 0 || err != nil {
+		t.Errorf("without a phone: %d, %d, %v", phones, taken, err)
+	}
+	failing := "https://fcm.googleapis.com/fcm/send/failing"
+	s.status[failing] = http.StatusInternalServerError
+	b, _ := w.signedIn()
+	b.noticesOn(apple)
+	b.noticesOn(failing)
+	lost, _ := w.signedIn()
+	lost.noticesOn("https://web.push.apple.com/lost")
+	keys, _ := w.keys.Keys()
+	if err := w.keys.RevokeKeys([]string{keys[1].ID}, w.now); err != nil {
+		t.Fatal(err)
+	}
+	if phones, taken, err := w.app.TestNotice(t.Context()); phones != 2 || taken != 1 || err != nil {
+		t.Errorf("%d phones, %d taken, %v", phones, taken, err)
+	}
+	for range 2 {
+		// A test must not take the place of a notice about a question.
+		if r := <-s.got; r.Header.Get("Topic") != "test" || r.URL.Path == "/lost" {
+			t.Errorf("sent to %s with the topic %q", r.URL, r.Header.Get("Topic"))
+		}
+	}
+	if strings.Contains(w.logText(), "https://") {
+		t.Errorf("the log has an address: %s", w.logText())
+	}
+
+	if err := w.app.ForgetNotices(keys[1].ID); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(w.cfg.Notices.File); err != nil || strings.Contains(string(data), "lost") || !strings.Contains(string(data), apple) {
+		t.Errorf("the file after a phone was forgotten: %s %v", data, err)
+	}
+
+	w.cfg.Notices = nil
+	w.restart()
+	if _, _, err := w.app.TestNotice(t.Context()); !errors.Is(err, ErrNoNotices) {
+		t.Errorf("without notices: %v", err)
+	}
+	if err := w.app.ForgetNotices(keys[1].ID); err != nil {
+		t.Errorf("forgetting without notices: %v", err)
+	}
+}
+
 func TestNotices(t *testing.T) {
 	w, s := noticeWorld(t)
 	b, _ := w.signedIn()

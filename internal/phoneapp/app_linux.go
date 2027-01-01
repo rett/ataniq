@@ -313,7 +313,9 @@ func over(start, now time.Time, life time.Duration) bool {
 //go:embed assets
 var files embed.FS
 
-var pages = template.Must(template.New("").Funcs(template.FuncMap{"parts": parts}).ParseFS(files, "assets/*.html"))
+var pages = template.Must(template.New("").Funcs(template.FuncMap{
+	"parts": parts, "want": want, "fieldWords": func(name string) string { return fieldWords[name] },
+}).ParseFS(files, "assets/*.html"))
 
 // view is what every page is given.
 type view struct {

@@ -29,13 +29,13 @@
 <h1>Questions</h1>
 {{range .Data.Questions}}<a class="card" href="/question/{{.ID}}">
 <span class="row"><strong>{{.Agent}}</strong><span>{{.Left}}</span></span>
-<span class="agent short">{{template "text" .Tool}}{{with .Start}}: {{template "text" .}}{{end}}</span>
+<span class="agent short"><strong>{{want .Tool}}</strong> <span class="raw">{{template "text" .Tool}}</span>{{with .Start}}<br>{{template "text" .}}{{end}}</span>
 </a>
 {{else}}<p class="quiet">No question waits.</p>
 {{end}}
 <h2>Agents</h2>
 {{if .Data.NoAgents}}<p class="warn">The agents cannot be read now.</p>
-{{else}}{{range .Data.Agents}}<div class="card row">
+{{else}}{{range .Data.Agents}}<div class="card fact row">
 <div><strong>{{.Shown}}</strong><br>{{.State}}{{with .Job}}: {{template "text" .}}{{end}}</div>
 {{if .Busy}}<form action="/stop"><input type="hidden" name="agent" value="{{.Name}}"><button class="plain" aria-label="Stop {{.Shown}}">Stop</button></form>
 {{end}}</div>
@@ -43,7 +43,7 @@
 {{end}}{{end}}
 <h2>Last results</h2>
 {{if .Data.NoResults}}<p class="warn">The results cannot be read now.</p>
-{{else}}{{range .Data.Results}}<div class="card">
+{{else}}{{range .Data.Results}}<div class="card fact">
 <div class="row"><span><strong>{{.Agent}}</strong> <span{{if not .Good}} class="bad"{{end}}>{{.Outcome}}</span></span><span>{{.When}}</span></div>
 {{if .Lines}}<details><summary class="agent short">{{template "text" .Start}}</summary>
 <div class="agent">{{range .Lines}}<div class="line">{{template "text" .}}</div>{{end}}</div></details>
@@ -71,9 +71,9 @@
 {{end}}{{if .Escaped}}<p class="warn">Some characters were replaced. They look <mark>\like this</mark>.</p>
 {{end}}<h2 id="from">This comes from the agent</h2>
 <div class="agent" role="group" aria-labelledby="from">
-<h3>Tool</h3><div class="line">{{template "text" .Tool}}</div>
+<h3 class="want">{{want .Tool}}</h3><div class="raw">{{template "text" .Tool}}</div>
 {{with .Folder}}<h3>Folder</h3><div class="line">{{template "text" .}}</div>
-{{end}}{{range .Fields}}<h3 class="name">{{template "text" .Name}}</h3>
+{{end}}{{range .Fields}}<h3>{{with fieldWords .Name}}{{.}} {{end}}<span class="raw">{{template "text" .Name}}</span></h3>
 {{if .NotShown}}<div class="line"><mark>{{.NotShown}} bytes are not shown here</mark></div>
 {{else}}{{range .Lines}}<div class="line">{{template "text" .}}</div>{{end}}
 {{end}}{{end}}{{if .Cut}}<div class="line"><mark>The rest is not shown</mark></div>

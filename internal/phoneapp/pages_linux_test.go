@@ -114,6 +114,40 @@ func TestQuestionPage(t *testing.T) {
 	hasNot(t, page, `id="allow"`)
 }
 
+// The plain words stand above the agent's own names and never in place of them.
+func TestPlainWords(t *testing.T) {
+	w := newWorld(t, nil)
+	b, _ := w.signedIn()
+	head := func(words, raw string) string {
+		return `<h3 class="want">` + words + `</h3><div class="raw">` + raw + `</div>`
+	}
+	field := func(words, raw string) string { return `<h3>` + words + `<span class="raw">` + raw + `</span></h3>` }
+	for _, c := range []struct {
+		tool, input, words string
+		fields             []string
+	}{
+		{"Bash", `{"command":"ls","description":"Look"}`, "Run a command", []string{field("Command ", "command"), field("What it says it is for ", "description")}},
+		{"Write", `{"file_path":"/work/a","content":"x"}`, "Write a file", []string{field("File ", "file_path"), field("Content ", "content")}},
+		{"Edit", `{"file_path":"/work/a","new_string":"x"}`, "Change a file", []string{field("File ", "file_path"), field("", "new_string")}},
+		{"MultiEdit", `{"file_path":"/work/a"}`, "Change a file", nil},
+		{"NotebookEdit", `{"notebook_path":"/work/a"}`, "Change a file", []string{field("", "notebook_path")}},
+		{"Read", `{"file_path":"/work/a"}`, "Read a file", nil},
+		{"WebFetch", `{"url":"https://example.test/"}`, "Open a website", []string{field("Address ", "url")}},
+		{"WebSearch", `{"query":"x"}`, "Search the web", []string{field("", "query")}},
+		{"mcp__mail__send", `{"to":"x"}`, "Use a tool", []string{field("", "to")}},
+		// Nobody gets the words of the app by a name that only looks like one.
+		{"bash", `{"command":"ls"}`, "Use a tool", nil},
+		{"Read ", `{"Command":"ls","command ":"rm"}`, "Use a tool", []string{field("", "Command"), field("", `command<mark>\x20</mark>`)}},
+	} {
+		p, end, result := w.ask("notes", c.tool, c.input)
+		raw := strings.ReplaceAll(c.tool, "Read ", `Read<mark>\x20</mark>`)
+		has(t, b.get("/question/"+p.ID).Body.String(), append(c.fields, head(c.words, raw))...)
+		has(t, b.get("/").Body.String(), `<strong>`+c.words+`</strong> <span class="raw">`+raw+`</span>`)
+		end()
+		<-result
+	}
+}
+
 // Taking the marks off a page gives the shown text, nothing more and nothing less.
 func TestPartsKeepTheText(t *testing.T) {
 	for _, s := range []string{"", "plain", `\\n`, `a\u{202E}b\x20\n`, `\"`, `\`, `c:\\dir\\x41`, `\u{}`, "ü\\tü"} {
