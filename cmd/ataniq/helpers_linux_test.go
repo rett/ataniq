@@ -58,10 +58,17 @@ var clientJSON []byte
 //go:linkname revision ataniq/internal/localagent.revision
 var revision int
 
+// asCommand makes the test's program the command itself, for a test that needs a
+// process of its own.
+const asCommand = "ATANIQ_TEST_COMMAND"
+
 func TestMain(m *testing.M) {
 	sum := sha256.Sum256([]byte(clientData))
 	pinVersion, pinSHA256 = clientVersion, hex.EncodeToString(sum[:])
 	clientJSON = bytes.ReplaceAll(clientJSON, []byte(`"/usr/`), []byte(`"/nonexistent/`))
+	if os.Getenv(asCommand) != "" {
+		main()
+	}
 	os.Exit(m.Run())
 }
 
@@ -108,6 +115,8 @@ type machine struct {
 	handoverErr    error
 	typed          string    // what the user answers to a question
 	in             io.Reader // the user, when typed is not enough
+	hideErr        error
+	hidden         bool // the terminal does not show what is typed
 
 	mu      sync.Mutex
 	units   map[string]*process
@@ -349,8 +358,8 @@ func (m *machine) Start(u unit) error {
 		if err != nil {
 			return err
 		}
-		if access, err := s.Access(u.Argv[1]); err != nil || access.Digest() != u.Argv[2] {
-			return fmt.Errorf("the helper refuses the access %+v (%v)", access, err)
+		if helper, err := s.Helper(u.Argv[1]); err != nil || helper.Digest() != u.Argv[2] {
+			return fmt.Errorf("the helper refuses the access and the sign-in %+v (%v)", helper, err)
 		}
 		helper := m.helper
 		if helper == nil {
@@ -596,6 +605,14 @@ func (m *machine) Terminal() (int, int, bool) {
 	return 120, 40, !m.noTerminal
 }
 func (m *machine) Lingers() bool { return m.lingers }
+
+func (m *machine) HideTyping() (func() error, bool, error) {
+	if m.hideErr != nil {
+		return nil, false, m.hideErr
+	}
+	m.hidden = true
+	return func() error { m.hidden = false; return nil }, !m.noTerminal, nil
+}
 
 // Handover is a console that attaches at once: it takes the ticket out of its
 // file, and the holder has a window for it.

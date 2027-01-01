@@ -95,7 +95,7 @@ func (a *app) state(e localagent.Entry, load func(string) (localagent.Agent, err
 		return state, note
 	}
 	if err != nil {
-		note = e.Name + ": " + err.Error() + "."
+		note = e.Name + ": " + noAgent(err, e.Name).Error() + "."
 		if running {
 			note += " It is still running. Stop it with: ataniq stop " + e.Name
 		}
@@ -114,7 +114,11 @@ func (a *app) doing(ag localagent.Agent, running bool) (state, note string) {
 		if err == nil {
 			if st, err := client(ag).Status(epoch); err == nil {
 				if a.runsWith(ag) == hasOther {
-					note = ag.Name + " runs with what it was allowed to reach before you changed that. To restart it: ataniq stop " + ag.Name + ", and then ataniq open " + ag.Name + "."
+					had := "what it was allowed to reach"
+					if ag.SignIn == localagent.APIKey {
+						had += ", or the sign-in that it had,"
+					}
+					note = ag.Name + " runs with " + had + " before you changed that. To restart it: ataniq stop " + ag.Name + ", and then ataniq open " + ag.Name + "."
 				}
 				if st.WriterPresent {
 					return stateOpen, note
