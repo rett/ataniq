@@ -21,6 +21,10 @@ func TestSystemdRun(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("got\n%q, want\n%q", got, want)
 	}
+	got = systemdRun(unit{Name: "x.service", Argv: []string{"/bin/x"}, AskOne: true})
+	if all := strings.Join(got, " "); strings.Count(all, "KillMode=") != 1 || !strings.Contains(all, " --property=KillMode=mixed ") {
+		t.Errorf("a unit whose program alone is asked to stop: %q", got)
+	}
 }
 
 // answering is a systemd whose programs give one answer.
@@ -80,6 +84,47 @@ func TestSystemdStop(t *testing.T) {
 	s, _ = answering(result{code: 1, errout: "Job \x1b failed\nmore"}, nil)
 	if err := s.Stop("x.service"); err == nil || err.Error() != "systemctl says: Job ? failed" {
 		t.Errorf("the error is %v", err)
+	}
+}
+
+func TestSystemdTimer(t *testing.T) {
+	for _, c := range []struct {
+		state, want string // of the timer, and the last call
+		enable      bool
+		err         error
+	}{
+		{"loaded", "systemctl --user enable --now --quiet x.timer", true, nil},
+		{"loaded", "systemctl --user disable --now --quiet x.timer", false, nil},
+		{"not-found", "systemctl --user show --property=LoadState --value x.timer", true, errNotInstalled},
+		{"not-found", "systemctl --user show --property=LoadState --value x.timer", false, nil},
+	} {
+		s, asked := answering(result{out: c.state + "\n"}, nil)
+		turn := s.Disable
+		if c.enable {
+			turn = s.Enable
+		}
+		if err := turn("x.timer"); err != c.err {
+			t.Errorf("%+v: %v", c, err)
+		}
+		if got := strings.Join(*asked, " "); got != c.want {
+			t.Errorf("%+v: asked %q", c, got)
+		}
+	}
+	s, _ := answering(result{code: 1, errout: "no bus"}, nil)
+	if s.Enable("x.timer") == nil || s.Disable("x.timer") == nil {
+		t.Error("a failure is none")
+	}
+}
+
+func TestSystemdGetenv(t *testing.T) {
+	s, _ := answering(result{out: "HOME=/h\nXDG_STATE_HOME=/a=b\nODD=$'a\\nb'\n"}, nil)
+	for name, want := range map[string]string{"XDG_STATE_HOME": "/a=b", "STATE_HOME": "", "HOME": "/h"} {
+		if got, err := s.Getenv(name); got != want || err != nil {
+			t.Errorf("%s is %q, %v", name, got, err)
+		}
+	}
+	if got, err := s.Getenv("ODD"); err == nil {
+		t.Errorf("a quoted value is %q", got)
 	}
 }
 

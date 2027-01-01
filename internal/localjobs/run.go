@@ -30,12 +30,20 @@ const (
 
 var outcomes = []Outcome{Done, Failed, TimeLimit, SpendLimit, Stopped, NotStarted}
 
+// Begun is a run that has begun and has no end yet. One that is left after its
+// runner has gone was cut off.
+type Begun struct {
+	Start time.Time `json:"start"`
+	// Epoch is the number of the agent's start that is this run, or 0 before that.
+	Epoch uint64 `json:"epoch,omitempty"`
+}
+
 // Run is the result of one run that has ended.
 type Run struct {
 	Start         time.Time `json:"start"`
 	End           time.Time `json:"end"`
 	Outcome       Outcome   `json:"outcome"`
-	Text          string    `json:"text,omitempty"` // the agent's words: data
+	Text          string    `json:"text,omitempty"` // the agent's words, or why there are none: data
 	WaitedMinutes int       `json:"waited_minutes,omitempty"`
 	CostCents     *int      `json:"cost_cents,omitempty"` // nil when it is not known
 }

@@ -5,6 +5,11 @@
 //	ataniq-egress-NAME  the agent's one way to the network
 //	ataniq-agent-NAME   the holder, which starts the sandbox with the agent
 //
+// A third unit, ataniq-job-NAME, is there while the agent does a job. It runs this
+// command, which starts the other two, watches them and records how the job ended.
+// While an agent has a job, the timer ataniq-jobs.timer of the package calls this
+// command each minute, and that starts the jobs that are due.
+//
 // Both take what the agent may reach from its record when they start. So a change
 // by "ataniq access" holds the lock that a start holds, stops nothing, and counts
 // from the next start. The same goes for "ataniq key", but the helper reads the key
@@ -42,14 +47,14 @@ var version = "0.0.0-dev"
 
 const usageText = `Ataniq runs an AI agent on this computer, locked into one folder.
 
-  ataniq new NAME [FOLDER]   make an agent that may work in FOLDER, which must
-                             exist (without FOLDER: in a new one, ~/ataniq/NAME)
+  ataniq new NAME [FOLDER]   make an agent for FOLDER, or a new ~/ataniq/NAME
   ataniq open NAME           start the agent if it is not running, and show it
   ataniq open NAME --fresh   start it with a new conversation, not the last one
   ataniq access NAME         show what the agent may reach on the web
   ataniq access NAME web off|search|on   let it search, or open every website
   ataniq access NAME add|remove SITE     let it open one website, or no longer
   ataniq key NAME [set|remove]   say if it has an API key, set one or delete it
+  ataniq schedule NAME       let it work at set times: ataniq schedule --help
   ataniq stop NAME           stop the agent; its files stay
   ataniq remove NAME         delete the agent and its sign-in, not its FOLDER
   ataniq list                show your agents and what each is doing
@@ -73,12 +78,13 @@ type limits struct {
 	start  time.Duration // for the holder: longer than the time limit of the sandbox's checks
 	answer time.Duration // for a holder that runs and does not answer
 	stop   time.Duration // for a holder that was asked to stop
+	watch  time.Duration // between two looks at a job that runs
 	poll   time.Duration
 }
 
 var realLimits = limits{
 	lock: 150 * time.Second, egress: 10 * time.Second, refuse: 5 * time.Second, start: 90 * time.Second,
-	answer: 10 * time.Second, stop: 15 * time.Second, poll: 100 * time.Millisecond,
+	answer: 10 * time.Second, stop: 15 * time.Second, poll: 100 * time.Millisecond, watch: time.Second,
 }
 
 // app is the command with what it needs from outside.
@@ -90,6 +96,7 @@ type app struct {
 	units       units
 	host        host
 	build       func() (*buildid.Checker, error)
+	now         func() time.Time // the time of the day, in the time zone of the computer
 	lim         limits
 
 	store *localagent.Store
@@ -112,6 +119,9 @@ func main() {
 	a := &app{
 		in: os.Stdin, out: os.Stdout, errout: os.Stderr, getenv: os.Getenv, uid: os.Geteuid(),
 		units: systemd{runProgram}, host: realHost{}, build: buildid.NewChecker, lim: realLimits,
+		// Without Go's own clock, which stands still while the computer sleeps. The
+		// network helper counts the time of the questions in the same way.
+		now: func() time.Time { return time.Now().Round(0) },
 	}
 	code := a.run(ctx, os.Args[1:])
 	stop()
@@ -125,7 +135,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 	case err == nil:
 		return exitOK
 	case errors.As(err, &usage):
-		fmt.Fprintf(a.errout, "ataniq: %s\n\n%s", usage, usageText)
+		fmt.Fprintf(a.errout, "ataniq: %s\n\n%s", usage, helpOf(args))
 		return exitUsage
 	}
 	keep := ""
@@ -137,6 +147,17 @@ func (a *app) run(ctx context.Context, args []string) int {
 	return exitFail
 }
 
+// helpOf is the help for a command line.
+func helpOf(args []string) string {
+	if len(args) > 0 && args[0] == "help" {
+		args = args[1:]
+	}
+	if len(args) > 0 && args[0] == "schedule" {
+		return scheduleText
+	}
+	return usageText
+}
+
 func (a *app) dispatch(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return usageError("say what to do")
@@ -144,7 +165,7 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 	verb, rest := args[0], args[1:]
 	for _, arg := range args {
 		if arg == "--help" || arg == "-h" || verb == "help" {
-			fmt.Fprint(a.out, usageText)
+			fmt.Fprint(a.out, helpOf(args))
 			return nil
 		}
 	}
@@ -152,6 +173,7 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 	web, fresh := localagent.WebOff, false
 	var c change
 	what := "" // of "key"
+	var p plan
 	var err error
 	switch verb {
 	case "new":
@@ -173,10 +195,22 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 			}
 			most = len(rest)
 		}
+	case "schedule":
+		if len(rest) > 0 {
+			if p, err = schedulePlan(rest[1:]); err != nil {
+				return err
+			}
+			most = len(rest)
+		}
 	case "open":
 		if rest, fresh, err = openOptions(rest); err != nil {
 			return err
 		}
+	// The next two are for units, and not in the usage text.
+	case "run-due":
+		least, most, wrong = 0, 0, `"run-due" takes nothing after it`
+	case "run-job":
+		least, most, wrong = 2, 2, `"run-job" needs an agent's name and a job's id`
 	case "stop", "remove":
 	case "list", "version", "--version":
 		least, most, wrong = 0, 0, `"list" and "version" take nothing after them`
@@ -218,8 +252,14 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		return a.access(ctx, rest[0], c)
 	case "key":
 		return a.key(ctx, rest[0], what)
+	case "schedule":
+		return a.schedule(rest[0], p)
 	case "open":
 		return a.open(ctx, rest[0], fresh)
+	case "run-due":
+		return a.startDue(ctx)
+	case "run-job":
+		return a.runJob(ctx, rest[0], rest[1])
 	case "stop":
 		return a.stop(ctx, rest[0])
 	case "remove":
