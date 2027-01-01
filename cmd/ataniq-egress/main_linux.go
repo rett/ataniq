@@ -244,28 +244,33 @@ func route(s *localagent.Store, name string, h localagent.Helper) (host string, 
 
 // phoneHost tells whether a host is the address of the phone's pages. The address can
 // change while an agent runs, so each call reads the small file with the settings
-// anew. Settings that are missing or cannot be read name no host, and the log has one
-// line about the latter.
+// anew. Without settings there is no such host. While they cannot be read, it is the
+// one that was read last, and the log has one line about that.
 func phoneHost(getenv func(string) string, log func(string)) func(host string) bool {
-	var once sync.Once
-	unknown := func(err error) bool {
-		if !errors.Is(err, phonectl.ErrNotSetUp) {
-			once.Do(func() {
-				log(fmt.Sprintf("the address of your phone's pages is not known, so it is not refused: %v", err))
-			})
-		}
-		return false
-	}
-	places, err := phonectl.FindPlaces(getenv)
-	if err != nil {
-		return func(string) bool { return unknown(err) }
-	}
+	places, noPlaces := phonectl.FindPlaces(getenv)
+	var mu sync.Mutex // held while reading too, so that no older host comes last
+	last, said := "", false
 	return func(host string) bool {
-		s, err := phonectl.ReadSettings(places.State)
-		if err != nil {
-			return unknown(err)
+		mu.Lock()
+		defer mu.Unlock()
+		s, err := phonectl.Settings{}, noPlaces
+		if err == nil {
+			s, err = phonectl.ReadSettings(places.State)
 		}
-		return host == s.Host()
+		switch {
+		case err == nil:
+			last = s.Host()
+		case errors.Is(err, phonectl.ErrNotSetUp):
+			last = ""
+		case !said:
+			said = true
+			then := "is not known, so it is not refused"
+			if last != "" {
+				then = "can be another one now, and the one from before is still refused"
+			}
+			log(fmt.Sprintf("the address of your phone's pages %s: %v", then, err))
+		}
+		return last != "" && host == last
 	}
 }
 

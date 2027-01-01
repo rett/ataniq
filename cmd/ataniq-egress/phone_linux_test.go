@@ -78,16 +78,67 @@ func TestPhoneHost(t *testing.T) {
 	if len(log) != 0 {
 		t.Errorf("the log has %q", log)
 	}
-	if err := os.WriteFile(folder+"/settings.json", []byte("{"), 0o600); err != nil {
-		t.Fatal(err)
+	settings := folder + "/settings.json"
+	damage := func() {
+		t.Helper()
+		if err := os.WriteFile(settings, []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
-	check("damaged", "other.example.com", false)
-	check("damaged", "other.example.com", false)
-	if len(log) != 1 || !strings.Contains(log[0], "settings.json") || strings.Contains(log[0], "\n") {
+	damage()
+	check("damaged", "other.example.com", true)
+	check("damaged", "other.example.com", true)
+	check("damaged", "box.example.com", false)
+	check("damaged", "", false)
+	if len(log) != 1 || !strings.Contains(log[0], "settings.json") || !strings.Contains(log[0], "still refused") || strings.Contains(log[0], "\n") {
 		t.Errorf("the log has %q", log)
 	}
 	u.setPhone(t, "https://box.example.com")
 	check("set up again", "box.example.com", true)
+	check("set up again", "other.example.com", false)
+
+	if err := os.Chmod(folder, 0o770); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := phonectl.ReadSettings(folder); err == nil {
+		t.Error("settings are read that others can write")
+	}
+	check("another mode", "box.example.com", true)
+	if err := os.Chmod(folder, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(settings); err != nil {
+		t.Fatal(err)
+	}
+	check("removed", "box.example.com", false)
+	damage()
+	check("damaged after that", "box.example.com", false)
+	if len(log) != 1 {
+		t.Errorf("the log has %q", log)
+	}
+}
+
+// What was never read is not known, and the log says that.
+func TestPhoneHostThatWasNeverRead(t *testing.T) {
+	u := newUser(t)
+	if err := os.WriteFile(u.setPhone(t, "https://box.example.com")+"/settings.json", []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, getenv := range map[string]func(string) string{
+		"damaged":   u.getenv,
+		"no places": func(string) string { return "" },
+	} {
+		var log []string
+		is := phoneHost(getenv, func(line string) { log = append(log, line) })
+		for _, host := range []string{"", "box.example.com"} {
+			if is(host) {
+				t.Errorf("%s: %q is refused", name, host)
+			}
+		}
+		if len(log) != 1 || !strings.Contains(log[0], "is not known, so it is not refused") {
+			t.Errorf("%s: the log has %q", name, log)
+		}
+	}
 }
 
 // A damaged file stops nothing, and is in the log before the agent asks for anything.
