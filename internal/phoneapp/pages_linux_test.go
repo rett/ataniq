@@ -141,7 +141,7 @@ func TestLongestQuestion(t *testing.T) {
 			t.Errorf("%s: %d lines, want %d", name, n, lines+1)
 		}
 		for list := range strings.SplitSeq(page, "<ol ") {
-			if n := strings.Count(list, "<li "); n > maxList {
+			if n := strings.Count(list, "<li "); n > 200 {
 				t.Errorf("%s: a list has %d rows, which takes a browser too long", name, n)
 			}
 		}
