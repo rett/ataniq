@@ -15,13 +15,15 @@ import (
 
 // revision counts the versions of what this package writes for an agent. Raise
 // it with every change of the settings, the filter, the profile, the inputs or
-// another file: TestRevision fails until that is done. It tells an older agent
-// from one of a newer Ataniq. The revision 2 writes the same files as 1, but for
-// any version of the client, and an Ataniq of revision 1 must not take such an
-// agent back to the one that it knows.
+// another file: TestRevision or TestAccessGolden fails until that is done. It
+// tells an older agent from one of a newer Ataniq. The revision 2 writes the same
+// files as 1, but for any version of the client, and an Ataniq of revision 1 must
+// not take such an agent back to the one that it knows. The revision 3 writes the
+// same files as 2 for an agent without access to the web, which is all that 2
+// knows.
 //
 // It is a variable for the tests of the command.
-var revision = 2
+var revision = 3
 
 // maxOwnFile bounds a file that Ataniq wrote for an agent.
 const maxOwnFile = 1 << 20
@@ -69,20 +71,29 @@ func (s *Store) Renew(name string, tools Tools) (Agent, error) {
 	if err := s.unfit(client); err != nil {
 		return Agent{}, refuse(err, "the agent %q can no longer use its copy of the client, because %v, and your own client cannot take its place: %v", name, err, why)
 	}
-	_, r, files, err := s.compose(name, old.Folder, old.Git, client, tools)
+	// The rest stays, also which .git Ataniq's protected copy is of.
+	r := old
+	r.ClientVersion, r.ClientSHA256 = client.version, client.sha256
+	_, r, files, err := s.write(r, tools)
 	if err != nil {
 		s.dropClients(t) // one that was copied just now
 		return Agent{}, refuse(err, "the agent %q cannot be brought up to date: %v", name, placeErr(old.Folder, err))
 	}
-	// Ataniq's protected copy is still of the .git that the old record knows.
-	r.GitID = old.GitID
-	r = r.sealed()
 	if err := s.step("client"); err != nil {
 		return Agent{}, err
 	}
+	if err := s.rewrite(t, old, r, files); err != nil {
+		return Agent{}, err
+	}
+	return s.Load(name)
+}
 
+// rewrite puts the record r and its files in the place of old and its files. When
+// it is ended before its last step, the record has r's access with the digests of
+// both, and the next Renew or SetAccess goes on from there.
+func (s *Store) rewrite(t *tree, old, r record, files map[string][]byte) error {
 	under := old
-	under.Revision, under.Files = r.Revision, maps.Clone(old.Files)
+	under.Access, under.Revision, under.Files = r.Access, r.Revision, maps.Clone(old.Files)
 	for rel, now := range r.Files {
 		before, ok := old.Files[rel]
 		if !ok {
@@ -93,22 +104,22 @@ func (s *Store) Renew(name string, tools Tools) (Agent, error) {
 		}
 		under.Files[rel] = before
 	}
-	if err := s.replace(t, recordFile(name), under.sealed().bytes()); err != nil {
-		return Agent{}, err
+	if err := s.replace(t, recordFile(r.Name), under.sealed().bytes()); err != nil {
+		return err
 	}
 	for _, rel := range slices.Sorted(maps.Keys(files)) {
 		if slices.Equal(old.Files[rel], r.Files[rel]) {
 			continue
 		}
-		if err := s.replace(t, path.Join("agents", name, rel), files[rel]); err != nil {
-			return Agent{}, err
+		if err := s.replace(t, path.Join("agents", r.Name, rel), files[rel]); err != nil {
+			return err
 		}
 	}
-	if err := s.replace(t, recordFile(name), r.bytes()); err != nil {
-		return Agent{}, err
+	if err := s.replace(t, recordFile(r.Name), r.bytes()); err != nil {
+		return err
 	}
 	s.dropClients(t)
-	return s.Load(name)
+	return nil
 }
 
 // Moved says that the programs of a start are at other places than when the
@@ -143,7 +154,7 @@ func (s *Store) RenewGit(name string) (Agent, error) {
 	}
 	git := hasGit(old.Folder)
 	tools := old.tools()
-	a, r, _, err := s.compose(name, old.Folder, git, old.client(), tools)
+	a, r, _, err := s.write(chosen(name, old.Folder, git, old.client(), old.Access), tools)
 	if err != nil {
 		return Agent{}, placeErr(old.Folder, err)
 	}
@@ -157,7 +168,7 @@ func (s *Store) RenewGit(name string) (Agent, error) {
 		}
 		// First the record forgets the old one. It would else fit again if the
 		// user put that one back after an interruption, with the new one's copy.
-		_, without, _, err := s.compose(name, old.Folder, false, old.client(), tools)
+		_, without, _, err := s.write(chosen(name, old.Folder, false, old.client(), old.Access), tools)
 		if err != nil {
 			return Agent{}, placeErr(old.Folder, err)
 		}

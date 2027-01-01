@@ -30,6 +30,7 @@ const (
 	newCopy = "new"
 
 	versionSlot = "@VERSION@"
+	siteSlot    = "@SITE@"
 	// markerName is the settings' variable whose value the probe looks for.
 	markerName = "ATANIQ_SETTINGS"
 )
@@ -51,8 +52,14 @@ type client struct {
 	// Places are the files where the client itself can be when the one on PATH
 	// only starts it. "~" stands for the home, and a last name @VERSION@ for every
 	// file there that has a version for its name.
-	Places   []string        `json:"places"`
+	Places []string `json:"places"`
+	// Settings are those of an agent that may not use the web: they deny every
+	// tool for it.
 	Settings json.RawMessage `json:"settings"`
+	// Web has the rules that each level of the web but [WebOff] allows, and Site
+	// the rule for one website, named by @SITE@.
+	Web  map[string][]string `json:"web"`
+	Site string              `json:"site"`
 }
 
 func theClient() client {
@@ -71,6 +78,45 @@ func (c client) settings(version string) []byte {
 	}
 	b.WriteByte('\n')
 	return bytes.ReplaceAll(b.Bytes(), []byte(versionSlot), []byte(version))
+}
+
+// settingsFor is settings with what the access allows. To the client a denied tool
+// is denied in every use, so a tool of which a rule allows a part is not denied.
+func (c client) settingsFor(version string, a Access) []byte {
+	out := c.settings(version)
+	allow := slices.Clone(c.Web[a.Web])
+	for _, site := range a.Sites {
+		allow = append(allow, strings.ReplaceAll(c.Site, siteSlot, site))
+	}
+	if len(allow) == 0 {
+		return out
+	}
+	var all, rules map[string]json.RawMessage
+	var deny []string
+	read := func(data []byte, to any) {
+		if err := json.Unmarshal(data, to); err != nil {
+			panic(err) // a built-in file, as below
+		}
+	}
+	read(out, &all)
+	read(all["permissions"], &rules)
+	read(rules["deny"], &deny)
+	deny = slices.DeleteFunc(deny, func(tool string) bool {
+		return slices.ContainsFunc(allow, func(rule string) bool { return rule == tool || strings.HasPrefix(rule, tool+"(") })
+	})
+	write := func(v any) []byte {
+		var b bytes.Buffer
+		e := json.NewEncoder(&b)
+		e.SetEscapeHTML(false)
+		e.SetIndent("", "  ")
+		if err := e.Encode(v); err != nil {
+			panic(err)
+		}
+		return b.Bytes()
+	}
+	rules["allow"], rules["deny"] = write(allow), write(deny)
+	all["permissions"] = write(rules)
+	return write(all)
 }
 
 // env is the settings' variables, sorted by name. The client gets them with its
