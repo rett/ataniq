@@ -4,6 +4,10 @@
 // agent's record says that it may reach besides. For an agent that signs in with an
 // API key it also serves the provider route, and reads the key for each request.
 //
+// It hands the questions of the agent's client to the service that shows them on the
+// user's phone, under the agent's name of its own command line. Without that service
+// the client gets no decision at once, and asks on its own screen.
+//
 // The digest on the command line adds nothing. It says which access and which
 // sign-in were meant when the agent was started. A running agent's client keeps the
 // settings of its start, so a helper that is started again after one of them was
@@ -21,11 +25,13 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"sync"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 
 	"ataniq/internal/agentegress"
+	"ataniq/internal/asklink"
 	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/localagent"
 )
@@ -61,6 +67,12 @@ started to reach and how it signs in. When the record says something else by now
 the command refuses: stop the agent and open it again. It finds the record as
 "ataniq" does, by HOME and XDG_STATE_HOME.
 
+When the agent's client wants to ask you something, the command passes the
+question on to the service for your phone, through a socket in the folder
+$XDG_RUNTIME_DIR/ataniq/phone, which no agent can see. Without that service there
+is no decision, and the client asks on its own screen. How long questions have been
+open is kept in $XDG_RUNTIME_DIR/ataniq/helper/NAME/waited.
+
 The socket is $XDG_RUNTIME_DIR/ataniq/egress/NAME/egress.sock, in a folder that
 only you can open. SIGTERM or SIGINT ends the command and removes the socket.
 It does not run as root.
@@ -68,7 +80,10 @@ It does not run as root.
 The log on standard error names each host asked for. A line "tunnel host=HOST"
 is a host that was allowed, written when its connection ends. A line "refused"
 gives the reason. A line "provider" is a request with the API key, without its
-path or content. After 10 refusals in a minute the rest are only counted.
+path or content. A line "ask end=END seconds=N" is a question that was open for N
+seconds, without its content. END is allowed, refused, no-decision or gone, which
+means that the client did not wait for the answer. After 10 refusals in a minute
+the rest are only counted, and so are questions without an answer of yours.
 
 Exit status: 0 ended by a signal, 1 refused or failed, 2 wrong usage.
 `
@@ -137,11 +152,22 @@ func serve(ctx context.Context, name, digest string, p process) error {
 	access := helper.Access
 	hosts, anyName := reach(policy, access)
 	apiHost, apiKey := route(store, name, helper)
-	folder, err := makeFolder(p.getenv("XDG_RUNTIME_DIR"), name, p.uid)
+	runtime := p.getenv("XDG_RUNTIME_DIR")
+	folder, err := makeFolder(runtime, p.uid, "ataniq", "egress", name)
 	if err != nil {
 		return fmt.Errorf("refused: %w", err)
 	}
-	log := func(line string) { fmt.Fprintf(p.errout, "ataniq-egress: %s\n", line) }
+	own, err := makeFolder(runtime, p.uid, "ataniq", "helper", name)
+	if err != nil {
+		return fmt.Errorf("refused: %w", err)
+	}
+	var logging sync.Mutex // the clock's lines come beside those of the agent
+	log := func(line string) {
+		logging.Lock()
+		defer logging.Unlock()
+		fmt.Fprintf(p.errout, "ataniq-egress: %s\n", line)
+	}
+	clock := agentegress.NewWaitClock(own, log)
 	a, err := agentegress.Listen(agentegress.Config{
 		Folder:  folder,
 		Hosts:   hosts,
@@ -152,6 +178,7 @@ func serve(ctx context.Context, name, digest string, p process) error {
 		Signature: policy.EgressSignature(),
 		APIHost:   apiHost,
 		APIKey:    apiKey,
+		Ask:       clock.Around(asker(runtime, name)),
 		Log:       log,
 	})
 	if errors.Is(err, unix.EWOULDBLOCK) {
@@ -159,6 +186,10 @@ func serve(ctx context.Context, name, digest string, p process) error {
 	}
 	if err != nil {
 		return fmt.Errorf("refused: %w", err)
+	}
+	// Not before: another helper that still serves the agent needs its file.
+	if err := clock.Reset(); err != nil {
+		return errors.Join(err, a.Close())
 	}
 	level := access.Web
 	if level == localagent.WebOff {
@@ -203,6 +234,12 @@ func route(s *localagent.Store, name string, h localagent.Helper) (host string, 
 	return s.APIHost(), func() (string, error) { return s.Key(name) }
 }
 
+// asker puts the questions of the agent name to the service for the user's phone.
+func asker(runtime, name string) func(context.Context, []byte) ([]byte, error) {
+	folder := agentegress.PhoneFolder(runtime)
+	return func(ctx context.Context, body []byte) ([]byte, error) { return asklink.Ask(ctx, folder, name, body) }
+}
+
 // reach is what the proxy lets pass for the access. It takes no host twice, and a
 // website can be one of the provider's hosts too.
 func reach(policy sandboxnet.Policy, access localagent.Access) (hosts []string, anyName bool) {
@@ -215,11 +252,11 @@ func reach(policy sandboxnet.Policy, access localagent.Access) (hosts []string, 
 	return hosts, access.Web == localagent.WebOn
 }
 
-// makeFolder makes the missing folders of runtime/ataniq/egress/name and
-// answers that path. It follows no link, and refuses a folder that is not
-// uid's or that others can write to. The mode of the last one is for
-// agentegress to check.
-func makeFolder(runtime, name string, uid int) (string, error) {
+// makeFolder makes the missing ones of the folders below runtime, each in the one
+// before, and answers the path of the last. It follows no link, and refuses a folder
+// that is not uid's or that others can write to. The mode of the socket's folder is
+// for agentegress to check.
+func makeFolder(runtime string, uid int, folders ...string) (string, error) {
 	if !filepath.IsAbs(runtime) {
 		return "", errors.New("XDG_RUNTIME_DIR does not name your runtime folder; a normal login sets it")
 	}
@@ -231,7 +268,7 @@ func makeFolder(runtime, name string, uid int) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, element := range []string{"ataniq", "egress", name} {
+	for _, element := range folders {
 		path = filepath.Join(path, element)
 		if err := unix.Mkdirat(dir, element, 0o700); err != nil && !errors.Is(err, unix.EEXIST) {
 			unix.Close(dir)
