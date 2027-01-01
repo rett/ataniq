@@ -194,6 +194,10 @@ func (x *exchange) run() (end string) {
 		return x.failed(err)
 	}
 	defer answer.Body.Close()
+	if x.ctx.Err() != nil || x.body.tooLarge.Load() || x.body.broken.Load() {
+		// The answer is to a request that was cut off at the same moment.
+		return x.failed(nil)
+	}
 	if answer.StatusCode < 200 || answer.StatusCode >= 300 && answer.StatusCode < 400 && answer.StatusCode != http.StatusNotModified {
 		return x.refuse(refuseRedirect)
 	}
@@ -451,10 +455,9 @@ func (m *masker) next(piece []byte, last bool) []byte {
 	return all[:len(all)-keep]
 }
 
-// failed answers a request that got no answer from the provider. Nothing of err
+// failed answers a request that got no answer of use. Nothing of err
 // goes further than the choice of a fixed text.
 func (x *exchange) failed(err error) string {
-	tooLarge, broken := x.body.state()
 	var late net.Error
 	var certificate *tls.CertificateVerificationError
 	switch end := x.endOr(""); {
@@ -462,9 +465,9 @@ func (x *exchange) failed(err error) string {
 		return x.refuse(refuseIdle)
 	case end != "":
 		return end
-	case tooLarge:
+	case x.body.tooLarge.Load():
 		return x.refuse(refuseTooLarge)
-	case broken:
+	case x.body.broken.Load():
 		return x.refuse(refuseBody)
 	case errors.As(err, &certificate):
 		return x.refuse(refuseCertificate)
@@ -527,9 +530,10 @@ type clientBody struct {
 	r    io.Reader
 	left int64
 
-	mu               sync.Mutex // held while reading the connection
-	ended, stopped   bool
-	tooLarge, broken bool
+	tooLarge, broken atomic.Bool
+
+	mu             sync.Mutex // held while reading the connection
+	ended, stopped bool
 }
 
 var errBodyStopped = errors.New("agentegress: the body is no longer read")
@@ -537,13 +541,13 @@ var errBodyStopped = errors.New("agentegress: the body is no longer read")
 func (b *clientBody) Read(p []byte) (int, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	if b.stopped || b.tooLarge {
+	if b.stopped || b.tooLarge.Load() {
 		return 0, errBodyStopped
 	}
 	n, err := b.r.Read(p)
 	b.x.idle.Reset(b.x.p.idle)
 	if b.left -= int64(n); b.left < 0 {
-		b.tooLarge = true
+		b.tooLarge.Store(true)
 		return 0, errBodyStopped
 	}
 	switch {
@@ -557,19 +561,13 @@ func (b *clientBody) Read(p []byte) (int, error) {
 			b.x.cancel(errClientGone)
 		})
 	default:
-		b.broken = true
+		b.broken.Store(true)
 	}
 	return n, err
 }
 
 // Close does nothing, since it must not wait for a Read: stop ends the body.
 func (b *clientBody) Close() error { return nil }
-
-func (b *clientBody) state() (tooLarge, broken bool) {
-	b.mu.Lock()
-	defer b.mu.Unlock()
-	return b.tooLarge, b.broken
-}
 
 // stop ends the body and tells whether the client may still be sending it. A
 // nil b is the body of a request that was not read.

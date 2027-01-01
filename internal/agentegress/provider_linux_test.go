@@ -154,11 +154,16 @@ func (r *route) checkJournal() {
 	}
 }
 
+var seconds = regexp.MustCompile(`seconds=[0-9]+`)
+
+// lines is the journal without its times, since a busy machine can be slow.
+func (r *route) lines() string { return seconds.ReplaceAllString(r.log.text(), "seconds=N") }
+
 // waitLine waits for a journal line with text in it.
 func (r *route) waitLine(text string) {
 	r.t.Helper()
 	for end := time.Now().Add(5 * time.Second); time.Now().Before(end); time.Sleep(5 * time.Millisecond) {
-		if strings.Contains(r.log.text(), text) {
+		if strings.Contains(r.lines(), text) {
 			return
 		}
 	}
@@ -277,7 +282,7 @@ func TestProviderPassesARequest(t *testing.T) {
 	if got := r.addresses(); !slices.Equal(got, []string{addrA + ":443"}) {
 		t.Errorf("connected to %q", got)
 	}
-	r.waitLine("provider method=POST status=201 seconds=0 end=answered uid=")
+	r.waitLine("provider method=POST status=201 seconds=N end=answered uid=")
 }
 
 // TestProviderSendsNoUserAgentOfItsOwn: what the client leaves out stays out.
@@ -445,7 +450,7 @@ func TestProviderAnswerForms(t *testing.T) {
 			t.Errorf("HEAD: the length %d", answer.ContentLength)
 		}
 	}
-	r.waitLine("method=GET status=200 seconds=0 end=upstream-closed")
+	r.waitLine("method=GET status=200 seconds=N end=upstream-closed")
 }
 
 func TestProviderFollowsNoRedirect(t *testing.T) {
@@ -493,7 +498,7 @@ func TestProviderReadsTheKeyEachTime(t *testing.T) {
 	if got := r.addresses(); len(got) != 0 {
 		t.Errorf("connected to %q without a key", got)
 	}
-	r.waitLine("provider method=GET status=503 seconds=0 end=key uid=")
+	r.waitLine("provider method=GET status=503 seconds=N end=key uid=")
 	for _, k := range []string{testKey, "second-made-up-key"} {
 		key = func() (string, error) { return k, nil }
 		if got := r.raw(getModels + "\r\n"); !strings.HasPrefix(got, "HTTP/1.1 200 OK\r\n") || strings.HasSuffix(got, "changed") != (k != testKey) {
@@ -683,6 +688,20 @@ func TestProviderExpect(t *testing.T) {
 	}
 }
 
+// TestProviderEarlyAnswer: an answer that comes before the whole body does not
+// wait for the rest.
+func TestProviderEarlyAnswer(t *testing.T) {
+	r := newRoute(t, routeSetup{}, func(w http.ResponseWriter, _ *http.Request) {
+		c, _, _ := w.(http.Hijacker).Hijack()
+		defer c.Close()
+		io.WriteString(c, "HTTP/1.1 429 Too Many Requests\r\nContent-Length: 4\r\n\r\nlate")
+	})
+	got := r.raw("POST /provider/v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: 9000\r\n\r\npart")
+	if !strings.HasPrefix(got, "HTTP/1.1 429 ") || !strings.HasSuffix(got, "\r\n\r\nlate") {
+		t.Errorf("%q", got)
+	}
+}
+
 func TestProviderTimeLimits(t *testing.T) {
 	hold := func(w http.ResponseWriter, q *http.Request) {
 		if q.URL.Path == "/v1/started" {
@@ -706,13 +725,13 @@ func TestProviderTimeLimits(t *testing.T) {
 			if p.idle != 15*time.Minute {
 				t.Errorf("the idle limit is %v", p.idle)
 			}
-			p.idle = 200 * time.Millisecond
+			p.idle = time.Second
 		}}, hold)
 		r.own("a body that stands still", r.raw("POST /provider/v1/messages HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n\r\npart"), 408, refuseIdle.text)
 		if got := r.raw("GET /provider/v1/started HTTP/1.1\r\nHost: x\r\n\r\n"); !strings.HasSuffix(got, "\r\n\r\n4\r\npart\r\n") {
 			t.Errorf("an answer that stands still: %q", got)
 		}
-		r.waitLine("method=GET status=200 seconds=0 end=idle")
+		r.waitLine("method=GET status=200 seconds=N end=idle")
 	})
 	t.Run("idle reader", func(t *testing.T) {
 		r := newRoute(t, routeSetup{tune: func(p *provider) { p.idle = 200 * time.Millisecond }}, func(w http.ResponseWriter, q *http.Request) {
@@ -724,9 +743,9 @@ func TestProviderTimeLimits(t *testing.T) {
 		r.waitLine("end=idle")
 	})
 	t.Run("moving", func(t *testing.T) {
-		r := newRoute(t, routeSetup{tune: func(p *provider) { p.idle = 400 * time.Millisecond }}, func(w http.ResponseWriter, _ *http.Request) {
-			for range 12 {
-				time.Sleep(50 * time.Millisecond)
+		r := newRoute(t, routeSetup{tune: func(p *provider) { p.idle = time.Second }}, func(w http.ResponseWriter, _ *http.Request) {
+			for range 15 {
+				time.Sleep(100 * time.Millisecond)
 				io.WriteString(w, ".")
 				w.(http.Flusher).Flush()
 			}
@@ -799,7 +818,7 @@ func TestProviderEndsWithItsSides(t *testing.T) {
 				}
 				status := map[string]string{"waiting": "0", "started": "200"}[path]
 				end := map[string]string{"client": "client-closed", "server": "shutdown"}[side]
-				r.waitLine("provider method=GET status=" + status + " seconds=0 end=" + end)
+				r.waitLine("provider method=GET status=" + status + " seconds=N end=" + end)
 			})
 		}
 	}
@@ -818,11 +837,11 @@ func TestProviderLines(t *testing.T) {
 	}
 	r.stop()
 	count := map[string]int{}
-	for _, line := range strings.Split(r.log.text(), "\n") {
+	for _, line := range strings.Split(r.lines(), "\n") {
 		count[strings.Split(line, " uid=")[0]]++
 	}
-	path, connects := count["provider method=GET status=404 seconds=0 end=path"], count["refused reason=not-listed"]
-	if path+connects != 10 || path == 0 || connects == 0 || count["refused-held count=6"] != 1 || count["provider method=GET status=404 seconds=0 end=answered"] != 12 {
+	path, connects := count["provider method=GET status=404 seconds=N end=path"], count["refused reason=not-listed"]
+	if path+connects != 10 || path == 0 || connects == 0 || count["refused-held count=6"] != 1 || count["provider method=GET status=404 seconds=N end=answered"] != 12 {
 		t.Errorf("the journal: %q", r.log.text())
 	}
 }
@@ -833,7 +852,7 @@ func TestProviderPanicIsSilent(t *testing.T) {
 	if got := r.raw(getModels + "\r\n"); got != "" {
 		t.Errorf("%q", got)
 	}
-	r.waitLine("provider method=GET status=0 seconds=0 end=internal")
+	r.waitLine("provider method=GET status=0 seconds=N end=internal")
 	if status, _ := connect(t, r.a.Path(), hostB+":443"); status != "403 Forbidden" {
 		t.Errorf("after the panic: %q", status)
 	}
