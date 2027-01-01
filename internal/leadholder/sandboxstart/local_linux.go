@@ -12,6 +12,7 @@ import (
 	"path"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -40,6 +41,10 @@ type LocalConfig struct {
 	// Continue is the client's own flag for going on with its last conversation, or
 	// "" for a plain start. Nothing else can follow Argv on the command line.
 	Continue string
+	// Job are the arguments of a run without a screen, with the word for going on
+	// among them, or none. The caller makes them: no word of the user is there, because
+	// every user of the machine can read a command line. With Job there is no Continue.
+	Job []string
 	// ProfileDigest is the pinned digest of the profile, and ClientSHA256 that
 	// of the client's file.
 	ProfileDigest string
@@ -54,6 +59,11 @@ type LocalConfig struct {
 
 // continueFlag is the form of LocalConfig.Continue: one flag without a value.
 var continueFlag = regexp.MustCompile(`^--[a-z]+(-[a-z]+)*$`)
+
+// jobArgument is the form of one of LocalConfig.Job, and maxJobArguments bounds them.
+var jobArgument = regexp.MustCompile(`^[ -~]{1,200}$`)
+
+const maxJobArguments = 16
 
 // localLimits bound the waits on the gate.
 type localLimits struct{ admit, report, end time.Duration }
@@ -180,6 +190,7 @@ func RunLocal(ctx context.Context, cfg LocalConfig, sys LocalSystem, launch Loca
 	if cfg.Continue != "" {
 		in.AgentArgv = append(in.AgentArgv, cfg.Continue)
 	}
+	in.AgentArgv = append(in.AgentArgv, cfg.Job...)
 	in.AgentEnv = append([]profile.EnvVar(nil), cfg.Env...)
 	in.ExpectedDigest = cfg.ProfileDigest
 	in.HolderPaths = append(append([]string(nil), in.HolderPaths...), path.Join(RuntimeFolder(in.RuntimeRoot, in.LayoutRole), startSockName))
@@ -288,6 +299,10 @@ func (l *localStart) validateLocal() error {
 		return inputsErr("agent command line", "is not the client's program alone")
 	case l.cfg.Continue != "" && !continueFlag.MatchString(l.cfg.Continue):
 		return inputsErr("agent command line", "what follows the client's program is not one flag without a value")
+	case len(l.cfg.Job) > 0 && l.cfg.Continue != "":
+		return inputsErr("agent command line", "has both a job and a flag")
+	case len(l.cfg.Job) > maxJobArguments || slices.ContainsFunc(l.cfg.Job, func(a string) bool { return !jobArgument.MatchString(a) }):
+		return inputsErr("agent command line", "the arguments of the job are not such as Ataniq makes")
 	}
 	if err := checkDigest("the pinned profile digest", l.cfg.ProfileDigest); err != nil {
 		return err
