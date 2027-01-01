@@ -130,8 +130,8 @@ suite: doctor
 # change only the changed packages and what imports them run again. That cache
 # does not see what a go command started by a test reads, so the packages known
 # to have such tests (QUICK_FRESH, a list kept by hand, which may miss one) never
-# take a result from it. CI, started by hand on the pushed feature, runs every test, and a release runs make suite, so neither may use
-# this target.
+# take a result from it. CI, started by hand on the pushed feature, runs every
+# test, and a release runs make suite, so neither may use this target.
 QUICK_TESTS = Documentation|Instruction|Changelog|Permission|PackBoundary|Handoff|ProjectHomeOperator|ManagedLeadIdentity|DeskGuide|FederationStateRoot|Suite(Groups|MakeTarget|Quick)
 QUICK_FRESH = ./cmd/ataniq/ ./cmd/ataniq-holder/ ./cmd/ataniq-launcher/ ./cmd/ataniq-probe/ ./internal/authorityhost/noaicheck/ ./internal/authorityhost/release/ ./internal/buildtags/ ./internal/homeclient/ ./internal/launcher/ ./internal/leadholder/hookport/ ./packaging/deb/
 quick: doctor
