@@ -14,6 +14,14 @@
 // Ataniq-Egress header with Config.Signature, so the client knows the answer
 // came from this proxy.
 //
+// With Config.AnyName the list is no longer the limit: a CONNECT may also name
+// any other host by a public DNS name. Such a name is lower case, has a dot
+// and no trailing one, is no IP literal in any spelling and does not end in a
+// special label such as localhost, local or internal (403, not-public). All
+// the rest of this text holds as it stands. A client can then choose a name
+// that resolves to any address, so only the Dialer keeps it from the host and
+// its networks.
+//
 // After the 200 the first TLS record must be a ClientHello whose one
 // server_name equals the CONNECT host, without the encrypted_client_hello
 // extension; any other first record closes both sides. The record goes
@@ -69,8 +77,8 @@ import (
 	"time"
 )
 
-// Dialer opens the upstream connection to a listed name. The pinned dialer
-// of the render broker's transport satisfies it.
+// Dialer opens the upstream connection to a name that the proxy let pass. The
+// pinned dialer of the render broker's transport satisfies it.
 type Dialer interface {
 	DialContext(ctx context.Context, network, address string) (net.Conn, error)
 }
@@ -78,9 +86,13 @@ type Dialer interface {
 // Config is the proxy's fixed configuration. The limits take their defaults
 // when zero.
 type Config struct {
-	// Hosts are the only names a CONNECT may name: lower-case DNS names,
-	// no IP literal, no trailing dot, no wildcard and no port.
+	// Hosts are the only names a CONNECT may name without AnyName: lower-case
+	// DNS names, no IP literal, no trailing dot, no wildcard and no port.
 	Hosts []string
+	// AnyName lets a CONNECT also name any public DNS name that Hosts does
+	// not list. The Dialer must then refuse every address that the client may
+	// not reach, whatever name led to it.
+	AnyName bool
 	// Port is the only port a CONNECT may name; it must be 443.
 	Port uint16
 	// Signature is the Ataniq-Egress value of every answer: 1 to 128
@@ -575,8 +587,8 @@ func (s *Server) handle(ctx context.Context, ss *session) {
 	s.log(line)
 }
 
-// judge refuses a well-formed request that names no listed name on the
-// listed port; it calls no dialer and no resolver.
+// judge refuses a well-formed request that names no listed name, nor with
+// AnyName a public one, on the listed port; it calls no dialer and no resolver.
 func (s *Server) judge(r request) (int, string) {
 	if r.method != "CONNECT" {
 		return 405, "method"
@@ -587,8 +599,14 @@ func (s *Server) judge(r request) (int, string) {
 	if r.port != strconv.Itoa(int(s.c.Port)) {
 		return 403, "port"
 	}
-	if !s.hosts[r.host] {
+	if s.hosts[r.host] {
+		return 0, ""
+	}
+	if !s.c.AnyName {
 		return 403, "not-listed"
+	}
+	if !publicName(r.host) {
+		return 403, "not-public"
 	}
 	return 0, ""
 }
