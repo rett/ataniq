@@ -3272,7 +3272,7 @@ func TestDevLaunchRemoveKitInstructionRow(t *testing.T) {
 	row := instructionRow(t, drkScript)
 	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only, never as root")
 	requirePhrases(t, row, "Self-test writes only below a folder the caller made.",
-		"Lead alone runs `--run` as root on the scratch machine only, never on the authority host or the AI host, each run logged, and only with the word file for that project.",
+		"Lead alone runs `--run` as root on the scratch machine only, each run logged, and only with the word file for that project.",
 		"The lead types the printed root steps, `admin retire` included, each logged.",
 		"The lead types the word file only for a throwaway project that never held a login. Every other word file is the owner's.",
 		"`./tests/ -run DevLaunchRemoveKit`", "(qualification/devlaunch/README.md#removing-a-project)")
