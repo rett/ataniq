@@ -60,6 +60,7 @@ Ataniq is not made by the provider of the client.
 type limits struct {
 	lock   time.Duration // for another command on the same agent: longer than a whole start
 	egress time.Duration // for the socket of the network helper
+	refuse time.Duration // for all that the network helper is asked before a start
 	start  time.Duration // for the holder: longer than the time limit of the sandbox's checks
 	answer time.Duration // for a holder that runs and does not answer
 	stop   time.Duration // for a holder that was asked to stop
@@ -67,7 +68,7 @@ type limits struct {
 }
 
 var realLimits = limits{
-	lock: 150 * time.Second, egress: 10 * time.Second, start: 90 * time.Second,
+	lock: 150 * time.Second, egress: 10 * time.Second, refuse: 5 * time.Second, start: 90 * time.Second,
 	answer: 10 * time.Second, stop: 15 * time.Second, poll: 100 * time.Millisecond,
 }
 

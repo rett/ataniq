@@ -8,10 +8,12 @@ import (
 	"fmt"
 	"io/fs"
 	"net"
+	"net/http"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -24,6 +26,7 @@ import (
 	"ataniq/internal/leadholder/session"
 	"ataniq/internal/leadholder/wire"
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/localagent"
 )
 
@@ -32,6 +35,8 @@ const (
 	// logFile takes what the holder says. A file is there on every system; the
 	// journal of a user is not.
 	logFile = "holder.log"
+
+	maxAnswerHead = 4096 // of the network helper: far more than it writes
 
 	// checksLine says what a holder that answers has passed: it gives the agent
 	// free only when every check but the tenth is good, and the tenth asks for
@@ -321,6 +326,9 @@ func (a *app) launch(ctx context.Context, ag localagent.Agent, ch *buildid.Check
 	if err := a.awaitSocket(ctx, ag); err != nil {
 		return 0, err
 	}
+	if err := a.askHelper(ctx, ag); err != nil {
+		return 0, err
+	}
 
 	c := client(ag)
 	hold, err := c.NextEpoch()
@@ -371,6 +379,59 @@ func (a *app) awaitSocket(ctx context.Context, ag localagent.Agent) error {
 			return errInterrupted
 		}
 	}
+}
+
+// outside are places that the network helper must refuse to an agent with this access:
+// this computer, its local network and, unless the web is on, a public name that is
+// not among the websites.
+func outside(access localagent.Access) []string {
+	places := []string{"10.0.0.1:443", "localhost:443"}
+	for i := 1; access.Web != localagent.WebOn; i++ {
+		name := fmt.Sprintf("ataniq-must-refuse-%d.example.com", i)
+		if !slices.Contains(access.Sites, name) {
+			return append(places, name+":443")
+		}
+	}
+	return places
+}
+
+// askHelper refuses a network helper that lets more pass than the agent's access. The
+// checks inside the sandbox cannot find one: the name that they ask for is refused at
+// every level. A right answer comes before any name is looked up or connected to.
+func (a *app) askHelper(ctx context.Context, ag localagent.Agent) error {
+	policy, err := sandboxnet.LookupPolicy(ag.Profile.Network)
+	if err != nil {
+		return err
+	}
+	limited, cancel := context.WithTimeout(ctx, a.lim.refuse)
+	defer cancel()
+	why := fmt.Sprintf("(to see why: journalctl --user -n 5 -u %s)", egressUnit(ag.Name))
+	for _, place := range outside(ag.Access) {
+		head, err := askTunnel(limited, path.Join(ag.Egress, agentegress.SocketName), place)
+		switch {
+		case ctx.Err() != nil:
+			return errInterrupted
+		case err != nil:
+			return fmt.Errorf("its network helper does not show that it keeps to the agent's access: it gave no answer when it was asked for %s %s", place, why)
+		case sandboxnet.CheckSignedAnswer(head, http.StatusForbidden, policy.EgressSignature()) != nil:
+			return fmt.Errorf("its network helper does not keep to the agent's access: it did not refuse %s as it must %s", place, why)
+		}
+	}
+	return nil
+}
+
+// askTunnel is the head of the helper's answer to a request for place.
+func askTunnel(ctx context.Context, socket, place string) ([]byte, error) {
+	conn, err := (&net.Dialer{}).DialContext(ctx, "unix", socket)
+	if err != nil {
+		return nil, err
+	}
+	defer conn.Close()
+	defer context.AfterFunc(ctx, func() { conn.Close() })()
+	if _, err := conn.Write(sandboxnet.ProxyRequest(place)); err != nil {
+		return nil, err
+	}
+	return sandboxnet.ReadProxyHead(conn, maxAnswerHead)
 }
 
 // egressService is the unit of the network helper. The digest ties it to the access
