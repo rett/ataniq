@@ -61,11 +61,15 @@ var nonPublic = func() []netip.Prefix {
 	return out
 }()
 
+// azureHost is where Azure serves its platform to a virtual machine. It lies in
+// a public range, so no registry of special ranges has it.
+var azureHost = netip.MustParseAddr("168.63.129.16")
+
 // public tells whether a is a global unicast address outside every
-// special-purpose range.
+// special-purpose range and no cloud's metadata address.
 func public(a netip.Addr) bool {
 	a = a.Unmap()
-	if !a.IsGlobalUnicast() || a.Zone() != "" {
+	if !a.IsGlobalUnicast() || a.Zone() != "" || a == azureHost {
 		return false
 	}
 	return !slices.ContainsFunc(nonPublic, func(p netip.Prefix) bool { return p.Contains(a) })

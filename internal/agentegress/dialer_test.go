@@ -135,6 +135,105 @@ func TestDialRefusesBeforeConnecting(t *testing.T) {
 	}
 }
 
+// TestDialRefusesEveryKind: a hostile name can have any address. One refused
+// address refuses the name, in every form, alone and beside a public one, and
+// the check at the socket refuses it again.
+func TestDialRefusesEveryKind(t *testing.T) {
+	const ownV4, ownV6 = "93.184.216.34", "2606:4700:4700::1001"
+	for kind, list := range map[string][]string{
+		"private":        {"10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.0.1", "fc00::1", "fd00::1"},
+		"link-local":     {"169.254.1.1", "fe80::1", "fe80::1%eth0", "febf::1"},
+		"loopback":       {"127.0.0.1", "127.0.1.1", "127.0.0.53", "127.255.255.255", "::1"},
+		"this host":      {"0.0.0.0", "0.0.0.1", "::"},
+		"carrier NAT":    {"100.64.0.1", "100.127.255.255"},
+		"metadata":       {"169.254.169.254", "169.254.170.2", "100.100.100.200", "192.0.0.192", "168.63.129.16", "fd00:ec2::254", "fd20:ce::254"},
+		"multicast":      {"224.0.0.251", "239.255.255.250", "ff02::1", "ff02::fb", "ff0e::1"},
+		"broadcast":      {"255.255.255.255"},
+		"documentation":  {"192.0.2.1", "198.51.100.1", "203.0.113.1", "2001:db8::1", "3fff::1"},
+		"the host's own": {ownV4, ownV6},
+		"mapped": {"::ffff:127.0.0.1", "::ffff:10.0.0.1", "::ffff:169.254.169.254", "::ffff:0.0.0.0",
+			"::ffff:100.64.0.1", "::ffff:224.0.0.1", "::ffff:192.0.2.1", "::ffff:168.63.129.16", "::ffff:" + ownV4},
+		// Refused whatever they carry, so also with a public address inside.
+		"NAT64":           {"64:ff9b::127.0.0.1", "64:ff9b::10.0.0.1", "64:ff9b::169.254.169.254", "64:ff9b::" + ownV4, "64:ff9b::1.1.1.1", "64:ff9b:1::10.0.0.1"},
+		"6to4":            {"2002:7f00:1::1", "2002:a00:1::1", "2002:a9fe:a9fe::1", "2002:101:101::1"},
+		"Teredo":          {"2001:0:4136:e378:8000:63bf:80ff:fffe", "2001::1"},
+		"IPv4-compatible": {"::127.0.0.1", "::10.0.0.1", "::1.1.1.1"},
+		"IPv4-translated": {"::ffff:0:127.0.0.1", "::ffff:0:1.1.1.1"},
+	} {
+		for _, bad := range list {
+			for form, answer := range map[string][]netip.Addr{
+				"alone":        addrs(bad),
+				"last":         addrs("1.1.1.1", "2606:4700:4700::1111", bad),
+				"first":        addrs(bad, "1.1.1.1"),
+				"in the midst": addrs("1.1.1.1", bad, "8.8.8.8"),
+			} {
+				d := fakeDialer(map[string][]netip.Addr{"hostile.example.com.": answer}, func(_ context.Context, _, address string) (net.Conn, error) {
+					t.Errorf("%s: %s, %s: connected to %s", kind, bad, form, address)
+					return nil, errors.New("connected")
+				})
+				d.own = func() ([]netip.Addr, error) { return addrs(ownV4, ownV6), nil }
+				if _, err := d.DialContext(t.Context(), "tcp", "hostile.example.com:443"); !errors.Is(err, ErrNotPublic) {
+					t.Errorf("%s: %s, %s: %v", kind, bad, form, err)
+				}
+				if err := d.control("tcp6", net.JoinHostPort(bad, "443"), nil); !errors.Is(err, ErrNotPublic) {
+					t.Errorf("%s: %s at the socket: %v", kind, bad, err)
+				}
+			}
+		}
+	}
+}
+
+// TestDialAgainstRebinding: a name whose next answer is another one gets a
+// connection to the address that was checked, or none.
+func TestDialAgainstRebinding(t *testing.T) {
+	here, there := net.Pipe()
+	defer here.Close()
+	defer there.Close()
+	lookups := 0
+	var tried []string
+	d := fakeDialer(nil, nil)
+	d.lookup = func(context.Context, string) ([]netip.Addr, error) {
+		lookups++
+		if lookups == 1 {
+			return addrs("1.1.1.1"), nil
+		}
+		return addrs("127.0.0.1"), nil
+	}
+	d.connect = func(_ context.Context, _, address string) (net.Conn, error) {
+		tried = append(tried, address)
+		if err := d.control("tcp4", address, nil); err != nil {
+			return nil, err
+		}
+		return here, nil
+	}
+	if _, err := d.DialContext(t.Context(), "tcp", "hostile.example.com:443"); err != nil {
+		t.Fatal(err)
+	}
+	if lookups != 1 || !slices.Equal(tried, []string{"1.1.1.1:443"}) {
+		t.Fatalf("%d lookups, tried %q", lookups, tried)
+	}
+	if _, err := d.DialContext(t.Context(), "tcp", "hostile.example.com:443"); !errors.Is(err, ErrNotPublic) {
+		t.Errorf("the second answer: %v", err)
+	}
+	if lookups != 2 || len(tried) != 1 {
+		t.Errorf("%d lookups, tried %q", lookups, tried)
+	}
+
+	// The host gets the address between the check and the connect.
+	lookups = 0
+	reads := 0
+	d.own = func() ([]netip.Addr, error) {
+		reads++
+		if reads == 1 {
+			return nil, nil
+		}
+		return addrs("1.1.1.1"), nil
+	}
+	if _, err := d.DialContext(t.Context(), "tcp", "hostile.example.com:443"); !errors.Is(err, ErrNotPublic) {
+		t.Errorf("an address that became the host's own: %v", err)
+	}
+}
+
 // TestDialConnectsToCheckedAddresses: the dialer connects to the addresses of
 // its one lookup, never to the name, and goes on after a failure.
 func TestDialConnectsToCheckedAddresses(t *testing.T) {
