@@ -669,3 +669,11 @@ func TestLongestRecord(t *testing.T) {
 		t.Errorf("a record can have %d bytes, and %d are read", n, maxRecordBytes)
 	}
 }
+
+// A name that the command takes and the proxy never lets work would be a promise
+// that the agent cannot keep.
+func TestNotPublicIsTheListOfTheProxy(t *testing.T) {
+	if want := egressproxy.SpecialEnds(); !slices.Equal(notPublic, want) {
+		t.Errorf("the last labels are\n%q, and the proxy has\n%q", notPublic, want)
+	}
+}

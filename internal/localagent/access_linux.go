@@ -9,7 +9,6 @@ import (
 	"slices"
 	"strings"
 
-	"ataniq/internal/egressproxy"
 	"ataniq/internal/leadholder/sandboxstart"
 )
 
@@ -55,6 +54,14 @@ func (a Access) Check() error {
 	return nil
 }
 
+// notPublic are the last labels of the names that stand for no website on the
+// internet: those of egressproxy.SpecialEnds. They are written out here, because the
+// holder has this package and nothing of the proxy. A test compares the two.
+var notPublic = []string{
+	"arpa", "corp", "home", "internal", "intranet", "invalid", "lan", "local",
+	"localdomain", "localhost", "onion", "private", "test",
+}
+
 // siteFault says why name is not the exact name of a website, or is "". The proxy
 // must take every name that is accepted here as one of its hosts.
 func siteFault(name string) string {
@@ -85,7 +92,7 @@ func siteFault(name string) string {
 			return "between its dots a name has 1 to 63 of the characters a-z, 0-9 and -, and no - at either end. A name with other letters also has a form that begins with xn--"
 		}
 	}
-	if end := egressproxy.SpecialEnd(name); end != "" {
+	if end := labels[len(labels)-1]; slices.Contains(notPublic, end) {
 		return "names that end with ." + end + " are not for websites on the internet"
 	}
 	return ""
