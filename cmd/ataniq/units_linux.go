@@ -24,6 +24,13 @@ type units interface {
 	Stop(names ...string) error
 	// Running says that a unit has not ended: it runs, starts or stops.
 	Running(name string) (bool, error)
+	// Enable turns an installed timer on, now and at each login. The error is
+	// errNotInstalled when it is not there.
+	Enable(timer string) error
+	// Disable turns a timer off. One that is not there is no error.
+	Disable(timer string) error
+	// Getenv is a variable that the services of the user get, or "".
+	Getenv(name string) (string, error)
 }
 
 // unit is a transient service. Its name makes a second one fail.
@@ -168,6 +175,46 @@ func (s systemd) Running(name string) (bool, error) {
 		return false, errors.New("systemctl does not say whether the agent runs")
 	}
 	return state != "inactive" && state != "failed", nil
+}
+
+func (s systemd) Enable(timer string) error {
+	there, err := s.installed(timer)
+	if err == nil && !there {
+		err = errNotInstalled
+	}
+	if err == nil {
+		_, err = s.call("systemctl", "--user", "enable", "--now", "--quiet", timer)
+	}
+	return err
+}
+
+func (s systemd) Disable(timer string) error {
+	there, err := s.installed(timer)
+	if err == nil && there {
+		_, err = s.call("systemctl", "--user", "disable", "--now", "--quiet", timer)
+	}
+	return err
+}
+
+func (s systemd) installed(name string) (bool, error) {
+	state, err := s.call("systemctl", "--user", "show", "--property=LoadState", "--value", name)
+	return state != "not-found", err
+}
+
+func (s systemd) Getenv(name string) (string, error) {
+	all, err := s.call("systemctl", "--user", "show-environment")
+	if err != nil {
+		return "", err
+	}
+	for line := range strings.Lines(all) {
+		if value, ok := strings.CutPrefix(strings.TrimRight(line, "\n"), name+"="); ok {
+			if strings.HasPrefix(value, "$'") {
+				return "", errors.New("systemctl writes the value in a form of its own")
+			}
+			return value, nil
+		}
+	}
+	return "", nil
 }
 
 func firstLine(s string) string {

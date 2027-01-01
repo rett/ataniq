@@ -7,6 +7,8 @@
 //
 // A third unit, ataniq-job-NAME, is there while the agent does a job. It runs this
 // command, which starts the other two, watches them and records how the job ended.
+// While an agent has a job, the timer ataniq-jobs.timer of the package calls this
+// command each minute, and that starts the jobs that are due.
 //
 // Both take what the agent may reach from its record when they start. So a change
 // by "ataniq access" holds the lock that a start holds, stops nothing, and counts
@@ -45,14 +47,14 @@ var version = "0.0.0-dev"
 
 const usageText = `Ataniq runs an AI agent on this computer, locked into one folder.
 
-  ataniq new NAME [FOLDER]   make an agent that may work in FOLDER, which must
-                             exist (without FOLDER: in a new one, ~/ataniq/NAME)
+  ataniq new NAME [FOLDER]   make an agent for FOLDER, or a new ~/ataniq/NAME
   ataniq open NAME           start the agent if it is not running, and show it
   ataniq open NAME --fresh   start it with a new conversation, not the last one
   ataniq access NAME         show what the agent may reach on the web
   ataniq access NAME web off|search|on   let it search, or open every website
   ataniq access NAME add|remove SITE     let it open one website, or no longer
   ataniq key NAME [set|remove]   say if it has an API key, set one or delete it
+  ataniq schedule NAME       let it work at set times: ataniq schedule --help
   ataniq stop NAME           stop the agent; its files stay
   ataniq remove NAME         delete the agent and its sign-in, not its FOLDER
   ataniq list                show your agents and what each is doing
@@ -133,7 +135,7 @@ func (a *app) run(ctx context.Context, args []string) int {
 	case err == nil:
 		return exitOK
 	case errors.As(err, &usage):
-		fmt.Fprintf(a.errout, "ataniq: %s\n\n%s", usage, usageText)
+		fmt.Fprintf(a.errout, "ataniq: %s\n\n%s", usage, helpOf(args))
 		return exitUsage
 	}
 	keep := ""
@@ -145,6 +147,17 @@ func (a *app) run(ctx context.Context, args []string) int {
 	return exitFail
 }
 
+// helpOf is the help for a command line.
+func helpOf(args []string) string {
+	if len(args) > 0 && args[0] == "help" {
+		args = args[1:]
+	}
+	if len(args) > 0 && args[0] == "schedule" {
+		return scheduleText
+	}
+	return usageText
+}
+
 func (a *app) dispatch(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return usageError("say what to do")
@@ -152,7 +165,7 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 	verb, rest := args[0], args[1:]
 	for _, arg := range args {
 		if arg == "--help" || arg == "-h" || verb == "help" {
-			fmt.Fprint(a.out, usageText)
+			fmt.Fprint(a.out, helpOf(args))
 			return nil
 		}
 	}
@@ -160,6 +173,7 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 	web, fresh := localagent.WebOff, false
 	var c change
 	what := "" // of "key"
+	var p plan
 	var err error
 	switch verb {
 	case "new":
@@ -177,6 +191,13 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 	case "key":
 		if len(rest) > 0 {
 			if what, err = keyChange(rest[1:]); err != nil {
+				return err
+			}
+			most = len(rest)
+		}
+	case "schedule":
+		if len(rest) > 0 {
+			if p, err = schedulePlan(rest[1:]); err != nil {
 				return err
 			}
 			most = len(rest)
@@ -231,6 +252,8 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		return a.access(ctx, rest[0], c)
 	case "key":
 		return a.key(ctx, rest[0], what)
+	case "schedule":
+		return a.schedule(rest[0], p)
 	case "open":
 		return a.open(ctx, rest[0], fresh)
 	case "run-due":

@@ -92,7 +92,9 @@ type machine struct {
 	t    *testing.T
 	base string
 	env  map[string]string
-	lim  limits
+
+	managerEnv map[string]string // of the user's systemd
+	lim        limits
 
 	// What the machine lacks, or does wrong.
 	systemdVersion int
@@ -122,6 +124,8 @@ type machine struct {
 	hideErr        error
 	hidden         bool // the terminal does not show what is typed
 	noRunner       bool // the unit of a job starts, and its program does nothing
+	noTimer        bool // the timer for the jobs is not installed
+	timerErr       error
 
 	mu      sync.Mutex
 	units   map[string]*process
@@ -134,6 +138,7 @@ type machine struct {
 	clock   time.Time
 	work    []string // what the agents got to do as jobs
 	ran     []said   // by the units of jobs
+	timerOn bool
 }
 
 // process is a unit that runs.
@@ -355,8 +360,32 @@ func (m *machine) Version() (int, error) { return m.systemdVersion, m.systemdErr
 func (m *machine) Running(name string) (bool, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if name == jobsTimer {
+		return m.timerOn, m.systemdErr
+	}
 	return m.units[name] != nil, m.systemdErr
 }
+
+func (m *machine) Enable(timer string) error  { return m.turn(timer, true) }
+func (m *machine) Disable(timer string) error { return m.turn(timer, false) }
+
+func (m *machine) turn(timer string, on bool) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	switch {
+	case timer != jobsTimer:
+		return errors.New("another timer")
+	case m.noTimer && on:
+		return errNotInstalled
+	case m.timerErr != nil:
+		return m.timerErr
+	}
+	m.timerOn = on
+	return nil
+}
+
+// Getenv is the environment that systemd gives.
+func (m *machine) Getenv(name string) (string, error) { return m.managerEnv[name], m.systemdErr }
 
 func flagOf(argv []string, name string) string {
 	if i := slices.Index(argv, name); i >= 0 && i+1 < len(argv) {

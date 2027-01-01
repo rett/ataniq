@@ -6,11 +6,10 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
-	"path"
 	"strings"
 
-	"ataniq/internal/agentegress"
 	"ataniq/internal/localagent"
 )
 
@@ -42,13 +41,17 @@ agent also sign in with your subscription, before it had the key? Then press Ent
 now, go back to that with: ataniq key %s remove, and sign out on the client's own
 screen first.`, name)
 	}
+	jobs := ""
+	if a.hasJobs(ag) {
+		jobs = "\nIts jobs on a schedule go too, with their results."
+	}
 	fmt.Fprintf(a.out, `This deletes what Ataniq keeps for the agent %q: its %s, its
-conversations and its settings. Nothing brings them back.
+conversations and its settings. Nothing brings them back.%s
 It does not touch the folder that the agent works in%s
 
 %s
 
-To remove the agent, type its name: `, name, what, folder, provider)
+To remove the agent, type its name: `, name, what, jobs, folder, provider)
 	typed, err := a.line(ctx)
 	if err != nil {
 		return fmt.Errorf("%w, and nothing was removed", err)
@@ -71,8 +74,11 @@ To remove the agent, type its name: `, name, what, folder, provider)
 	if err := a.ended(name); err != nil {
 		return err
 	}
-	runtime := path.Dir(path.Dir(path.Dir(ag.Egress)))
-	helper := agentegress.HelperFolder(runtime, name)
+	// Before the agent: a new one with the name must not get them.
+	if err := a.dropJobs(ag); err != nil {
+		return fmt.Errorf("the jobs of the agent %q cannot be removed, and the agent is still there (%w): run the same command again", name, err)
+	}
+	helper := helperFolder(ag)
 	left := os.RemoveAll(helper)
 	if err := a.store.Remove(name); err != nil {
 		return fmt.Errorf("the agent %q is not removed as a whole (%w): run the same command again", name, err)
@@ -81,6 +87,37 @@ To remove the agent, type its name: `, name, what, folder, provider)
 		return fmt.Errorf("the agent %q is removed, but not the folder %s of its network helper (%w): delete that yourself", name, helper, left)
 	}
 	fmt.Fprintf(a.out, "%q is removed. The folder that it worked in is as it was%s\n", name, folder)
+	return nil
+}
+
+func (a *app) hasJobs(ag localagent.Agent) bool {
+	jobs, err := a.openJobs(ag)
+	if err != nil {
+		return false
+	}
+	defer jobs.Close()
+	all, err := jobs.Load(ag.Name)
+	return err != nil || len(all) > 0
+}
+
+// dropJobs deletes the jobs of the agent, and turns the timer off after the last one
+// of all agents.
+func (a *app) dropJobs(ag localagent.Agent) error {
+	jobs, err := a.openJobs(ag)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer jobs.Close()
+	had := anyJobs(jobs)
+	if err := jobs.Drop(ag.Name); err != nil {
+		return err
+	}
+	if had {
+		a.letSleep(jobs)
+	}
 	return nil
 }
 
