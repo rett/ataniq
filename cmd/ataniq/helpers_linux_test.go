@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"net"
@@ -92,6 +93,7 @@ type machine struct {
 	noProgram      string
 	programs       string // the folder of Ataniq's programs, when they have moved
 	noTerminal     bool
+	beforeLock     func() // runs after open has loaded the agent, before it has the lock
 	noSocket       bool
 	lingers        bool
 	uid            int
@@ -329,8 +331,14 @@ func (m *machine) Start(u unit) error {
 		if m.noSocket {
 			return nil
 		}
-		runtime := strings.TrimPrefix(u.Env[0], "XDG_RUNTIME_DIR=")
-		return p.listen(runtime+"/ataniq/egress/"+u.Argv[1]+"/egress.sock", func(c net.Conn) {})
+		s, err := localagent.Open(p.getenv)
+		if err != nil {
+			return err
+		}
+		if access, err := s.Access(u.Argv[1]); err != nil || access.Digest() != u.Argv[2] {
+			return fmt.Errorf("the helper refuses the access %+v (%v)", access, err)
+		}
+		return p.listen(p.getenv("XDG_RUNTIME_DIR")+"/ataniq/egress/"+u.Argv[1]+"/egress.sock", func(c net.Conn) {})
 	}
 	for _, prop := range u.Properties {
 		if file, ok := strings.CutPrefix(prop, "StandardError=append:"); ok {
@@ -539,8 +547,13 @@ func (m *machine) Bwrap() (string, error) {
 func (m *machine) TrySandbox(string) error    { return m.sandboxErr }
 func (m *machine) Setting(name string) string { return m.settings[name] }
 func (m *machine) Exists(file string) bool    { return m.files[file] }
-func (m *machine) Terminal() (int, int, bool) { return 120, 40, !m.noTerminal }
-func (m *machine) Lingers() bool              { return m.lingers }
+func (m *machine) Terminal() (int, int, bool) {
+	if m.beforeLock != nil {
+		m.beforeLock()
+	}
+	return 120, 40, !m.noTerminal
+}
+func (m *machine) Lingers() bool { return m.lingers }
 
 // Handover is a console that attaches at once: it takes the ticket out of its
 // file, and the holder has a window for it.

@@ -23,6 +23,7 @@ import (
 
 	"ataniq/internal/holderctl"
 	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/localagent"
 )
 
 // The programs of the end-to-end test. They are the real ones, built from this
@@ -257,7 +258,7 @@ func deadProxyIsDead(t *testing.T, bin, dir string) {
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(filepath.Join(bin, deadProxy), "x")
+	cmd := exec.Command(filepath.Join(bin, deadProxy), "x", localagent.Access{}.Digest())
 	cmd.Env = []string{"XDG_RUNTIME_DIR=" + dir}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)

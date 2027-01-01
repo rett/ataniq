@@ -10,8 +10,8 @@ import (
 )
 
 func main() {
-	if len(os.Args) != 2 {
-		log.Fatal("give one argument, the agent's name")
+	if len(os.Args) != 3 {
+		log.Fatal("give two arguments, the agent's name and the digest of its access")
 	}
 	ln, err := net.Listen("unix", filepath.Join(os.Getenv("XDG_RUNTIME_DIR"), "ataniq/egress", os.Args[1], "egress.sock"))
 	if err != nil {

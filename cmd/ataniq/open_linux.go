@@ -78,6 +78,12 @@ func (a *app) open(ctx context.Context, name string) error {
 		return err
 	}
 	if epoch == 0 {
+		// The command that had the lock before can have changed the agent. All of the
+		// start comes from this one, and the lock keeps its record as it is.
+		ag, err = a.load(name)
+		if outdated = errors.Is(err, localagent.ErrOutdated); err != nil && !outdated {
+			return err
+		}
 		if epoch, err = a.start(ctx, ag, outdated, progs, cols, rows); err != nil {
 			return err
 		}
@@ -309,7 +315,7 @@ func (a *app) launch(ctx context.Context, ag localagent.Agent, ch *buildid.Check
 			return 0, fmt.Errorf("its old network helper cannot be stopped: %w", err)
 		}
 	}
-	if err := a.units.Start(egressService(ag, progs[egressProgram])); err != nil {
+	if err := a.units.Start(a.egressService(ag, progs[egressProgram])); err != nil {
 		return 0, fmt.Errorf("its network helper cannot be started: %w", err)
 	}
 	if err := a.awaitSocket(ctx, ag); err != nil {
@@ -367,16 +373,18 @@ func (a *app) awaitSocket(ctx context.Context, ag localagent.Agent) error {
 	}
 }
 
-func egressService(ag localagent.Agent, program string) unit {
+// egressService is the unit of the network helper. The digest ties it to the access
+// of ag: it refuses to serve any other, also when systemd starts it again later.
+func (a *app) egressService(ag localagent.Agent, program string) unit {
 	return unit{
 		Name: egressUnit(ag.Name), Description: "Network helper of the Ataniq agent " + ag.Name,
 		Properties: []string{
 			"Restart=on-failure", "RestartSec=1", "TimeoutStopSec=2", noKeys,
 			"MemoryMax=256M", "TasksMax=64",
 		},
-		// The helper follows no link, so it gets the folder's real path.
-		Env:  []string{"XDG_RUNTIME_DIR=" + path.Dir(ag.Profile.Folder.RuntimeDir)},
-		Argv: []string{program, ag.Name},
+		// The helper follows no link in its runtime folder, so it gets the real path.
+		Env:  a.placesEnv(path.Dir(ag.Profile.Folder.RuntimeDir)),
+		Argv: []string{program, ag.Name, ag.Access.Digest()},
 	}
 }
 
@@ -385,16 +393,21 @@ func egressService(ag localagent.Agent, program string) unit {
 // could link the user's keyring by its number: the sandbox's filter refuses that.
 const noKeys = "KeyringMode=private"
 
-// agentService is the holder's unit. The time to stop leaves the holder room to
-// end the agent and to write its last record: without that record the end looks
-// like a crash. The holder looks for the agent by the same variables as this
-// command, and the user's systemd can have other values of them than the shell.
-// An empty one counts as unset.
-func (a *app) agentService(ag localagent.Agent, program string, epoch uint64, intent string, cols, rows int) unit {
-	var env []string
-	for _, name := range []string{"HOME", "XDG_RUNTIME_DIR", "XDG_STATE_HOME", "XDG_CONFIG_HOME"} {
+// placesEnv is the environment of both units. They look for the agent by the same
+// variables as this command, and the user's systemd can have other values of them
+// than the shell. An empty one counts as unset.
+func (a *app) placesEnv(runtime string) []string {
+	env := []string{"XDG_RUNTIME_DIR=" + runtime}
+	for _, name := range []string{"HOME", "XDG_STATE_HOME", "XDG_CONFIG_HOME"} {
 		env = append(env, name+"="+a.getenv(name))
 	}
+	return env
+}
+
+// agentService is the holder's unit. The time to stop leaves the holder room to
+// end the agent and to write its last record: without that record the end looks
+// like a crash.
+func (a *app) agentService(ag localagent.Agent, program string, epoch uint64, intent string, cols, rows int) unit {
 	return unit{
 		Name: agentUnit(ag.Name), Description: "Ataniq agent " + ag.Name,
 		Properties: []string{
@@ -403,7 +416,7 @@ func (a *app) agentService(ag localagent.Agent, program string, epoch uint64, in
 			"StandardError=append:" + path.Join(ag.State, logFile),
 			"ExecStopPost=/usr/bin/systemctl --user --no-block stop " + egressUnit(ag.Name),
 		},
-		Env:  env,
+		Env:  a.placesEnv(a.getenv("XDG_RUNTIME_DIR")),
 		Argv: append([]string{program}, holderArgs(ag.Name, epoch, intent, cols, rows)...),
 	}
 }

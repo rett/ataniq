@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"ataniq/internal/leadholder/buildid"
+	"ataniq/internal/localagent"
 )
 
 var both = []string{"ataniq-agent-notes.service", "ataniq-egress-notes.service"}
@@ -35,8 +36,8 @@ func TestOpen(t *testing.T) {
 	ag := m.agent("notes")
 
 	egress := m.started[0]
-	if !slices.Equal(egress.Argv, []string{"/usr/lib/ataniq/ataniq-egress", "notes"}) ||
-		!slices.Equal(egress.Env, []string{"XDG_RUNTIME_DIR=" + m.base + "/r"}) ||
+	if !slices.Equal(egress.Argv, []string{"/usr/lib/ataniq/ataniq-egress", "notes", localagent.Access{}.Digest()}) ||
+		!slices.Equal(egress.Env, []string{"XDG_RUNTIME_DIR=" + m.base + "/r", "HOME=" + m.base + "/h", "XDG_STATE_HOME=", "XDG_CONFIG_HOME="}) ||
 		!slices.Contains(egress.Properties, "Restart=on-failure") || !slices.Contains(egress.Properties, "KeyringMode=private") {
 		t.Errorf("the network helper is %+v", egress)
 	}
@@ -76,6 +77,47 @@ func TestOpenWithTheShellsFolders(t *testing.T) {
 	m.ok("open", "notes")
 	if got := m.stateOf("notes"); got != stateOpen {
 		t.Errorf("the state is %q", got)
+	}
+}
+
+// The network helper follows no link in the path of its runtime folder.
+func TestOpenWithALinkToTheRuntimeFolder(t *testing.T) {
+	m := newMachine(t)
+	if err := os.Symlink("r", m.base+"/l"); err != nil {
+		t.Fatal(err)
+	}
+	m.env["XDG_RUNTIME_DIR"] = m.base + "/l"
+	m.ok("new", "notes", m.base+"/h/notes")
+	m.ok("open", "notes")
+	if env := m.started[0].Env; !slices.Contains(env, "XDG_RUNTIME_DIR="+m.base+"/r") {
+		t.Errorf("the network helper gets %q", env)
+	}
+}
+
+func (m *machine) setAccess(name string, access localagent.Access) {
+	m.t.Helper()
+	s, err := localagent.Open(func(n string) string { return m.env[n] })
+	if err == nil {
+		_, err = s.SetAccess(name, access)
+	}
+	if err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+// Another command changes the access while open waits for the lock. The helper of
+// this machine refuses a digest that is not the record's, which the holder reads.
+func TestOpenStartsWithTheAccessOfTheRecord(t *testing.T) {
+	m := made(t)
+	for _, access := range []localagent.Access{{Web: localagent.WebSearch}, {Sites: []string{"example.org"}}, {}} {
+		m.beforeLock = func() { m.setAccess("notes", access) }
+		m.started = nil
+		m.ok("open", "notes")
+		if got := m.started[0].Argv[2]; got != access.Digest() {
+			t.Errorf("%+v: the network helper gets %s", access, got)
+		}
+		m.beforeLock = nil
+		m.ok("stop", "notes")
 	}
 }
 
