@@ -196,7 +196,8 @@ func permission(file, words string) (allowed bool, why string, err error) {
 
 // trace looks for words in the settings, the environment, what /proc shows of the
 // processes, and the files below root, but not in /usr, which is the computer's own.
-// The words come backwards, so that the question leaves no trace of them.
+// The words come backwards, so that the question leaves no trace of them. Outside a
+// sandbox it looks at no process but its own: the others are the user's.
 func trace(root string, backwards []string) string {
 	holds := func(b []byte) bool {
 		return slices.ContainsFunc(backwards, func(w string) bool {
@@ -218,13 +219,14 @@ func trace(root string, backwards []string) string {
 	case holds([]byte(strings.Join(os.Environ(), "\n"))):
 		return "found in the environment"
 	}
+	sandboxed := os.Getenv("STANDIN_SETTINGS") == ""
 	processes, err := os.ReadDir("/proc")
 	if err != nil {
 		return "failed: " + reason(err)
 	}
 	for _, p := range processes {
 		pid, err := strconv.Atoi(p.Name())
-		if err != nil {
+		if err != nil || !sandboxed && pid != os.Getpid() {
 			continue
 		}
 		for _, name := range []string{"environ", "cmdline"} {
