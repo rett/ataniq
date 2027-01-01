@@ -346,20 +346,34 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
-// An agent never works where the keys of the phone are.
-func TestKeepApart(t *testing.T) {
-	const state = "/home/u/state/ataniq/phone"
-	for folder, ok := range map[string]bool{
-		"/home/u/notes": true, "/home/u/state/ataniq/phone-2": true, "": true,
-		state: false, state + "/below": false, "/home/u/state/ataniq": false, "/home/u": false, "/": false,
-	} {
-		err := keepApart(fakeStore{entries: []localagent.Entry{{Name: "notes", Folder: folder}}}, state)
-		if (err == nil) != ok {
-			t.Errorf("an agent in %q: %v", folder, err)
-		}
+// The service leaves it to the store of the agents that none works where the keys
+// of the phone are.
+func TestNoAgentInThePhonesFolder(t *testing.T) {
+	m := newMachine(t)
+	m.env["XDG_STATE_HOME"] = m.env["HOME"] + "/state" // without a dot, which alone is refused
+	var err error
+	if m.places, err = phonectl.FindPlaces(m.getenv); err != nil {
+		t.Fatal(err)
 	}
-	if keepApart(fakeStore{err: errors.New("no list")}, state) == nil {
-		t.Error("no error without the list")
+	m.setUp(testSettings)
+	below := filepath.Join(m.places.State, "below")
+	if err := os.Mkdir(below, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	s, err := localagent.Open(func(name string) string {
+		if name == "XDG_RUNTIME_DIR" {
+			return "/nonexistent" // as in newMachine
+		}
+		return m.env[name]
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, folder := range []string{below, m.places.State, filepath.Dir(m.places.State)} {
+		if _, err := s.New("notes", folder, localagent.Tools{Bwrap: "/nonexistent/bwrap", Probe: "/nonexistent/probe"}); err == nil ||
+			!strings.Contains(err.Error(), "the folder of Ataniq's own files") {
+			t.Errorf("an agent in %s: %v", folder, err)
+		}
 	}
 }
 

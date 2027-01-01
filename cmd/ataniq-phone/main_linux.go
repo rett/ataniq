@@ -27,7 +27,6 @@ import (
 	"path/filepath"
 	"slices"
 	"strconv"
-	"strings"
 	"sync"
 	"syscall"
 	"time"
@@ -165,9 +164,6 @@ func serve(ctx context.Context, p process, log func(string)) (err error) {
 	if err != nil {
 		return fmt.Errorf("refused: %w", err)
 	}
-	if err := keepApart(agentStore, places.State); err != nil {
-		return fmt.Errorf("refused: %w", err)
-	}
 	if err := places.Make(); err != nil {
 		return fmt.Errorf("refused: %w", err)
 	}
@@ -237,24 +233,6 @@ func serve(ctx context.Context, p process, log func(string)) (err error) {
 		log("ended")
 	}
 	return err
-}
-
-// keepApart refuses an agent whose folder would show it the files of the service.
-func keepApart(s store, state string) error {
-	entries, err := s.List()
-	if err != nil {
-		return err
-	}
-	for _, e := range entries {
-		if e.Folder != "" && (within(e.Folder, state) || within(state, e.Folder)) {
-			return fmt.Errorf("the agent %q works in %s, where the phone's keys are: remove the agent, and make it anew for another folder", e.Name, e.Folder)
-		}
-	}
-	return nil
-}
-
-func within(p, folder string) bool {
-	return p == folder || strings.HasPrefix(p, strings.TrimSuffix(folder, "/")+"/")
 }
 
 // together runs the parts until ctx ends or one of them does, and waits for all.
