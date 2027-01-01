@@ -7,7 +7,7 @@ The [README](../README.md) says how to get Ataniq.
 
 - Linux on a 64-bit Intel or AMD processor, and an ordinary login of your own,
   not root.
-- systemd 254 or later, and the package `bubblewrap`, which builds the sandbox.
+- systemd 254 or later, and the package `bubblewrap`.
 - The agent's client: Claude Code, in version 2.1.351 or newer. You install it
   yourself from its provider, which did not make Ataniq, and need an account
   there.
@@ -68,7 +68,7 @@ loginctl enable-linger
 
 This holds for all your background programs, until `loginctl disable-linger`.
 
-Some states in the list:
+States in the list:
 
 - `stopped`, `ended by a restart or a logout`, `stopped unexpectedly`: open it
   again.
@@ -76,15 +76,48 @@ Some states in the list:
 - `running, but does not answer`: stop it, then open it.
 - `cannot be used`: the line below the list says why. You can still remove it.
 
+## Let an agent use the web
+
+At first this is off. You choose for each agent:
+
+| Command | What the agent can do |
+| --- | --- |
+| `ataniq access notes web off` | Neither search nor open websites |
+| `ataniq access notes web search` | Search, which its provider does, but open no website |
+| `ataniq access notes web on` | Search, and open every public website |
+| `ataniq access notes add example.org` | Open this website, also with the web off |
+
+Only exactly this name counts: `www.example.org` is another website.
+`ataniq access notes remove example.org` takes it away.
+
+A change counts from the next start. To see what `notes` may reach, and to make an
+agent with the web on at once:
+
+```sh
+ataniq access notes
+ataniq new research --web on
+```
+
+With "on" the client does not ask you for each website. It may still ask before
+it runs a command of its own, also one that downloads.
+
+**A web page can mislead an agent, and an agent that reaches the web can send out
+what is in its folder.** So give the web to an agent whose folder holds nothing
+secret, and use a second agent for the rest.
+
+Even with the web on, an agent opens only encrypted websites (https), and never
+reaches your computer itself or your home network. One known limit: the public
+address of your router, where that answers from inside.
+
 ## What the agent can reach
 
 It can read and change everything in its folder, so keep secrets out. It sees the
 programs of your system, but none of your other files, SSH keys or windows. It
 may use half of the computer's memory.
 
-On the network it reaches the servers of its provider and no others. It cannot
-download a package, and its client is set not to search the web. The provider
-gets what the agent reads. A misled agent can send your files to another account at the provider, or
+On the network it reaches the servers of its provider, and no others but
+[those you allow](#let-an-agent-use-the-web). The provider gets what the agent
+reads. A misled agent can send your files to another account at the provider, or
 have the provider pass them on. Ataniq cannot see that.
 
 Keep no socket file in the folder: the agent could talk to its program.
