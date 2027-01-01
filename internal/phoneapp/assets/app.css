@@ -97,6 +97,9 @@ a { color: var(--link); }
   text-decoration: none;
 }
 
+/* A panel of facts stands without an edge. What can be tapped has one. */
+.card.fact { border: 0; }
+
 .row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .row > :first-child { min-width: 0; }
 .row > span:last-child { flex: none; color: var(--muted); }
@@ -115,7 +118,10 @@ a { color: var(--link); }
 .agent, .agent * { direction: ltr; unicode-bidi: bidi-override; }
 .agent h3 { margin: 12px 0 2px; font-size: 0.85rem; }
 .agent h3:first-child { margin-top: 0; }
-.line, .name, .short {
+.agent h3.want { margin: 0; font-size: 1.15rem; }
+/* The agent's own names, small and in a type that no word of the app has. */
+.raw { font: 400 0.8rem ui-monospace, Menlo, Consolas, monospace; }
+.line, .raw, .short {
   white-space: break-spaces;
   overflow-wrap: anywhere;
 }

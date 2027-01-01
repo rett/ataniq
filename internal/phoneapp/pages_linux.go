@@ -57,6 +57,37 @@ func start(s string) string {
 	return s
 }
 
+// wants says in plain words what a question is about. The names are those of the
+// client's own tools, and they come from the agent: the words only help to read a
+// question, and the answer is for the whole text below them.
+var wants = map[string]string{
+	"Bash":         "Run a command",
+	"Write":        "Write a file",
+	"Edit":         "Change a file",
+	"MultiEdit":    "Change a file",
+	"NotebookEdit": "Change a file",
+	"Read":         "Read a file",
+	"WebFetch":     "Open a website",
+	"WebSearch":    "Search the web",
+}
+
+func want(tool string) string {
+	if words, ok := wants[tool]; ok {
+		return words
+	}
+	return "Use a tool"
+}
+
+// fieldWords are the plain words for the inputs of those tools. Any other field
+// has only its own name, in a type that no word of the app has.
+var fieldWords = map[string]string{
+	"command":     "Command",
+	"description": "What it says it is for",
+	"file_path":   "File",
+	"content":     "Content",
+	"url":         "Address",
+}
+
 type questionRow struct {
 	ID, Agent, Tool, Start, Left string
 }
