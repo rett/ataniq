@@ -223,6 +223,14 @@ func TestGuideTimes(t *testing.T) {
 	}
 }
 
+// Other people can have devices in the user's Tailscale network.
+func TestGuideSaysWhoReachesThePhone(t *testing.T) {
+	text := oneLine(readGuide(t, aloneFile).text)
+	if !strings.Contains(text, "an address that only the devices of your Tailscale network reach") || strings.Contains(text, "own devices") {
+		t.Error("the guide does not say that the devices of the Tailscale network reach the phone's address")
+	}
+}
+
 // guideAccess is what a change of the access begins with in the guide.
 const guideAccess = "ataniq access notes "
 

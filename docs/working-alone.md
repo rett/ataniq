@@ -20,8 +20,8 @@ subscription.
 
 Your phone needs an address that leads to this computer. There are two ways to one.
 
-**With Tailscale**, which gives your computer an address that only your own devices
-reach:
+**With Tailscale**, which gives your computer an address that only the devices of
+your Tailscale network reach:
 
 1. Install [Tailscale](https://tailscale.com/download) on the computer and on the
    phone, and sign in to the same account on both.
