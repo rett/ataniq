@@ -32,10 +32,14 @@ type unit struct {
 	Properties        []string // NAME=VALUE
 	Env               []string // NAME=VALUE
 	Argv              []string // Argv[0] is an absolute path
+	// AskOne sends the signal of a stop to the program alone, and not to those that
+	// it runs: it needs them to end in good order.
+	AskOne bool
 }
 
 func agentUnit(name string) string  { return "ataniq-agent-" + name + ".service" }
 func egressUnit(name string) string { return "ataniq-egress-" + name + ".service" }
+func jobUnit(name string) string    { return "ataniq-job-" + name + ".service" }
 
 // minSystemd is the first version with --expand-environment.
 const minSystemd = 254
@@ -44,10 +48,14 @@ const minSystemd = 254
 // the manager would replace $NAME in the arguments, and a folder's name can hold
 // one. Type=exec makes a program that cannot be run an error of the start.
 func systemdRun(u unit) []string {
+	kill := "control-group"
+	if u.AskOne {
+		kill = "mixed"
+	}
 	argv := []string{
 		"systemd-run", "--user", "--quiet", "--collect", "--expand-environment=no",
 		"--unit=" + u.Name, "--description=" + u.Description,
-		"--property=Type=exec", "--property=KillMode=control-group", "--property=NoNewPrivileges=yes",
+		"--property=Type=exec", "--property=KillMode=" + kill, "--property=NoNewPrivileges=yes",
 	}
 	for _, p := range u.Properties {
 		argv = append(argv, "--property="+p)

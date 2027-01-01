@@ -21,6 +21,10 @@ func TestSystemdRun(t *testing.T) {
 	if !slices.Equal(got, want) {
 		t.Errorf("got\n%q, want\n%q", got, want)
 	}
+	got = systemdRun(unit{Name: "x.service", Argv: []string{"/bin/x"}, AskOne: true})
+	if all := strings.Join(got, " "); strings.Count(all, "KillMode=") != 1 || !strings.Contains(all, " --property=KillMode=mixed ") {
+		t.Errorf("a unit whose program alone is asked to stop: %q", got)
+	}
 }
 
 // answering is a systemd whose programs give one answer.

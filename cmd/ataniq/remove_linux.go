@@ -84,9 +84,9 @@ To remove the agent, type its name: `, name, what, folder, provider)
 	return nil
 }
 
-// ended refuses an agent that has not ended, or whose network helper has not.
+// ended refuses an agent that has not ended, or whose network helper or job has not.
 func (a *app) ended(name string) error {
-	for _, u := range []string{agentUnit(name), egressUnit(name)} {
+	for _, u := range []string{agentUnit(name), egressUnit(name), jobUnit(name)} {
 		running, err := a.units.Running(u)
 		if err != nil {
 			return noSystemd(err)

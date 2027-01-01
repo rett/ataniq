@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strconv"
 	"strings"
@@ -82,6 +83,8 @@ const (
 	holderRefuses = "refuses"
 	// holderEndsSoon answers, and its agent ends before a window is there.
 	holderEndsSoon = "ends soon"
+	// holderIsDone has done its job before anybody asks it.
+	holderIsDone = "is done"
 )
 
 // machine is a user's computer: the home, the user's systemd and the programs.
@@ -112,19 +115,25 @@ type machine struct {
 	holderLog      string
 	holderBuild    buildid.Identity
 	deafToStop     bool
+	slowToStop     bool // the holder ends a little after it was asked
 	handoverErr    error
 	typed          string    // what the user answers to a question
 	in             io.Reader // the user, when typed is not enough
 	hideErr        error
 	hidden         bool // the terminal does not show what is typed
+	noRunner       bool // the unit of a job starts, and its program does nothing
 
 	mu      sync.Mutex
 	units   map[string]*process
 	started []unit
 	stopped []string
+	forced  []string // of them, those that were still running
 	windows [][]string
 	asked   []string // of the network helper
 	secrets []string
+	clock   time.Time
+	work    []string // what the agents got to do as jobs
+	ran     []said   // by the units of jobs
 }
 
 // process is a unit that runs.
@@ -136,6 +145,15 @@ type process struct {
 	epoch   uint64
 	tickets map[wire.Role]string
 	present map[wire.Role]bool
+
+	job    bool // the holder's agent does a job
+	status int  // with which that ends, and its last screen
+	screen string
+
+	// For the unit of a job, whose program is the command itself.
+	stop   context.CancelFunc
+	killed bool
+	done   chan struct{}
 }
 
 func newMachine(t *testing.T) *machine {
@@ -151,9 +169,11 @@ func newMachine(t *testing.T) *machine {
 	m := &machine{
 		t: t, base: base, uid: 1000, systemdVersion: 257, holderBuild: testBuild,
 		startErr: map[string]error{}, settings: map[string]string{}, units: map[string]*process{},
+		clock: time.Date(2027, 1, 1, 12, 0, 0, 0, time.FixedZone("", -9*3600)), // a Friday
 		lim: limits{
 			lock: 20 * time.Second, egress: 20 * time.Second, refuse: 20 * time.Second, start: 20 * time.Second,
 			answer: 20 * time.Second, stop: 20 * time.Second, poll: 2 * time.Millisecond,
+			watch: 2 * time.Millisecond,
 		},
 	}
 	m.env = map[string]string{"HOME": base + "/h", "XDG_RUNTIME_DIR": base + "/r", "PATH": base + "/bin"}
@@ -223,7 +243,7 @@ func (m *machine) app(out, errout *bytes.Buffer) *app {
 	}
 	return &app{
 		in: in, out: out, errout: errout, getenv: func(n string) string { return m.env[n] }, uid: m.uid,
-		units: m, host: m, lim: m.lim,
+		units: m, host: m, lim: m.lim, now: m.now,
 		build: func() (*buildid.Checker, error) {
 			return &buildid.Checker{
 				Expected:   testBuild,
@@ -235,8 +255,15 @@ func (m *machine) app(out, errout *bytes.Buffer) *app {
 }
 
 func (m *machine) runCtx(ctx context.Context, args ...string) said {
+	return m.runAs(ctx, func(*app) {}, args...)
+}
+
+// runAs runs the command after change has made the app another one.
+func (m *machine) runAs(ctx context.Context, change func(*app), args ...string) said {
 	var out, errout bytes.Buffer
-	code := m.app(&out, &errout).run(ctx, args)
+	a := m.app(&out, &errout)
+	change(a)
+	code := a.run(ctx, args)
 	s := said{code, out.String(), errout.String()}
 	m.noSecret(s)
 	return s
@@ -339,6 +366,9 @@ func flagOf(argv []string, name string) string {
 }
 
 func (m *machine) Start(u unit) error {
+	if strings.HasPrefix(u.Name, "ataniq-job-") {
+		return m.startRunner(u)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if m.units[u.Name] != nil {
@@ -397,6 +427,21 @@ func (m *machine) Start(u unit) error {
 	if p.ag, err = load(p.getenv, flagOf(u.Argv, "--local")); err != nil {
 		return err
 	}
+	if p.job = slices.Contains(u.Argv, "--job"); p.job {
+		if err := p.ag.CheckJob(); err != nil {
+			return err
+		}
+		text, err := os.ReadFile(p.ag.State + "/assignment/job.md")
+		if err != nil {
+			return err
+		}
+		m.work = append(m.work, string(text))
+		p.status = 128 + 15
+	}
+	// The record of the start before is moved away.
+	if err := os.Remove(p.ag.HolderState + "/" + session.FinalName); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
 	switch m.holder {
 	case holderEnds:
 		p.end()
@@ -408,7 +453,14 @@ func (m *machine) Start(u unit) error {
 	if err := os.WriteFile(p.ag.HolderState+"/"+buildid.RecordFileName, state, 0o600); err != nil {
 		return err
 	}
-	return p.listen(p.ag.Runtime+"/control.sock", p.serve)
+	if err := p.listen(p.ag.Runtime+"/control.sock", p.serve); err != nil {
+		return err
+	}
+	if m.holder == holderIsDone {
+		p.status, p.screen = 0, `{"type":"result","result":"quick"}`
+		p.end()
+	}
+	return nil
 }
 
 // helperAnswer is an answer of the network helper with the right signature.
@@ -492,6 +544,9 @@ func (p *process) answer(req wire.Request) wire.Response {
 			p.end()
 			return wire.Response{Code: wire.CodeDisabled, Text: "the agent has ended"}
 		}
+		if p.job && req.Role != wire.RoleViewer {
+			return wire.Response{Code: wire.CodeWriterRefused, Text: "it does a job"}
+		}
 		if p.present[req.Role] || p.tickets[req.Role] != "" {
 			return wire.Response{Code: wire.CodeBusy, Text: "taken"}
 		}
@@ -499,7 +554,17 @@ func (p *process) answer(req wire.Request) wire.Response {
 		p.m.secrets = append(p.m.secrets, req.Ticket)
 		return wire.Response{OK: true}
 	case wire.OpStop:
-		if !p.m.deafToStop {
+		switch {
+		case p.m.deafToStop:
+		case p.m.slowToStop:
+			time.AfterFunc(20*time.Millisecond, func() {
+				p.m.mu.Lock()
+				defer p.m.mu.Unlock()
+				if p.m.units[p.u.Name] == p {
+					p.end()
+				}
+			})
+		default:
 			p.end()
 		}
 		return wire.Response{OK: true}
@@ -518,7 +583,12 @@ func (p *process) end() {
 		return
 	}
 	if p.ln != nil {
-		rec, _ := json.Marshal(session.FinalRecord{Epoch: strconv.FormatUint(p.epoch, 10)})
+		is := session.FinalRecord{Epoch: strconv.FormatUint(p.epoch, 10)}
+		if p.job {
+			is.Facts.Status = &session.ExitStatus{Status: p.status}
+			is.Screen = session.FinalScreen{Cols: localagent.JobCols, Text: p.screen}
+		}
+		rec, _ := json.Marshal(is)
 		if err := os.WriteFile(p.ag.HolderState+"/"+session.FinalName, rec, 0o600); err != nil {
 			p.m.t.Error(err)
 		}
@@ -531,12 +601,25 @@ func (p *process) end() {
 func (m *machine) Stop(names ...string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.stopLocked(names)
+}
+
+func (m *machine) stopLocked(names []string) error {
 	if m.stopErr != nil {
 		return m.stopErr
 	}
 	for _, n := range names {
 		m.stopped = append(m.stopped, n)
-		if p := m.units[n]; p != nil {
+		p := m.units[n]
+		switch {
+		case p == nil:
+		case p.stop != nil:
+			p.stop()
+			m.mu.Unlock()
+			<-p.done
+			m.mu.Lock()
+		default:
+			m.forced = append(m.forced, n)
 			p.end()
 		}
 	}
@@ -547,12 +630,96 @@ func (m *machine) Stop(names ...string) error {
 func (m *machine) crash() {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	for name := range m.units {
+		if strings.HasPrefix(name, "ataniq-job-") {
+			m.killRunner(name)
+		}
+	}
 	for name, p := range m.units {
 		if p.ln != nil {
 			p.ln.Close()
 		}
 		delete(m.units, name)
 	}
+}
+
+// startRunner starts the unit of a job, which is this command in the background.
+func (m *machine) startRunner(u unit) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.units[u.Name] != nil {
+		return errors.New("the unit is there already")
+	}
+	if err := m.startErr[u.Name]; err != nil {
+		return err
+	}
+	m.started = append(m.started, u)
+	ctx, stop := context.WithCancel(context.Background())
+	p := &process{m: m, u: u, stop: stop, done: make(chan struct{})}
+	m.units[u.Name] = p
+	go func() {
+		defer func() {
+			m.mu.Lock()
+			defer m.mu.Unlock()
+			delete(m.units, u.Name)
+			close(p.done)
+		}()
+		if m.noRunner {
+			<-ctx.Done()
+			return
+		}
+		s := m.runAs(ctx, func(a *app) {
+			a.getenv, a.units, a.now = p.getenv, runnerUnits{m, p}, func() time.Time { p.alive(); return m.now() }
+		}, u.Argv[1:]...)
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.ran = append(m.ran, s)
+	}()
+	return nil
+}
+
+// alive ends the goroutine of a runner that was killed. It records nothing more,
+// because it takes the time before each record.
+func (p *process) alive() {
+	p.m.mu.Lock()
+	defer p.m.mu.Unlock()
+	if p.killed {
+		runtime.Goexit()
+	}
+}
+
+// runnerUnits is the machine for the runner of a job.
+type runnerUnits struct {
+	*machine
+	p *process
+}
+
+func (r runnerUnits) Running(name string) (bool, error) {
+	r.p.alive()
+	return r.machine.Running(name)
+}
+
+// killRunner ends the program of a job's unit at once. The lock is held.
+func (m *machine) killRunner(name string) {
+	p := m.units[name]
+	p.killed = true
+	p.stop()
+	m.mu.Unlock()
+	<-p.done
+	m.mu.Lock()
+}
+
+func (m *machine) now() time.Time {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.clock
+}
+
+// pass lets time pass.
+func (m *machine) pass(d time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.clock = m.clock.Add(d)
 }
 
 func (m *machine) running() []string {

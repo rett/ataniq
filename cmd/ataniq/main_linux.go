@@ -5,6 +5,9 @@
 //	ataniq-egress-NAME  the agent's one way to the network
 //	ataniq-agent-NAME   the holder, which starts the sandbox with the agent
 //
+// A third unit, ataniq-job-NAME, is there while the agent does a job. It runs this
+// command, which starts the other two, watches them and records how the job ended.
+//
 // Both take what the agent may reach from its record when they start. So a change
 // by "ataniq access" holds the lock that a start holds, stops nothing, and counts
 // from the next start. The same goes for "ataniq key", but the helper reads the key
@@ -73,12 +76,13 @@ type limits struct {
 	start  time.Duration // for the holder: longer than the time limit of the sandbox's checks
 	answer time.Duration // for a holder that runs and does not answer
 	stop   time.Duration // for a holder that was asked to stop
+	watch  time.Duration // between two looks at a job that runs
 	poll   time.Duration
 }
 
 var realLimits = limits{
 	lock: 150 * time.Second, egress: 10 * time.Second, refuse: 5 * time.Second, start: 90 * time.Second,
-	answer: 10 * time.Second, stop: 15 * time.Second, poll: 100 * time.Millisecond,
+	answer: 10 * time.Second, stop: 15 * time.Second, poll: 100 * time.Millisecond, watch: time.Second,
 }
 
 // app is the command with what it needs from outside.
@@ -90,6 +94,7 @@ type app struct {
 	units       units
 	host        host
 	build       func() (*buildid.Checker, error)
+	now         func() time.Time // the time of the day, in the time zone of the computer
 	lim         limits
 
 	store *localagent.Store
@@ -112,6 +117,9 @@ func main() {
 	a := &app{
 		in: os.Stdin, out: os.Stdout, errout: os.Stderr, getenv: os.Getenv, uid: os.Geteuid(),
 		units: systemd{runProgram}, host: realHost{}, build: buildid.NewChecker, lim: realLimits,
+		// Without Go's own clock, which stands still while the computer sleeps. The
+		// network helper counts the time of the questions in the same way.
+		now: func() time.Time { return time.Now().Round(0) },
 	}
 	code := a.run(ctx, os.Args[1:])
 	stop()
@@ -177,6 +185,11 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		if rest, fresh, err = openOptions(rest); err != nil {
 			return err
 		}
+	// The next two are for units, and not in the usage text.
+	case "run-due":
+		least, most, wrong = 0, 0, `"run-due" takes nothing after it`
+	case "run-job":
+		least, most, wrong = 2, 2, `"run-job" needs an agent's name and a job's id`
 	case "stop", "remove":
 	case "list", "version", "--version":
 		least, most, wrong = 0, 0, `"list" and "version" take nothing after them`
@@ -220,6 +233,10 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		return a.key(ctx, rest[0], what)
 	case "open":
 		return a.open(ctx, rest[0], fresh)
+	case "run-due":
+		return a.startDue(ctx)
+	case "run-job":
+		return a.runJob(ctx, rest[0], rest[1])
 	case "stop":
 		return a.stop(ctx, rest[0])
 	case "remove":
