@@ -8,11 +8,16 @@ import "strings"
 // answer it with a place the client must not reach.
 var specialEnds = map[string]bool{
 	"arpa":      true, // home.arpa with it
+	"corp":      true,
+	"home":      true,
 	"internal":  true,
+	"intranet":  true,
 	"invalid":   true,
+	"lan":       true,
 	"local":     true,
 	"localhost": true,
 	"onion":     true,
+	"private":   true,
 	"test":      true,
 }
 
