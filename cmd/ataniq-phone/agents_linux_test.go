@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
@@ -23,7 +24,7 @@ import (
 
 var testLimits = limits{
 	show: patience, job: patience, lock: 100 * time.Millisecond, ask: patience, end: patience,
-	all: patience, poll: 2 * time.Millisecond,
+	look: time.Millisecond, all: patience, poll: 2 * time.Millisecond,
 }
 
 type fakeStore struct {
@@ -47,6 +48,11 @@ func TestList(t *testing.T) {
 	}
 	if got, err := a.List(t.Context()); err != nil || !slices.Equal(got, want) {
 		t.Errorf("the agents are %+v, %v", got, err)
+	}
+	f.late = map[string]bool{agentUnit("a"): true, agentUnit("b"): true, jobUnit("c"): true}
+	want[0].State, want[2].State = phoneapp.Stopping, phoneapp.Stopping
+	if got, err := a.List(t.Context()); err != nil || !slices.Equal(got, want) {
+		t.Errorf("while some stop, the agents are %+v, %v", got, err)
 	}
 	f.fail = map[string]error{"show": errors.New("no systemd")}
 	if got, err := a.List(t.Context()); err == nil {
@@ -267,6 +273,68 @@ func TestStopBesideACommand(t *testing.T) {
 	}
 }
 
+// A unit that is still stopping at the end of the time is no failure. All else is.
+func TestStopThatTakesLong(t *testing.T) {
+	broken := errors.New("it does not stop")
+	for name, c := range map[string]struct {
+		slow     string
+		locked   bool // by the runner of the job
+		change   func(a *agents, f *fakeUnits)
+		stopping bool
+		err      string // if not stopping; "" for stopped
+	}{
+		"the runner stops the agent":             {slow: job, locked: true, stopping: true},
+		"the runner has still to record the end": {slow: job, stopping: true},
+		"the runner is done a little later": {slow: job, locked: true, change: func(_ *agents, f *fakeUnits) {
+			f.looked = func() { f.end(job); f.end(agent); f.end(egress) }
+		}},
+		"the agent takes long":  {slow: agent, stopping: true},
+		"the helper takes long": {slow: egress, stopping: true},
+		"systemd does not act": {slow: job, err: "deadline", change: func(_ *agents, f *fakeUnits) {
+			f.looked = func() { clear(f.late) }
+		}},
+		"systemd does not answer": {slow: job, err: "no systemd", change: func(_ *agents, f *fakeUnits) {
+			f.looked = func() { f.fail["show"] = errors.New("no systemd") }
+		}},
+		"another step is refused": {slow: job, err: broken.Error(), change: func(_ *agents, f *fakeUnits) { f.fail[agent] = broken }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			a, f, ag := stopWorld(t)
+			a.lim.job = 10 * time.Millisecond
+			f.slow, f.late = map[string]bool{c.slow: true}, map[string]bool{}
+			if c.change != nil {
+				c.change(a, f)
+			}
+			if c.locked {
+				lock, err := os.OpenFile(filepath.Join(ag.State, openLock), os.O_RDWR|os.O_CREATE, 0o600)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lock.Close()
+				if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// The app's time is shorter than the service's own.
+			ctx, cancel := context.WithTimeout(t.Context(), 500*time.Millisecond)
+			defer cancel()
+			begin := time.Now()
+			err := a.Stop(ctx, "notes")
+			if took := time.Since(begin); took > patience/2 {
+				t.Errorf("it took %s", took)
+			}
+			switch {
+			case c.stopping:
+				if !errors.Is(err, phoneapp.ErrStopping) {
+					t.Errorf("the error is %v", err)
+				}
+			case errors.Is(err, phoneapp.ErrStopping) || (err == nil) != (c.err == "") || err != nil && !strings.Contains(err.Error(), c.err):
+				t.Errorf("the error is %v, want %q", err, c.err)
+			}
+		})
+	}
+}
+
 func TestStopTakesOnlyNames(t *testing.T) {
 	a, f, _ := stopWorld(t)
 	for _, name := range []string{"", "-a", "../notes", "notes.service", "a b", "*", "notes\n", "Notes"} {
@@ -300,6 +368,11 @@ func TestSystemd(t *testing.T) {
 	if err != nil || !got["a.service"] || got["b.service"] || got["c.service"] || !got["d.service"] {
 		t.Errorf("active are %v, %v", got, err)
 	}
+	states, err := s.States(t.Context(), []string{"a.service", "b.service", "c.service", "d.service"})
+	if want := (map[string]unitState{"a.service": active, "b.service": ended, "c.service": ended, "d.service": stopping}); err != nil || !maps.Equal(states, want) {
+		t.Errorf("the states are %v, %v", states, err)
+	}
+	asked = asked[1:]
 	// A unit without an answer is no unit that has ended.
 	for _, out := range []string{"", "Id=a.service\n", "ActiveState=active\n", "Id=b.service\nActiveState=inactive\n", "Id=a.service\nActiveState=\n"} {
 		answer.out = out
@@ -338,7 +411,7 @@ func TestRunProgram(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
-	if _, err := runProgram(ctx, "sleep", "60"); err == nil || !strings.Contains(err.Error(), "in time") {
+	if _, err := runProgram(ctx, "sleep", "60"); !errors.Is(err, context.DeadlineExceeded) || !strings.Contains(err.Error(), "in time") {
 		t.Errorf("a program that hangs: %v", err)
 	}
 }

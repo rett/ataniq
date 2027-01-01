@@ -391,6 +391,24 @@ func TestStop(t *testing.T) {
 	}
 }
 
+// A stop that takes longer than the app waits is no failure, and the list shows it
+// until the end.
+func TestStopThatTakesLong(t *testing.T) {
+	w := newWorld(t, nil)
+	b, _ := w.signedIn()
+	w.agents.list = []Agent{{Name: "slow", State: Working}}
+	to := b.post("/stop", "agent", "slow").Header().Get("Location")
+	if to != "/?done=stopping" {
+		t.Errorf("it goes to %q", to)
+	}
+	page := b.get(to).Body.String()
+	has(t, page, "It is being stopped.", "<br>being stopped</div>")
+	hasNot(t, page, "could not be stopped", "Stop slow")
+	if rec := b.post("/stop", "agent", "slow"); rec.Header().Get("Location") != "/" {
+		t.Errorf("a second stop: %d %s", rec.Code, rec.Header().Get("Location"))
+	}
+}
+
 // Nothing that an agent writes gets into a header or into the log.
 func TestAgentTextStaysInThePage(t *testing.T) {
 	w := newWorld(t, nil)

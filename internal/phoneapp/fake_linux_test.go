@@ -54,6 +54,14 @@ func (f *fakeAgents) Stop(_ context.Context, name string) error {
 	if name == "stuck" {
 		return errors.New("it does not stop")
 	}
+	if name == "slow" {
+		for i := range f.list {
+			if f.list[i].Name == name {
+				f.list[i].State = Stopping
+			}
+		}
+		return fmt.Errorf("%w (too late)", ErrStopping)
+	}
 	f.stopped = append(f.stopped, name)
 	for i := range f.list {
 		if f.list[i].Name == name {
