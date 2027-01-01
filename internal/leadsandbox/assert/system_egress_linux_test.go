@@ -26,9 +26,10 @@ func askServer(t *testing.T, answer func(c net.Conn)) (netip.AddrPort, <-chan st
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { l.Close() })
-	got := make(chan string, 1)
+	got, ended := make(chan string, 1), make(chan struct{})
+	t.Cleanup(func() { l.Close(); <-ended })
 	go func() {
+		defer close(ended)
 		c, err := l.Accept()
 		if err != nil {
 			got <- "accept: " + err.Error()
@@ -169,9 +170,11 @@ func TestHostSystemAskSocket(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer l.Close()
-	got := make(chan string, 1)
+	got, ended := make(chan string, 1), make(chan struct{})
+	// The peer's descriptor is closed before the next test lists them.
+	defer func() { l.Close(); <-ended }()
 	go func() {
+		defer close(ended)
 		c, err := l.Accept()
 		if err != nil {
 			got <- err.Error()
