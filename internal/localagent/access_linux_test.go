@@ -2,6 +2,7 @@ package localagent
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -217,6 +218,102 @@ func accesses() []Access {
 		out = append(out, Access{Web: web, Sites: one}, Access{Web: web}, Access{Web: web, Sites: two}, Access{Web: web, Sites: two[1:]})
 	}
 	return append(out, Access{Sites: manySites(maxSites)})
+}
+
+// The values are fixed: with others, every agent that runs over an update loses its
+// network when its helper starts again.
+func TestAccessDigest(t *testing.T) {
+	for want, a := range map[string]Access{
+		"8f84d28041fe304f40b27a4893d98d27020e6225e21d3d3aa58948298a00b3d6": {},
+		"3dd729ba790d1f0179b08fe38eec42247b722d2a55b3d253fd6607bd709fff29": {Web: WebSearch, Sites: []string{"docs.example.org", "example.org"}},
+	} {
+		if got := a.Digest(); got != want {
+			t.Errorf("%+v has the digest %s, want %s", a, got, want)
+		}
+	}
+	if (Access{Sites: []string{}}).Digest() != (Access{}).Digest() {
+		t.Error("an empty list is not as none")
+	}
+	seen := map[string]Access{}
+	for _, a := range append(accesses(),
+		// No agent can have these.
+		Access{Web: "a.example"}, Access{Sites: []string{"b.example", "a.example"}}, Access{Sites: []string{"a.example", "a.example"}},
+		Access{Sites: []string{"a.example b.example"}}, Access{Sites: []string{`a.example" "b.example`}}, Access{Sites: []string{""}},
+		Access{Web: `" ["a.example"]`}, Access{Web: "\xff"}, Access{Web: "\ufffd"}, Access{Web: `\xff`},
+	) {
+		d := a.Digest()
+		if was, ok := seen[d]; ok {
+			t.Errorf("%+q has the digest of %+q", a, was)
+		}
+		seen[d] = a
+	}
+}
+
+func TestAccessOfTheRecord(t *testing.T) {
+	f := newFixture(t)
+	if _, err := f.open().Access("notes"); !errors.Is(err, ErrNoAgent) {
+		t.Errorf("without a state folder: %v", err)
+	}
+	a := f.new("notes", f.home+"/notes")
+	if _, err := f.open().Access("other"); !errors.Is(err, ErrNoAgent) {
+		t.Errorf("without the agent: %v", err)
+	}
+	_, err := f.open().Access("../notes")
+	refused(t, err, "cannot be the name")
+	is := func(what string, s *Store, want Access) {
+		t.Helper()
+		if got, err := s.Access("notes"); err != nil || !got.equal(want) {
+			t.Errorf("%s: %+v (%v), want %+v", what, got, err, want)
+		}
+	}
+	var want Access
+	for _, want = range accesses() {
+		if _, err := f.open().SetAccess("notes", want); err != nil {
+			t.Fatal(err)
+		}
+		is("after a change", f.open(), want)
+	}
+
+	later := f.open()
+	later.revision++
+	if _, err := later.Load("notes"); !errors.Is(err, ErrOutdated) {
+		t.Fatalf("a later Ataniq loads the agent: %v", err)
+	}
+	is("with a later Ataniq", later, want)
+	f.remove(a.State + "/settings.json")
+	is("without another file", f.open(), want)
+
+	earlier := f.open()
+	earlier.revision--
+	if _, err := earlier.Access("notes"); !errors.Is(err, ErrNewer) {
+		t.Errorf("with an earlier Ataniq: %v", err)
+	}
+	good, err := os.ReadFile(f.recordFile())
+	if err != nil {
+		t.Fatal(err)
+	}
+	for what, change := range map[string]func(){
+		"another site":   func() { f.change(f.recordFile(), "aa.org", "ab.org") },
+		"another folder": func() { f.change(f.recordFile(), "/h/notes", "/h/other") },
+		"no seal": func() {
+			var r record
+			if err := json.Unmarshal(good, &r); err != nil {
+				t.Fatal(err)
+			}
+			r.Seal = ""
+			f.write(f.recordFile(), string(r.bytes()), 0o600)
+		},
+		"cut":   func() { f.write(f.recordFile(), string(good[:len(good)/2]), 0o600) },
+		"empty": func() { f.write(f.recordFile(), "", 0o600) },
+	} {
+		f.write(f.recordFile(), string(good), 0o600)
+		change()
+		got, err := f.open().Access("notes")
+		if !got.equal(Access{}) {
+			t.Errorf("%s: the access is %+v", what, got)
+		}
+		refused(t, err, "notes.json", "cannot be used")
+	}
 }
 
 func TestSetAccess(t *testing.T) {

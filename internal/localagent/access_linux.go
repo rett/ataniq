@@ -3,6 +3,7 @@ package localagent
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/netip"
 	"path"
 	"slices"
@@ -97,6 +98,13 @@ func siteFault(name string) string {
 // equal compares two accesses that Check accepts.
 func (a Access) equal(b Access) bool { return a.Web == b.Web && slices.Equal(a.Sites, b.Sites) }
 
+// Digest names the access: no two different ones have the same, and no list is as an
+// empty one. The network helper of a running agent has it on its command line and
+// can be started again by a later Ataniq, so this form never changes.
+func (a Access) Digest() string {
+	return sum(fmt.Appendf(nil, "ataniq-access/1 %q %q", a.Web, a.Sites))
+}
+
 // instructions tell the agent what it can do, so that it does not try the rest.
 func (a Access) instructions() string {
 	const (
@@ -118,6 +126,32 @@ func (a Access) instructions() string {
 	}
 	return first + "On the network you reach your provider and these websites, by HTTPS only, and\nnothing else:\n- " +
 		strings.Join(a.Sites, "\n- ") + "\n" + search + last
+}
+
+// Access reads from the agent's record alone what the agent may reach. It is for the
+// network helper, which can start again while the agent runs and Ataniq was updated.
+// So a record of an older Ataniq is good enough, and no other file matters. A record
+// that is damaged, or from before records had a seal, is refused.
+func (s *Store) Access(name string) (Access, error) {
+	if err := CheckName(name); err != nil {
+		return Access{}, err
+	}
+	t, err := s.openState(openTree)
+	if errors.Is(err, fs.ErrNotExist) {
+		return Access{}, refuse(ErrNoAgent, "there is no agent %q", name)
+	}
+	if err != nil {
+		return Access{}, err
+	}
+	defer t.Close()
+	r, err := s.readRecord(t, name)
+	if err == nil {
+		err = checkSeal(t, r)
+	}
+	if err != nil {
+		return Access{}, err
+	}
+	return r.Access, nil
 }
 
 // SetAccess changes what the agent may reach from its next start on. The name, the

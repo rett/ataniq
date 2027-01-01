@@ -31,7 +31,8 @@
 //
 // It says too what the agent may reach besides its provider: nothing, unless
 // [Store.SetAccess] was called. The client's settings and the agent's instructions
-// follow from that, and the profile digest with them.
+// follow from that, and the profile digest with them. The network helper reads it
+// with [Store.Access], and [Access.Digest] tells the helper which one was meant.
 //
 // [Store.Remove] deletes an agent, and never the folder that it works in. After it
 // and after a Renew, copies of the client that no record names are deleted.
