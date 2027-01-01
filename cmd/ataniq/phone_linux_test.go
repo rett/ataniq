@@ -24,6 +24,9 @@ type phone struct {
 	pairing phonectl.Pairing
 	phones  []phonectl.Phone
 	ran     []string
+
+	late   bool // no phone comes with the code
+	silent bool // no phone has notices on
 }
 
 const phoneWords = "acorn badge cabin daisy eagle fabric galaxy harbor"
@@ -87,6 +90,9 @@ func (p *phone) Confirm(id string) error {
 func (p *phone) Reject()             { p.pair(phonectl.Pairing{}) }
 func (p *phone) Forget(string) error { return errors.New("not in this fake") }
 func (p *phone) TestNotice(context.Context) (phonectl.Test, error) {
+	if p.silent {
+		return phonectl.Test{}, nil
+	}
 	return phonectl.Test{Phones: 1, Taken: 1}, nil
 }
 
@@ -111,7 +117,11 @@ func (t terminal) Write(b []byte) (int, error) {
 	text, answer := string(b), ""
 	switch {
 	case strings.Contains(text, "Waiting for your phone"):
-		t.p.pair(phonectl.Pairing{Words: phoneWords, ID: "id1"})
+		if t.p.late {
+			t.p.pair(phonectl.Pairing{})
+		} else {
+			t.p.pair(phonectl.Pairing{Words: phoneWords, ID: "id1"})
+		}
 	case strings.HasSuffix(text, "anything else for no: "):
 		answer = "yes\n"
 	case strings.HasSuffix(text, "Press Enter when that is done: "):
@@ -123,14 +133,20 @@ func (t terminal) Write(b []byte) (int, error) {
 	return t.Writer.Write(b)
 }
 
-// run is "ataniq phone" with the words after it.
-func (p *phone) run(words ...string) said {
+// try is "ataniq phone" with the words after it.
+func (p *phone) try(words ...string) said {
 	p.m.t.Helper()
 	in, typed := io.Pipe()
 	defer in.Close()
-	s := p.m.runAs(context.Background(), func(a *app) {
+	return p.m.runAs(context.Background(), func(a *app) {
 		a.in, a.out, a.tool = in, terminal{a.out, p, typed}, p.tool
 	}, append([]string{"phone"}, words...)...)
+}
+
+// run is a try that succeeds.
+func (p *phone) run(words ...string) said {
+	p.m.t.Helper()
+	s := p.try(words...)
 	if s.code != exitOK {
 		p.m.t.Fatalf("ataniq phone %v: status %d\n%s%s", words, s.code, s.out, s.errout)
 	}

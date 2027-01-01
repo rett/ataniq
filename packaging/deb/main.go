@@ -26,7 +26,6 @@ import (
 const (
 	buildDir = "build/local"
 	docDir   = "usr/share/doc/ataniq/"
-	guide    = "docs/one-machine.md"
 
 	unitSource = "packaging/systemd"
 	unitDir    = "usr/lib/systemd/user/"
@@ -51,6 +50,9 @@ var depends = []string{
 	// The user's bus, which systemd-run --user speaks on.
 	"dbus-user-session",
 }
+
+// guides are the pages for users. They link to each other, so they stand in one folder.
+var guides = []string{"docs/one-machine.md", "docs/working-alone.md"}
 
 // programs are the programs of the one-machine mode and their folders.
 // cmd/ataniq finds the others in ../libexec/ataniq-local. They are not in
@@ -211,11 +213,13 @@ func contents(root string, modules []string) ([]file, error) {
 	}
 	// Debian's place for a package's licence.
 	add(docDir+"copyright", "LICENSE", 0o644)
-	switch _, err := os.Lstat(filepath.Join(root, guide)); {
-	case err == nil:
-		add(docDir+path.Base(guide), guide, 0o644)
-	case !errors.Is(err, fs.ErrNotExist):
-		return nil, err
+	for _, guide := range guides {
+		switch _, err := os.Lstat(filepath.Join(root, guide)); {
+		case err == nil:
+			add(docDir+path.Base(guide), guide, 0o644)
+		case !errors.Is(err, fs.ErrNotExist):
+			return nil, err
+		}
 	}
 	for _, module := range modules {
 		dir, ok := notices[module]

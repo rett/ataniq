@@ -1,8 +1,10 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"os"
+	"os/exec"
 	"regexp"
 	"slices"
 	"strings"
@@ -15,13 +17,18 @@ import (
 	"ataniq/internal/phonesetup"
 )
 
-const guideFile = "../../docs/one-machine.md"
+// The guide has two pages: one on an agent, and one on an agent that works while the
+// user is away.
+const (
+	guideFile = "../../docs/one-machine.md"
+	aloneFile = "../../docs/working-alone.md"
+)
 
 // builtInPin is the version of the client in the program itself. TestMain sets
 // another one after this.
 var builtInPin = pinVersion
 
-// guide is the guide for users in its parts.
+// guide is a page of the guide for users in its parts, or both pages.
 type guide struct {
 	text     string
 	commands []string // the lines of the sh blocks
@@ -29,9 +36,21 @@ type guide struct {
 	spans    []string // what is in backticks outside the blocks
 }
 
-func readGuide(t *testing.T) guide {
+// bothPages are the pages in the order in which a user reads them.
+func bothPages(t *testing.T) guide {
 	t.Helper()
-	b, err := os.ReadFile(guideFile)
+	one, two := readGuide(t, guideFile), readGuide(t, aloneFile)
+	return guide{
+		text:     one.text + two.text,
+		commands: slices.Concat(one.commands, two.commands),
+		quotes:   slices.Concat(one.quotes, two.quotes),
+		spans:    slices.Concat(one.spans, two.spans),
+	}
+}
+
+func readGuide(t *testing.T, file string) guide {
+	t.Helper()
+	b, err := os.ReadFile(file)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,7 +82,7 @@ func readGuide(t *testing.T) guide {
 		g.spans = append(g.spans, m[1])
 	}
 	if fence || len(g.commands) == 0 || len(g.quotes) == 0 || len(g.spans) == 0 {
-		t.Fatal("the guide has an open block, or no commands, messages or words of the program")
+		t.Fatalf("%s has an open block, or no commands, messages or words of the program", file)
 	}
 	return g
 }
@@ -71,10 +90,12 @@ func readGuide(t *testing.T) guide {
 func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func TestGuideIsShort(t *testing.T) {
-	g := readGuide(t)
-	if n := len(strings.Fields(g.text)); n >= 1350 {
-		t.Errorf("the guide has %d words, want fewer than 1350", n)
+	for _, file := range []string{guideFile, aloneFile} {
+		if n := len(strings.Fields(readGuide(t, file).text)); n >= 1350 {
+			t.Errorf("%s has %d words, want fewer than 1350", file, n)
+		}
 	}
+	g := readGuide(t, guideFile)
 	if want := "in version " + builtInPin + " or newer."; !strings.Contains(oneLine(g.text), want) {
 		t.Errorf("the guide does not say %q", want)
 	}
@@ -89,18 +110,23 @@ func words(line string) []string {
 	return out
 }
 
-// The commands of the guide run in their order on one machine. At the end one of
-// its agents is deleted.
-func TestGuideCommands(t *testing.T) {
-	g := readGuide(t)
-	m := newMachine(t)
-	home := m.base + "/h"
-	if err := os.MkdirAll(home+"/Documents/thesis", 0o700); err != nil {
-		t.Fatal(err)
+// No command stands twice in the guide, but for the stop that a removal needs.
+func TestGuideShowsACommandOnce(t *testing.T) {
+	seen := map[string]int{"ataniq stop notes": -1}
+	for _, line := range bothPages(t).commands {
+		if seen[line]++; seen[line] > 1 {
+			t.Errorf("the guide has the command %q too often", line)
+		}
 	}
-	p := newPhone(m)
+}
+
+// follow runs the commands of a page in their order on the machine.
+func (m *machine) follow(g guide, p *phone) {
+	t := m.t
+	t.Helper()
+	home := m.base + "/h"
 	m.secrets = append(m.secrets, testKey)
-	told, removed := "", false
+	told := ""
 	for _, line := range g.commands {
 		args := words(line)
 		switch {
@@ -118,11 +144,8 @@ func TestGuideCommands(t *testing.T) {
 			}
 			s := m.ok(args[1:]...)
 			told += s.out
-			switch args[1] {
-			case "open":
+			if args[1] == "open" {
 				m.write(m.login(), "a login")
-			case "remove":
-				removed = true
 			}
 		case args[0] == "loginctl":
 			if !strings.Contains(told, line) {
@@ -136,13 +159,20 @@ func TestGuideCommands(t *testing.T) {
 			t.Errorf("the test does not know the command %q", line)
 		}
 	}
-	if !removed {
+}
+
+// At the end of the first page one of its agents is deleted.
+func TestGuideCommands(t *testing.T) {
+	g := readGuide(t, guideFile)
+	m := newMachine(t)
+	home := m.base + "/h"
+	if err := os.MkdirAll(home+"/Documents/thesis", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m.follow(g, nil)
+	if !slices.Contains(g.commands, "ataniq remove notes") {
 		t.Fatal("the guide does not delete an agent")
 	}
-	if m.timerOn || len(p.phones) != 1 {
-		t.Errorf("the timer for the jobs is on: %v; the phones are %v", m.timerOn, p.phones)
-	}
-
 	if got := m.left("notes"); len(got) != 0 {
 		t.Errorf("of the deleted agent there is left %q", got)
 	}
@@ -154,9 +184,33 @@ func TestGuideCommands(t *testing.T) {
 	has(t, m.ok("open", "notes").out, "The first time, sign in")
 }
 
+// The second page begins with the agent of the first one.
+func TestGuideCommandsAlone(t *testing.T) {
+	m := made(t)
+	p := newPhone(m)
+	m.follow(readGuide(t, aloneFile), p)
+	if len(p.phones) != 1 {
+		t.Errorf("the phones are %v", p.phones)
+	}
+	if got := strings.Count(m.ok("schedule", "notes").out, " 7:00 "); got != 2 || !m.timerOn {
+		t.Errorf("the agent has %d jobs, and the timer is on: %v", got, m.timerOn)
+	}
+	m.keyIs("")
+	// What the page says of the end.
+	m.typed = "notes\n"
+	m.ok("remove", "notes")
+	if got := m.left("notes"); len(got) != 0 || m.timerOn {
+		t.Errorf("of the deleted agent there is left %q, and the timer is on: %v", got, m.timerOn)
+	}
+	p.run("off")
+	if !slices.Contains(p.ran, "systemctl --user disable --now ataniq-phone.service") {
+		t.Errorf("it ran %q", p.ran)
+	}
+}
+
 // The guide gives these times in words.
 func TestGuideTimes(t *testing.T) {
-	text := oneLine(readGuide(t).text)
+	text := oneLine(readGuide(t, aloneFile).text)
 	for says, is := range map[string]bool{
 		"Twelve hours without an answer count as no": localask.Wait == 12*time.Hour,
 		"A job may take two hours":                   localjobs.DefaultLimit == 2*time.Hour,
@@ -177,7 +231,7 @@ func TestGuideAccess(t *testing.T) {
 	m := made(t)
 	m.ok("access", "notes", "web", "on") // or else the first one, off, would change nothing
 	var got []string
-	for _, span := range readGuide(t).spans {
+	for _, span := range bothPages(t).spans {
 		if words, ok := strings.CutPrefix(span, guideAccess); ok {
 			m.ok(strings.Fields(span)[1:]...)
 			access := m.agent("notes").Access
@@ -287,12 +341,73 @@ var guideMessages = map[string]func(t *testing.T) said{
 			`{"epoch":1,"build":{"module":"ataniq","version":"v0.0.0","revision":"`+strings.Repeat("1", 40)+`"}}`)
 		return m.refused([]string{"open", "notes"})
 	},
+	"no address": func(t *testing.T) said {
+		m := newMachine(t)
+		return m.runAs(context.Background(), func(a *app) {
+			a.in = strings.NewReader("")
+			a.tool = func(context.Context, ...string) (phonesetup.Result, error) {
+				return phonesetup.Result{}, exec.ErrNotFound
+			}
+		}, "phone", "setup")
+	},
+	"no phone in time": func(t *testing.T) said {
+		p := newPhone(newMachine(t))
+		p.late = true
+		return p.try("pair")
+	},
+	"no notices": func(t *testing.T) said {
+		p := newPhone(newMachine(t))
+		p.silent = true
+		return p.try("test")
+	},
+	"a job at work": func(t *testing.T) said {
+		m := made(t)
+		id, _ := m.add("every hour", "x")
+		m.ok("schedule", "notes", "run", id)
+		m.begins()
+		s := m.refused([]string{"schedule", "notes", "run", id})
+		m.finish(0, `{"type":"result","result":"ok"}`)
+		m.ended(id)
+		return s
+	},
+	"a job of an open agent": func(t *testing.T) said {
+		m := made(t)
+		id, _ := m.add("every hour", "x")
+		m.ok("open", "notes")
+		return m.refused([]string{"schedule", "notes", "run", id})
+	},
+	"a job without the timer": func(t *testing.T) said {
+		m := made(t)
+		m.noTimer = true
+		_, s := m.add("every hour", "x")
+		return s
+	},
+	"the timer is off": func(t *testing.T) said {
+		m := made(t)
+		m.add("every hour", "x")
+		m.timerOn = false
+		return m.ok("schedule", "notes")
+	},
+	"a spending limit without a key": func(t *testing.T) said {
+		return made(t).refused([]string{"schedule", "notes", "add", "every hour", "x", "--spend", "1"})
+	},
+	"no key": func(t *testing.T) said {
+		return made(t).refused([]string{"key", "notes", "set"})
+	},
+	"a lost key": func(t *testing.T) said {
+		m := made(t)
+		m.key(testKey+"\n", "set")
+		if err := os.Remove(m.keyFile("notes")); err != nil {
+			t.Fatal(err)
+		}
+		return m.refused([]string{"open", "notes"})
+	},
 }
 
 // Every quoted message is one that the program says, and "…" stands for any
 // words in it. The test makes no message that the guide does not quote.
 func TestGuideMessages(t *testing.T) {
-	quotes := readGuide(t).quotes
+	quotes := bothPages(t).quotes
 	quoted := map[string]bool{}
 	for what, provoke := range guideMessages {
 		t.Run(what, func(t *testing.T) {
@@ -336,7 +451,7 @@ func TestGuideWords(t *testing.T) {
 		`Ctrl+\`, "q", "?", "PgUp", "Esc", "Shift", // TestEndToEndParts and the console's tests press them
 	}
 	help := strings.NewReplacer("[", "", "]", "").Replace(usageText + scheduleText + phonesetup.Usage)
-	for _, span := range readGuide(t).spans {
+	for _, span := range bothPages(t).spans {
 		command := (strings.HasPrefix(span, "ataniq ") || strings.HasPrefix(span, "--")) && strings.Contains(help, strings.Replace(span, "notes", "NAME", 1)) ||
 			strings.HasPrefix(span, guideAccess) // TestGuideAccess runs them
 		if _, err := localjobs.Parse(span); err == nil {

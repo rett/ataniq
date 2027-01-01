@@ -1,6 +1,6 @@
 [Unit]
 Description=Ataniq: look each minute for jobs that are due
-Documentation=file:/usr/share/doc/ataniq/one-machine.md
+Documentation=file:/usr/share/doc/ataniq/working-alone.md
 
 [Timer]
 OnCalendar=*-*-* *:*:00

@@ -17,11 +17,11 @@ which serves read-only `hello` and `status` requests by default; and, only in
 the development build on a machine set aside for it, unqualified managed leads
 in a sandbox, approved on the phone.
 
-In `develop`, and with the next release, for the agent on one computer: its
-questions come to the user's phone, it works on a schedule, and it can use an API key
-that stays outside the sandbox. An answer on the phone changes nothing that the agent
-can reach. None of this is audited. The phone's pages were tried with Chromium, not
-yet with every phone.
+In `develop`, and with the next release, for [an agent that works on its
+own](working-alone.md) on one computer: its questions come to the user's phone, it
+works on a schedule, and it can use an API key that stays outside the sandbox. An
+answer on the phone changes nothing that the agent can reach. None of this is
+audited. The phone's pages were tried with Chromium, not yet with every phone.
 
 Does not: the release build refuses `run --managed` and has no scratch owner
 channel. Production orchestration, authenticated durable admission, provider

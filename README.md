@@ -36,9 +36,10 @@ A last line of `apt` about a download "performed unsandboxed" is harmless. The
 agent `notes` works in the new folder `~/ataniq/notes`. It sees none of your
 other files, and reaches only its provider on the network until you allow it more.
 You install its client, Claude Code, yourself. The [guide](docs/one-machine.md)
-says what else you need, how to let an agent use the web, how to answer it on your
-phone, how to give it work on a schedule, what the sandbox does not promise, and how
-to stop and remove an agent.
+says what else you need, how to let an agent use the web, what the sandbox does not
+promise, and how to stop and remove an agent. A [second page](docs/working-alone.md)
+says how to answer an agent on your phone, give it work on a schedule and give it an
+API key.
 
 On another distribution with systemd 254 and bubblewrap, build it as described
 below, but with `make local-package` as the last step. The command is then

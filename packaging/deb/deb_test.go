@@ -11,8 +11,10 @@ import (
 	"maps"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"runtime/debug"
 	"slices"
 	"strconv"
@@ -270,16 +272,44 @@ func TestPackageHasTheGuideWhenThereIsOne(t *testing.T) {
 	if err := os.Mkdir(filepath.Join(root, "docs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "docs/one-machine.md"), []byte("# Guide\n"), 0o600); err != nil {
-		t.Fatal(err)
+	for _, page := range guides {
+		if err := os.WriteFile(filepath.Join(root, page), []byte("# "+page+"\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 	_, deb, err := makePackage(root, testModules)
 	if err != nil {
 		t.Fatal(err)
 	}
 	data, _ := readTarGz(t, readAr(t, deb)[2].data)
-	if got := data["./usr/share/doc/ataniq/one-machine.md"]; got != fileEntry(0o644, "# Guide\n") {
-		t.Errorf("the guide is %+v", got)
+	for _, name := range []string{"one-machine.md", "working-alone.md"} {
+		if got := data["./usr/share/doc/ataniq/"+name]; got != fileEntry(0o644, "# docs/"+name+"\n") {
+			t.Errorf("%s is %+v", name, got)
+		}
+	}
+}
+
+// The pages for users link to each other by names that hold in the folder of the
+// package too. TestRepositoryDocumentationLinks checks the anchors.
+func TestGuidesLinkToEachOther(t *testing.T) {
+	link := regexp.MustCompile(`\]\(([^)#:]+\.md)(?:#[^)]*)?\)`)
+	for i, page := range guides {
+		b, err := os.ReadFile(filepath.Join("../..", page))
+		if err != nil {
+			t.Fatal(err)
+		}
+		other, found := path.Base(guides[1-i]), false
+		for _, m := range link.FindAllStringSubmatch(string(b), -1) {
+			if path.Base(m[1]) == other {
+				found = true
+				if m[1] != other {
+					t.Errorf("%s links to %s, which is not so in the package", page, m[1])
+				}
+			}
+		}
+		if !found {
+			t.Errorf("%s does not link to %s", page, other)
+		}
 	}
 }
 
@@ -334,6 +364,9 @@ func TestRefusedFiles(t *testing.T) {
 		"linked guide": {func(r string) error {
 			return errors.Join(os.Mkdir(r+"/docs", 0o755), os.Symlink("nowhere", r+"/docs/one-machine.md"))
 		}, "one-machine.md is a symbolic link"},
+		"linked second page": {func(r string) error {
+			return errors.Join(os.Mkdir(r+"/docs", 0o755), os.Symlink("nowhere", r+"/docs/working-alone.md"))
+		}, "working-alone.md is a symbolic link"},
 		"version": {func(r string) error { return os.WriteFile(r+"/VERSION", []byte("1.2.3\nDepends: x\n"), 0o600) }, "which is no version"},
 	} {
 		t.Run(name, func(t *testing.T) {
