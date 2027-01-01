@@ -35,6 +35,10 @@ const (
 	siteSlot    = "@SITE@"
 	// loopbackSlot is the address of the network helper as the sandbox sees it.
 	loopbackSlot = "@LOOPBACK@"
+	// promptSlot and folderSlot are the fixed prompt of a job and the folder that
+	// has its file.
+	promptSlot = "@PROMPT@"
+	folderSlot = "@FOLDER@"
 	// markerName is the settings' variable whose value the probe looks for.
 	markerName = "ATANIQ_SETTINGS"
 )
@@ -81,6 +85,15 @@ type client struct {
 		Settings map[string]json.RawMessage `json:"settings"`
 		Env      map[string]string          `json:"env"`
 	} `json:"key"`
+	// Job has the arguments for a run without a screen. They let the client read the
+	// folder of the job, which is not the one that it works in, without a question.
+	// Limit is the word before the most US dollars that it may spend, and Answer the
+	// type of the JSON object that it writes at the end.
+	Job struct {
+		Arguments []string `json:"arguments"`
+		Limit     string   `json:"limit"`
+		Answer    string   `json:"answer"`
+	} `json:"job"`
 }
 
 func theClient() client {

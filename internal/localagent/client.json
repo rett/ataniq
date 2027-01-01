@@ -61,6 +61,11 @@
     "word": "--continue",
     "stored": "projects/*/*.jsonl"
   },
+  "job": {
+    "arguments": ["-p", "@PROMPT@", "--add-dir", "@FOLDER@", "--output-format", "json"],
+    "limit": "--max-budget-usd",
+    "answer": "result"
+  },
   "key": {
     "host": "api.anthropic.com",
     "settings": {

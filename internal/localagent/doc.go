@@ -56,17 +56,27 @@
 //
 // [Store.HasConversation] says whether the client can go on with a conversation.
 // The starter asks once for each start and tells the holder only yes or no.
-// [Agent.CommandLine] has the two forms of the command line.
+// [Agent.CommandLine] has the two forms of the command line for an agent on a
+// screen.
+//
+// # A job
+//
+// A job is a run without a screen. [Store.WriteJob] puts what the user wants into
+// agents/NAME/assignment/job.md. The sandbox of every agent has that folder, and
+// cannot write there. [Agent.JobCommandLine] tells the client to read the file, and
+// says nothing else of the job, because every user of the machine can read a command
+// line. When the holder has ended, [Agent.JobResult] reads from its final record how
+// the job ended, and the client's answer if that fits on one screen.
 //
 // # The client
 //
 // client.json holds what is the provider's: the name of the program, its usual
 // places, its managed settings, its rules for the web, how it goes on with its last
-// conversation, and how it uses an API key. No Go file of core may name a provider.
-// The settings turn off connectors, remote control, updates and telemetry, and the
-// web tools that the agent's [Access] does not allow. Without an API key they
-// restrict none of the client's ways to sign in, because the provider's terms
-// forbid that. Ataniq copies the client unchanged.
+// conversation, how it does a job, and how it uses an API key. No Go file of core
+// may name a provider. The settings turn off connectors, remote control, updates and
+// telemetry, and the web tools that the agent's [Access] does not allow. Without an
+// API key they restrict none of the client's ways to sign in, because the provider's
+// terms forbid that. Ataniq copies the client unchanged.
 //
 // The settings have one hook. When the client would ask the user for permission, it
 // sends the question to the network helper too, and the first answer counts. When
