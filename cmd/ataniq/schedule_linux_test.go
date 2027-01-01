@@ -114,7 +114,7 @@ func TestScheduleShow(t *testing.T) {
 	m := made(t)
 	m.key(testKey, "set")
 	id, s := m.add("every hour", "First line\n\x1b is refused"[:10]+"\nand a second", "--spend", "2.5", "--limit", "1h30m")
-	has(t, s.out, "A run stops when it has spent 2.50 US dollars. The client only estimates that, so the bill can be higher.\n")
+	has(t, s.out, "The client stops a run when it has spent 2.50 US dollars. It only estimates that, and the agent can spend more through other programs, so set a limit for the key at the provider too.\n")
 	head := "Job " + id + ` of "notes"
 Time:        every hour
 Next run:    Fri 2027-01-01 13:00

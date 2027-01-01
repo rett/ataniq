@@ -232,7 +232,7 @@ func (a *app) addJob(ag localagent.Agent, j localjobs.Job) error {
 	}
 	fmt.Fprintf(a.out, "%q has a new job, %s: %s. Its first run: %s\n", ag.Name, j.ID, j.Time, a.nextRun(localjobs.Entry{Job: j}, localjobs.Free))
 	if j.SpendCents > 0 {
-		fmt.Fprintf(a.out, "A run stops when it has spent %s US dollars. The client only estimates that, so the bill can be higher.\n", dollars(j.SpendCents))
+		fmt.Fprintf(a.out, "The client stops a run when it has spent %s US dollars. It only estimates that, and the agent can spend more through other programs, so set a limit for the key at the provider too.\n", dollars(j.SpendCents))
 	}
 	byHand := fmt.Sprintf("Until then, run it with: ataniq schedule %s run %s", ag.Name, j.ID)
 	switch err := a.units.Enable(jobsTimer); {
