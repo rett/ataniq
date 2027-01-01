@@ -1,7 +1,7 @@
 // Package agentegress gives an agent without a network device its one way
 // out: tunnels to a fixed list of host names on port 443, or with
-// Config.AnyName to any public host name on that port, and with Config.APIKey
-// the provider route.
+// Config.AnyName to any public host name on that port, with Config.APIKey the
+// provider route, and with Config.Ask the route of its questions.
 //
 // Listen makes one Unix socket and one egressproxy.Server for one agent, so
 // the host list, the limits and the journal lines are that agent's alone. The
@@ -26,6 +26,21 @@
 // with the key whatever the API allows below /v1/. The journal has one line for
 // each request, without its path, header or body. Those that got no answer from
 // the provider share the budget of the refusal lines.
+//
+// The question route takes what the agent's client wants to ask its user: a POST
+// to /ask with a JSON body of at most 256 KiB, one for each connection. It hands
+// the body to Config.Ask as it came and waits up to 12 hours and 5 minutes. The
+// answer is the JSON of a yes or a no, or the empty object, which leaves the
+// decision to the client. The connection is the question's life: when the client
+// closes its side, or sends anything more, the question is withdrawn. The journal
+// has the line "ask end=END seconds=N", where END is allowed, refused,
+// no-decision or gone, and "refused reason=WORD" for a request that is no
+// question.
+//
+// An agent can have 20 questions open beside 64 tunnels and requests of the
+// provider route. One question more gets no decision, one tunnel more a 502 with
+// the reason dial. Without Config.Ask the proxy alone counts the 64, and refuses
+// one more with a 503.
 //
 // The [Dialer] opens the upstream connections. It asks the host's ordinary
 // resolver and connects only to public addresses. With AnyName the agent

@@ -8,7 +8,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"net"
 	"net/http"
 	"net/url"
@@ -84,28 +83,14 @@ func newProvider(c Config, d egressproxy.Dialer) (*provider, error) {
 	return p, nil
 }
 
-// refusal is an answer of the helper itself. The texts are fixed, so nothing of
-// a request, an error or the key gets into one.
-type refusal struct {
-	status     int
-	word, text string
-}
-
 var (
-	refuseMalformed   = refusal{400, "malformed", "the request is malformed"}
-	refuseBody        = refusal{400, "body", "the request body is malformed or not allowed here"}
 	refusePath        = refusal{404, "path", "only clean paths below /provider/v1/ are served"}
 	refuseMethod      = refusal{405, "method", "only GET, HEAD and POST are served"}
-	refuseHeaderTime  = refusal{408, "header-time", "the request header did not arrive in time"}
 	refuseIdle        = refusal{408, "idle", "the request stood still for too long"}
-	refuseTooLarge    = refusal{413, "too-large", "the request body is too large"}
-	refuseExpect      = refusal{417, "expect", "the expectation is not supported"}
-	refuseOversized   = refusal{431, "oversized", "the request header is too large"}
 	refuseUnreached   = refusal{502, "unreached", "the provider cannot be reached"}
 	refuseCertificate = refusal{502, "certificate", "the provider's certificate is not valid"}
 	refuseRedirect    = refusal{502, "redirect", "the provider answered with a redirect, which is not followed"}
 	refuseKey         = refusal{503, "key", "the API key of this agent cannot be read"}
-	refuseVersion     = refusal{505, "version", "only HTTP/1.1 is served"}
 	refuseWait        = refusal{504, "wait", "the provider did not answer in time"}
 )
 
@@ -131,10 +116,13 @@ type exchange struct {
 	answered atomic.Bool // the answer is the provider's
 }
 
-// serve is the egressproxy.Config.Plain of the route.
+// serve is the egressproxy.Config.Plain of an agent without another route.
 func (p *provider) serve(ctx context.Context, c *egressproxy.PlainConn) {
-	start := time.Now()
-	x := &exchange{p: p, c: c, method: "other"}
+	p.serveHead(ctx, c, readHead(c))
+}
+
+func (p *provider) serveHead(ctx context.Context, c *egressproxy.PlainConn, h head) {
+	x := &exchange{p: p, c: c, br: h.br, method: "other"}
 	x.ctx, x.cancel = context.WithCancelCause(ctx)
 	x.idle = time.AfterFunc(p.idle, func() {
 		x.cancel(errIdle)
@@ -144,8 +132,8 @@ func (p *provider) serve(ctx context.Context, c *egressproxy.PlainConn) {
 			c.SetWriteDeadline(time.Unix(1, 0))
 		}
 	})
-	end := x.run()
-	line := fmt.Sprintf("provider method=%s status=%d seconds=%d end=%s", x.method, x.status, int64(time.Since(start)/time.Second), end)
+	end := x.run(h)
+	line := fmt.Sprintf("provider method=%s status=%d seconds=%d end=%s", x.method, x.status, int64(time.Since(h.start)/time.Second), end)
 	if x.answered.Load() {
 		c.Log(line)
 	} else {
@@ -155,14 +143,17 @@ func (p *provider) serve(ctx context.Context, c *egressproxy.PlainConn) {
 }
 
 // run answers how the exchange ended, in a fixed word.
-func (x *exchange) run() (end string) {
+func (x *exchange) run(h head) (end string) {
 	// The text of a panic is dropped: it could hold a part of the request.
 	defer func() {
 		if recover() != nil {
 			end = "internal"
 		}
 	}()
-	r, no := x.read()
+	r, no := h.r, h.no
+	if no == nil {
+		no = x.judge(r)
+	}
 	if no != nil {
 		return x.refuse(*no)
 	}
@@ -170,12 +161,10 @@ func (x *exchange) run() (end string) {
 	if !ok {
 		return x.refuse(refuseKey)
 	}
-	if r.Header.Get("Expect") != "" {
-		x.c.SetWriteDeadline(time.Now().Add(providerAnswerTime))
-		if _, err := fmt.Fprintf(x.c, "HTTP/1.1 100 Continue\r\nAtaniq-Egress: %s\r\n\r\n", x.p.signature); err != nil {
+	if wait, _ := expects(r.Header); wait {
+		if sendContinue(x.c, x.p.signature) != nil {
 			return x.endOr("client-closed")
 		}
-		x.c.SetWriteDeadline(time.Time{})
 	}
 	path, query, _ := providerPath(r.RequestURI)
 	out := &http.Request{
@@ -204,48 +193,32 @@ func (x *exchange) run() (end string) {
 	return x.relay(answer, key)
 }
 
-// read reads the request's header and judges it. The proxy's header time still
-// bounds the read.
-func (x *exchange) read() (*http.Request, *refusal) {
-	limited := &io.LimitedReader{R: x.c, N: providerMaxHeader}
-	x.br = bufio.NewReader(limited)
-	r, err := http.ReadRequest(x.br)
-	if err != nil {
-		var late net.Error
-		switch {
-		case limited.N <= 0:
-			return nil, &refuseOversized
-		case errors.As(err, &late) && late.Timeout():
-			return nil, &refuseHeaderTime
-		}
-		return nil, &refuseMalformed
-	}
-	limited.N = math.MaxInt64
-	x.c.SetReadDeadline(time.Time{})
+// judge tells why the request is not served, or answers nil.
+func (x *exchange) judge(r *http.Request) *refusal {
 	x.body = &clientBody{x: x, r: r.Body, left: x.p.maxBody}
 
 	allowed := r.Method == http.MethodGet || r.Method == http.MethodHead || r.Method == http.MethodPost
 	if allowed {
 		x.method = r.Method
 	}
-	expect := r.Header.Values("Expect")
+	_, expectOK := expects(r.Header)
 	switch _, _, clean := providerPath(r.RequestURI); {
 	case !r.ProtoAtLeast(1, 1):
-		return nil, &refuseVersion
+		return &refuseVersion
 	case !clean:
-		return nil, &refusePath
+		return &refusePath
 	case !allowed:
-		return nil, &refuseMethod
+		return &refuseMethod
 	case !validHeader(r.Header):
-		return nil, &refuseMalformed
+		return &refuseMalformed
 	case r.Method != http.MethodPost && r.ContentLength != 0:
-		return nil, &refuseBody
+		return &refuseBody
 	case r.ContentLength > x.p.maxBody:
-		return nil, &refuseTooLarge
-	case len(expect) > 1 || len(expect) == 1 && !strings.EqualFold(expect[0], "100-continue"):
-		return nil, &refuseExpect
+		return &refuseTooLarge
+	case !expectOK:
+		return &refuseExpect
 	}
-	return r, nil
+	return nil
 }
 
 // providerPath splits a request target into the provider's path and query. It
@@ -278,26 +251,6 @@ func providerPath(target string) (path, query string, ok bool) {
 		}
 	}
 	return path, query, true
-}
-
-// validHeader tells whether every name is an HTTP token, which the parser does
-// not ask, and no value has a control character.
-func validHeader(h http.Header) bool {
-	for name, values := range h {
-		for _, c := range []byte(name) {
-			if c <= ' ' || c > '~' || strings.IndexByte(`"(),/:;<=>?@[\]{}`, c) >= 0 {
-				return false
-			}
-		}
-		for _, v := range values {
-			for _, c := range []byte(v) {
-				if c < ' ' && c != '\t' || c == 0x7f {
-					return false
-				}
-			}
-		}
-	}
-	return true
 }
 
 // readKey asks for the key. What the function says about a failure is dropped,
@@ -494,18 +447,8 @@ func (x *exchange) endOr(other string) string {
 func (x *exchange) refuse(no refusal) string {
 	x.idle.Stop()
 	x.status = no.status
-	body := fmt.Sprintf(`{"type":"error","error":{"type":"ataniq_egress","message":"%s"}}`+"\n", no.text)
-	allow := ""
-	if no.status == http.StatusMethodNotAllowed {
-		allow = "Allow: GET, HEAD, POST\r\n"
-	}
-	head := fmt.Sprintf("HTTP/1.1 %d %s\r\nAtaniq-Egress: %s\r\n%sContent-Type: application/json\r\nContent-Length: %d\r\nConnection: close\r\n\r\n",
-		no.status, http.StatusText(no.status), x.p.signature, allow, len(body))
-	if x.method == http.MethodHead {
-		body = ""
-	}
 	x.c.SetWriteDeadline(time.Now().Add(providerAnswerTime))
-	io.WriteString(x.c, head+body)
+	io.WriteString(x.c, no.answer(x.p.signature, "GET, HEAD, POST", x.method == http.MethodHead))
 	return no.word
 }
 
