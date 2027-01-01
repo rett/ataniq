@@ -314,7 +314,7 @@ func over(start, now time.Time, life time.Duration) bool {
 var files embed.FS
 
 var pages = template.Must(template.New("").Funcs(template.FuncMap{
-	"parts": parts, "want": want, "fieldWords": func(name string) string { return fieldWords[name] },
+	"parts": parts, "number": number, "want": want, "fieldWords": func(name string) string { return fieldWords[name] },
 }).ParseFS(files, "assets/*.html"))
 
 // view is what every page is given.

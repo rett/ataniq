@@ -2,7 +2,9 @@ package phoneapp
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"html"
 	"net/http"
 	"regexp"
@@ -98,9 +100,9 @@ func TestQuestionPage(t *testing.T) {
 	p, _, _ := w.ask("notes", "Bash", `{"command":"echo \"<script>alert(1)</script>\"\nrm \u202e-rf  x\u200b","note":"</div><form action=//evil.test>"}`)
 	page := b.get("/question/" + p.ID).Body.String()
 	has(t, page, "notes asks", "This comes from the agent", "/work/notes", "It waits until", p.Digest,
-		"&lt;script&gt;alert(1)&lt;/script&gt;", `<mark>\n</mark>`, `<mark>\u{202E}</mark>`, `<mark>\u{200B}</mark>`, "-rf  x",
+		"&lt;script&gt;alert(1)&lt;/script&gt;", `<li class="line" value="2">rm `, `<mark>\u{202E}</mark>`, `<mark>\u{200B}</mark>`, "-rf  x",
 		"Some characters were replaced", `id="allow"`, "disabled")
-	hasNot(t, page, "<script>alert", "\u202e", "\u200b", "<form action=//evil", "not shown", "only say no")
+	hasNot(t, page, "<script>alert", "\u202e", "\u200b", "<form action=//evil", "not shown", "only say no", `<mark>\n</mark>`)
 	if strings.Index(page, "This comes from the agent") > strings.Index(page, "/work/notes") {
 		t.Error("the agent's text stands above its label")
 	}
@@ -112,6 +114,96 @@ func TestQuestionPage(t *testing.T) {
 	page = b.get("/question/" + p.ID).Body.String()
 	has(t, page, "you can only say no", "<mark>The rest is not shown</mark>", `value="no"`)
 	hasNot(t, page, `id="allow"`)
+}
+
+// line and gap are a line of the agent and a note of the app, as a page has them.
+func line(n int, text string) string {
+	return fmt.Sprintf(`<li class="line" value="%d">%s</li>`, n, text)
+}
+
+func gap(n, empty int) string {
+	return fmt.Sprintf(`<li class="gap" value="%d">%d empty lines</li>`, n, empty)
+}
+
+// A command of several lines is no reason for a warning, and each of its lines
+// has a number that a wrapped one does not get.
+func TestLinesOnThePage(t *testing.T) {
+	w := newWorld(t, nil)
+	b, _ := w.signedIn()
+	page := func(command string) (localask.Pending, string) {
+		quoted, _ := json.Marshal(command)
+		p, end, result := w.ask("notes", "Bash", `{"command":`+string(quoted)+`}`)
+		body := b.get("/question/" + p.ID).Body.String()
+		end()
+		<-result
+		return p, body
+	}
+	list := func(class string, items ...string) string {
+		return `<ol class="lines` + class + `">` + strings.Join(items, "") + `</ol>`
+	}
+
+	p, body := page("cd build\r\nrm -rf *\n")
+	has(t, body, list("", line(1, "cd build"), line(2, "rm -rf *"), line(3, "")), p.Digest, `id="end"`, `id="allow"`, "disabled")
+	hasNot(t, body, "replaced", "<mark>", `class="gap"`)
+
+	// One or two empty lines stand as they are, more of them are counted.
+	_, body = page("a\n\n\nb" + strings.Repeat("\n", 21) + "rm -rf ~")
+	has(t, body, list("", line(1, "a"), line(2, ""), line(3, ""), line(4, "b"), gap(5, 20), line(25, "rm -rf ~")))
+	_, body = page("ls" + strings.Repeat("\n", 120))
+	has(t, body, list("", line(1, "ls"), gap(2, 120)))
+	_, body = page(strings.Repeat("x\n", 99) + "x")
+	has(t, body, `<ol class="lines wide">`, line(100, "x"))
+	// A line of blanks is not an empty one.
+	_, body = page("a\n \n \n \nb")
+	has(t, body, line(3, `<mark>\x20</mark>`), line(5, "b"), "Some characters were replaced")
+	hasNot(t, body, `class="gap"`)
+
+	// What looks like a number or a note of the page is a line like any other.
+	_, body = page("echo\n20 empty lines\n7. ls\n</li><li class=\"gap\" value=\"9\">9 empty lines\\n")
+	has(t, body, list("", line(1, "echo"), line(2, "20 empty lines"), line(3, "7. ls"),
+		line(4, `&lt;/li&gt;&lt;li class=&#34;gap&#34; value=&#34;9&#34;&gt;9 empty lines<mark>\\</mark>n`)))
+	hasNot(t, body, `<li class="gap"`)
+
+	for _, command := range []string{"a\rb", "a\tb\nc", "a \nb", "a\x1b[1Kb"} {
+		_, body = page(command)
+		has(t, body, "Some characters were replaced", "<mark>")
+	}
+}
+
+// The list shows where the first lines of a question end, too.
+func TestLinesInTheList(t *testing.T) {
+	w := newWorld(t, nil)
+	b, _ := w.signedIn()
+	list := func(command string) string {
+		quoted, _ := json.Marshal(command)
+		_, end, result := w.ask("notes", "Bash", `{"command":`+string(quoted)+`}`)
+		body := b.get("/").Body.String()
+		end()
+		<-result
+		_, card, _ := strings.Cut(body, `<span class="raw">Bash</span>`)
+		card, _, _ = strings.Cut(card, "</a>")
+		return strings.TrimSpace(card)
+	}
+	more := `<li class="gap">More lines</li>`
+	long := strings.Repeat("y", maxStart)
+	for command, want := range map[string]string{
+		"":                  "</div>",
+		"one two":           line(1, "one two"),
+		"one\ntwo":          line(1, "one") + line(2, "two"),
+		"a\nb\nc":           line(1, "a") + line(2, "b") + line(3, "c"),
+		"a\nb\nc\nTHE-END":  line(1, "a") + line(2, "b") + line(3, "c") + more,
+		"\n\n\n\nrm":        gap(1, 4) + line(5, "rm"),
+		long + "THE-END":    line(1, long+"…"),
+		long + "\nTHE-END":  line(1, long) + more,
+		long + "y\nTHE-END": line(1, long+"…") + more,
+	} {
+		if command != "" {
+			want = `<ol class="lines">` + want + "</ol></div>"
+		}
+		if got := list(command); got != want {
+			t.Errorf("%q: the list has %s", command, got)
+		}
+	}
 }
 
 // The plain words stand above the agent's own names and never in place of them.

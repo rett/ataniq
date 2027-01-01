@@ -15,6 +15,8 @@
 //   - set them as text, never as markup, and apart from its own words;
 //   - show all of them, each of Field.Lines on a line of its own, and wrap a
 //     long line instead of cutting or scrolling it;
+//   - mark where each of Field.Lines begins, outside the agent's text, because
+//     in a command the end of a line means more than a wrap does;
 //   - force the direction from left to right (bidi-override), because letters
 //     of a right-to-left script reorder the signs next to them without any mark;
 //   - say when Escaped, Cut or a Field's NotShown is set.
