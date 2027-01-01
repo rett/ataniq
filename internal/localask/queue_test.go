@@ -178,6 +178,40 @@ func TestCutCannotBeAllowed(t *testing.T) {
 	})
 }
 
+// A content that is left out counts as much as a text that ends early. The agent
+// gets to know why the answer is no, also when nobody gave one.
+func TestHiddenCannotBeAllowed(t *testing.T) {
+	long := strings.Repeat("a", MaxShown)
+	for name, input := range map[string]string{
+		"Write": `{"file_path":"a","content":"` + long + `"}`,
+		"Edit":  `{"file_path":"a","old_string":"` + long + `","new_string":"b"}`,
+		"Read":  `{"file_path":"a","pages":"` + long + `"}`,
+		"Bash":  `{"command":"` + long + `"}`,
+	} {
+		synctest.Test(t, func(t *testing.T) {
+			q := NewQueue(realClock)
+			question := parse(t, hook(name, input))
+			if question.Whole() {
+				t.Fatalf("%s: the question is whole", name)
+			}
+			a := ask(t, q, "notes", question)
+			p := q.List()[0]
+			wantErr(t, q.Answer(p.ID, p.Digest, true, "phone"), ErrNotShown)
+			a.waits(t)
+			wantErr(t, q.Answer(p.ID, p.Digest, false, "phone"), nil)
+			a.want(t, TooLong)
+			b := ask(t, q, "notes", question)
+			p = q.List()[0]
+			time.Sleep(Wait)
+			b.want(t, TooLong)
+			wantErr(t, q.Answer(p.ID, p.Digest, false, "phone"), ErrEnded)
+			if h := q.History(); len(h) != 2 || h[0].Result != Refused || h[1].Result != TimedOut {
+				t.Errorf("%s: the history is %+v", name, h)
+			}
+		})
+	}
+}
+
 func TestTimeOut(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		q := NewQueue(realClock)
@@ -483,7 +517,7 @@ func TestResultJSON(t *testing.T) {
 		Allowed:    `{"hookSpecificOutput":{"hookEventName":"PermissionRequest","decision":{"behavior":"allow"}}}`,
 		Refused:    deny("The user said no."),
 		TimedOut:   deny("Nobody answered in time, so the answer is no."),
-		TooLong:    deny("The question was too long to show, so the answer is no."),
+		TooLong:    deny("The text was too long to be shown, so the answer is no. You can do it in smaller parts."),
 		TooMany:    deny("There are too many questions, so the answer is no."),
 		Result(99): `{}`,
 		Result(-1): `{}`,

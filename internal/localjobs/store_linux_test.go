@@ -155,6 +155,9 @@ func TestStoreBeginAndEnd(t *testing.T) {
 		t.Errorf("begun: %+v", e)
 	}
 	must(t, s.SetEpoch("notes", j.ID, 7))
+	if err := s.Remove("notes", j.ID); !errors.Is(err, ErrBegun) {
+		t.Errorf("a removal before the end: %v", err)
+	}
 	if e := load(t, open(t, dir))[0]; *e.Begun != (Begun{Start: noon, Epoch: 7}) || e.Job != j {
 		t.Errorf("with its epoch: %+v", e)
 	}
@@ -175,6 +178,7 @@ func TestStoreBeginAndEnd(t *testing.T) {
 	if err := s.Begin("notes", "", noon); !errors.Is(err, ErrNoJob) {
 		t.Errorf("a beginning of no job: %v", err)
 	}
+	must(t, s.Remove("notes", j.ID))
 }
 
 func TestStoreAgentsAndDrop(t *testing.T) {

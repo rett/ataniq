@@ -732,6 +732,15 @@ func (a *app) stop(ctx context.Context, name string) error {
 	if err != nil {
 		return err
 	}
+	if loadErr != nil { // and ag is empty
+		ag, err = a.store.Places(name)
+	}
+	if err == nil {
+		err = a.settleStopped(ctx, ag)
+	}
+	if err != nil {
+		fmt.Fprintf(a.errout, "How the last job of %q ended cannot be recorded: %s\n", name, visible(err.Error(), ""))
+	}
 	if !wasRunning && !working {
 		fmt.Fprintf(a.out, "%q is not running.\n", name)
 		return nil

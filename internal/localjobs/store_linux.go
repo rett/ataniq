@@ -33,6 +33,8 @@ var (
 	ErrNoJob = errors.New("no such job")
 	// ErrNotBegun is the end of a run that has not begun, or has its end already.
 	ErrNotBegun = errors.New("no run of the job has begun")
+	// ErrBegun is the removal of a job whose run has begun and has no end.
+	ErrBegun = errors.New("a run of the job has begun and has no end yet")
 )
 
 // Entry is a job with its runs, the newest last.
@@ -283,9 +285,20 @@ func (s *Store) Add(j Job) (Job, error) {
 	return j, nil
 }
 
-// Remove deletes a job and its runs.
+// Remove deletes a job and its runs. One whose run has begun stays, and the error is
+// [ErrBegun]: without that record nobody would end an agent whose runner has died.
 func (s *Store) Remove(agent, id string) error {
-	return s.job(agent, id, func(jobs []Entry, i int) []Entry { return slices.Delete(jobs, i, i+1) })
+	begun := false
+	err := s.job(agent, id, func(jobs []Entry, i int) []Entry {
+		if begun = jobs[i].Begun != nil; begun {
+			return jobs
+		}
+		return slices.Delete(jobs, i, i+1)
+	})
+	if err == nil && begun {
+		err = fmt.Errorf("%w: %q of %s", ErrBegun, id, agent)
+	}
+	return err
 }
 
 // SetPaused pauses a job or lets it go on from now.

@@ -71,6 +71,24 @@ func TestSetupWithAnAddress(t *testing.T) {
 	wantError(t, err, "must begin with https://")
 }
 
+// Other people can have devices in the user's Tailscale network, so setup does not
+// say that only the user's own ones reach the address.
+func TestSetupSaysWhoReachesTailscale(t *testing.T) {
+	for name, err := range map[string]error{"with an address": nil, "without one": notThere} {
+		m := newMachine(t)
+		m.tailscaleErr = err
+		var steps []step
+		if err == nil {
+			steps = []step{{see: question, typed: "\n"}}
+		}
+		out, err := m.cmd(context.Background(), "setup", steps...)
+		wantError(t, err, "nothing was set up")
+		if text := strings.Join(strings.Fields(out), " "); !strings.Contains(text, "nly the devices of your Tailscale network reach") || strings.Contains(text, "own devices") {
+			t.Errorf("%s, it says:\n%s", name, out)
+		}
+	}
+}
+
 // TestNoAddress has every state of Tailscale in which setup cannot go on, and
 // answers of it that no Tailscale gives. Nothing may be set up then.
 func TestNoAddress(t *testing.T) {

@@ -8,6 +8,9 @@
 // user's phone, under the agent's name of its own command line. Without that service
 // the client gets no decision at once, and asks on its own screen.
 //
+// It lets no agent reach the address of the phone's pages by its name, whatever the
+// access says: a stranger there can keep the user from signing in.
+//
 // The digest on the command line adds nothing. It says which access and which
 // sign-in were meant when the agent was started. A running agent's client keeps the
 // settings of its start, so a helper that is started again after one of them was
@@ -34,6 +37,7 @@ import (
 	"ataniq/internal/asklink"
 	"ataniq/internal/leadsandbox/sandboxnet"
 	"ataniq/internal/localagent"
+	"ataniq/internal/phonectl"
 )
 
 const (
@@ -54,7 +58,8 @@ const usageText = `Usage:
 ataniq-egress lets the agent NAME, whose sandbox has no network device, reach
 the hosts of its provider, which are built in, and what the agent's record says
 besides: nothing, some websites by name, or every public website. No option or
-variable adds a host. The command "ataniq" starts it.
+variable adds a host. The command "ataniq" starts it. The address of your phone's
+pages is refused whatever the record says (reason=denied).
 
 When the record says that the agent signs in with an API key, the command adds the
 key to the agent's requests to the provider's API, and to nothing else. The agent
@@ -168,10 +173,12 @@ func serve(ctx context.Context, name, digest string, p process) error {
 		fmt.Fprintf(p.errout, "ataniq-egress: %s\n", line)
 	}
 	clock := agentegress.NewWaitClock(own, log)
+	isPhone := phoneHost(p.getenv, log)
 	a, err := agentegress.Listen(agentegress.Config{
 		Folder:  folder,
 		Hosts:   hosts,
 		AnyName: anyName,
+		Refuse:  isPhone,
 		// The checks inside the sandbox compare this with the policy. It tells them
 		// that a helper for this policy answers. It does not tell what else the
 		// helper lets pass, so "ataniq" asks for that before it starts the agent.
@@ -201,6 +208,7 @@ func serve(ctx context.Context, name, digest string, p process) error {
 	}
 	log(fmt.Sprintf("serving %s: %d hosts of %s, web %s, websites by name: %d%s",
 		name, len(policy.TunnelHosts()), policy.Name(), level, len(access.Sites), with))
+	isPhone("") // so that the log has a damaged file from the start
 	if err := a.Serve(ctx); err != nil {
 		return err
 	}
@@ -232,6 +240,33 @@ func route(s *localagent.Store, name string, h localagent.Helper) (host string, 
 		return "", nil
 	}
 	return s.APIHost(), func() (string, error) { return s.Key(name) }
+}
+
+// phoneHost tells whether a host is the address of the phone's pages. The address can
+// change while an agent runs, so each call reads the small file with the settings
+// anew. Settings that are missing or cannot be read name no host, and the log has one
+// line about the latter.
+func phoneHost(getenv func(string) string, log func(string)) func(host string) bool {
+	var once sync.Once
+	unknown := func(err error) bool {
+		if !errors.Is(err, phonectl.ErrNotSetUp) {
+			once.Do(func() {
+				log(fmt.Sprintf("the address of your phone's pages is not known, so it is not refused: %v", err))
+			})
+		}
+		return false
+	}
+	places, err := phonectl.FindPlaces(getenv)
+	if err != nil {
+		return func(string) bool { return unknown(err) }
+	}
+	return func(host string) bool {
+		s, err := phonectl.ReadSettings(places.State)
+		if err != nil {
+			return unknown(err)
+		}
+		return host == s.Host()
+	}
 }
 
 // asker puts the questions of the agent name to the service for the user's phone.

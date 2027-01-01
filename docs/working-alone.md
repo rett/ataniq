@@ -20,8 +20,8 @@ subscription.
 
 Your phone needs an address that leads to this computer. There are two ways to one.
 
-**With Tailscale**, which gives your computer an address that only your own devices
-reach:
+**With Tailscale**, which gives your computer an address that only the devices of
+your Tailscale network reach:
 
 1. Install [Tailscale](https://tailscale.com/download) on the computer and on the
    phone, and sign in to the same account on both.
@@ -53,8 +53,14 @@ screen as before.
 What to know:
 
 - An answer never widens what the agent can reach.
+- The phone shows at most 64 KiB of text for a question. To a longer one you can
+  only say no, and the agent hears that it can do it in smaller parts.
 - Notices go through the phone's maker (Apple, Google or Mozilla). It learns the
   address, but never the question.
+- No agent reaches the phone's address by its name, also with the web on. But with
+  an address of your own, a stranger, or an agent that finds another way to your
+  front server, reaches the sign-in page. There they can keep you from signing in,
+  but not answer a question or pair a phone.
 - Programs of your own account could answer in your place.
 
 After an update of Ataniq, restart the service. Open questions then end without an

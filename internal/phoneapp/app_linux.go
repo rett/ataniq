@@ -322,7 +322,7 @@ func over(start, now time.Time, life time.Duration) bool {
 var files embed.FS
 
 var pages = template.Must(template.New("").Funcs(template.FuncMap{
-	"parts": parts, "number": number, "want": want, "fieldWords": func(name string) string { return fieldWords[name] },
+	"parts": parts, "number": number, "lists": lists, "want": want, "fieldWords": func(name string) string { return fieldWords[name] },
 }).ParseFS(files, "assets/*.html"))
 
 // view is what every page is given.
@@ -333,6 +333,10 @@ type view struct {
 	Data    any
 	State   string        // changes with Content
 	Content template.HTML // the page in the layout
+
+	// Key, if it is set, stands for all that can change in Content. So the page
+	// need not be made for each look of a phone at its state.
+	Key string
 }
 
 // says are the words that an address may ask a page to show, by ?done=.
@@ -350,11 +354,19 @@ var says = map[string]string{
 // the state, so that an open page knows when to load itself again.
 func (a *App) show(w http.ResponseWriter, r *http.Request, name string, v view) {
 	var content, page bytes.Buffer
-	err := pages.ExecuteTemplate(&content, name, v)
+	var err error
+	asks := r.Header.Get("X-State") != ""
+	if !asks || v.Key == "" {
+		err = pages.ExecuteTemplate(&content, name, v)
+	}
 	if err == nil {
-		sum := sha256.Sum256(content.Bytes())
+		of := content.Bytes()
+		if v.Key != "" {
+			of = []byte(v.Key)
+		}
+		sum := sha256.Sum256(of)
 		v.State = hex.EncodeToString(sum[:])
-		if r.Header.Get("X-State") != "" {
+		if asks {
 			w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 			_, _ = w.Write([]byte(v.State))
 			return

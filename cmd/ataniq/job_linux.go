@@ -293,6 +293,49 @@ func (a *app) settle(ctx context.Context, ag localagent.Agent, jobs *localjobs.S
 	return nil
 }
 
+// settleStopped is settle after a stop of the agent, which ends a run without a
+// runner too. A runner that is still there records the end itself.
+func (a *app) settleStopped(ctx context.Context, ag localagent.Agent) error {
+	jobs, err := a.openJobs(ag)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	defer jobs.Close()
+	if working, err := a.units.Running(jobUnit(ag.Name)); err != nil {
+		return noSystemd(err)
+	} else if working {
+		return nil
+	}
+	return a.settle(ctx, ag, jobs)
+}
+
+// withoutRunner says what to do when the agent is at a job and the runner of that
+// has died, or is "". The next look at the jobs would stop the agent, but the timer
+// can be off.
+func (a *app) withoutRunner(ag localagent.Agent, jobs *localjobs.Store) string {
+	all, err := jobs.Load(ag.Name)
+	if err != nil {
+		return fmt.Sprintf("The jobs of %s cannot be read: %v.", ag.Name, err)
+	}
+	// In this order: a runner is there before the beginning, and until the end of the
+	// agent.
+	i := slices.IndexFunc(all, func(e localjobs.Entry) bool { return e.Begun != nil && e.Begun.Epoch != 0 })
+	if i < 0 {
+		return ""
+	}
+	if working, err := a.units.Running(jobUnit(ag.Name)); err != nil || working {
+		return ""
+	}
+	// The user can have opened the agent since, and then it is not at the job.
+	if over, err := a.over(ag, all[i].Begun.Epoch); err == nil && over {
+		return ""
+	}
+	return fmt.Sprintf("%s is at its job %s, but what ends that at its time limit is gone. To end it: ataniq stop %s", ag.Name, all[i].ID, ag.Name)
+}
+
 // letRecord gives the runner of a job that has just ended the time to read how,
 // because the next start takes that record away. The caller has the agent's lock.
 func (a *app) letRecord(ctx context.Context, ag localagent.Agent) {

@@ -169,7 +169,13 @@ func (a *app) schedule(name string, p plan) error {
 	}
 	defer jobs.Close()
 	if p.what == "" {
-		return a.listJobs(ag, jobs)
+		if err := a.listJobs(ag, jobs); err != nil {
+			return err
+		}
+		if note := a.withoutRunner(ag, jobs); note != "" {
+			fmt.Fprintf(a.out, "\n%s\n", visible(note, ""))
+		}
+		return nil
 	}
 	e, err := jobOf(jobs, name, p.id)
 	if err != nil {
@@ -226,7 +232,7 @@ func (a *app) addJob(ag localagent.Agent, j localjobs.Job) error {
 	}
 	fmt.Fprintf(a.out, "%q has a new job, %s: %s. Its first run: %s\n", ag.Name, j.ID, j.Time, a.nextRun(localjobs.Entry{Job: j}, localjobs.Free))
 	if j.SpendCents > 0 {
-		fmt.Fprintf(a.out, "A run stops when it has spent %s US dollars. The client only estimates that, so the bill can be higher.\n", dollars(j.SpendCents))
+		fmt.Fprintf(a.out, "The client stops a run when it has spent %s US dollars. It only estimates that, and the agent can spend more through other programs, so set a limit for the key at the provider too.\n", dollars(j.SpendCents))
 	}
 	byHand := fmt.Sprintf("Until then, run it with: ataniq schedule %s run %s", ag.Name, j.ID)
 	switch err := a.units.Enable(jobsTimer); {
@@ -288,14 +294,11 @@ func (a *app) letSleep(jobs *localjobs.Store) {
 }
 
 func (a *app) removeJob(jobs *localjobs.Store, e localjobs.Entry) error {
-	working, err := a.units.Running(jobUnit(e.Agent))
+	err := jobs.Remove(e.Agent, e.ID)
+	if errors.Is(err, localjobs.ErrBegun) {
+		return fmt.Errorf("the job %s is running, or was cut off: type: ataniq stop %s, and then remove it", e.ID, e.Agent)
+	}
 	if err != nil {
-		return noSystemd(err)
-	}
-	if working && e.Begun != nil {
-		return fmt.Errorf("the job %s is running: stop it with: ataniq stop %s, and then remove it", e.ID, e.Agent)
-	}
-	if err := jobs.Remove(e.Agent, e.ID); err != nil {
 		return err
 	}
 	fmt.Fprintf(a.out, "The job %s is removed.\n", e.ID)

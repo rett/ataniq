@@ -19,6 +19,7 @@ import (
 	"ataniq/internal/leadholder/buildid"
 	"ataniq/internal/leadholder/session"
 	"ataniq/internal/localagent"
+	"ataniq/internal/localjobs"
 )
 
 // The states of an agent in the list.
@@ -50,11 +51,25 @@ func (a *app) list() error {
 	var notes, reaches []string
 	checked := false
 	load := a.store.Loader()
+	// Any agent does to find the folder that they share.
+	var jobs *localjobs.Store
+	if first, err := a.store.Places(all[0].Name); err == nil {
+		if jobs, err = a.openJobs(first); err == nil {
+			defer jobs.Close()
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			notes = append(notes, fmt.Sprintf("The jobs of the agents cannot be read: %v.", err))
+		}
+	}
 	for _, e := range all {
 		state, note := a.state(e, load)
 		fmt.Fprintf(w, "%s\t%s\t%s\n", e.Name, state, printable(e.Folder))
 		if note != "" && !slices.Contains(notes, note) {
 			notes = append(notes, note)
+		}
+		if ag, err := a.store.Places(e.Name); err == nil && jobs != nil {
+			if note := a.withoutRunner(ag, jobs); note != "" {
+				notes = append(notes, note)
+			}
 		}
 		// Not the access of e: a record that is damaged can have one too.
 		if access, err := a.store.Access(e.Name); err != nil {

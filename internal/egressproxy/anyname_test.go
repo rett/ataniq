@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -65,6 +66,48 @@ func TestAnyNameIsOffByDefault(t *testing.T) {
 			t.Error("AnyName took the place of Hosts")
 		}
 	}
+}
+
+// TestRefuse: a host that the caller keeps back passes neither by the list nor as
+// any public name, in no spelling, and the answer can change from one CONNECT to
+// the next. The others pass.
+func TestRefuse(t *testing.T) {
+	var kept atomic.Value
+	kept.Store(unlisted)
+	h := start(t, func(c *Config) {
+		anyName(c)
+		c.Refuse = func(host string) bool { return host == kept.Load() }
+	})
+	refused := func(host, reason string) {
+		t.Helper()
+		if _, _, answer := h.connect(host, nil); answer != refusal(403, "Forbidden") {
+			t.Errorf("%s: answer %q", host, answer)
+		}
+		if line, want := h.log.wait(t, "refused reason="+reason+byTest+" host="+host), "refused reason="+reason+byTest+" host="+host; line != want {
+			t.Errorf("journal %q, want %q", line, want)
+		}
+	}
+	passes := func(host string) {
+		t.Helper()
+		before := h.dialer.calls.Load()
+		c, _, answer := h.connect(host, helloFor(host))
+		if answer != ok200() || h.dialer.calls.Load() != before+1 {
+			t.Errorf("%s: answer %q", host, answer)
+		}
+		h.takeUpstream().Close()
+		c.Close()
+	}
+	refused(unlisted, "denied")
+	refused("WWW.example.com", "not-public")
+	refused(unlisted+".", "not-public")
+	if n := h.dialer.calls.Load(); n != 0 {
+		t.Errorf("%d dials", n)
+	}
+	passes(listed)
+	passes("example.com")
+	kept.Store(listed)
+	refused(listed, "denied")
+	passes(unlisted)
 }
 
 // TestAnyNameRefusals says for each form what the parser makes of it: not an

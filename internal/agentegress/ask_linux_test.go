@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	"golang.org/x/sys/unix"
+
 	"ataniq/internal/asklink"
 	"ataniq/internal/egressproxy"
 	"ataniq/internal/localask"
@@ -201,6 +203,36 @@ func TestAskClientGone(t *testing.T) {
 	r.stop()
 	if got := strings.Count(r.lines(), "ask end=gone seconds=N uid="); got != 3 {
 		t.Errorf("the journal: %q", r.log.text())
+	}
+}
+
+// TestAskMoreAfterTheBody: what comes after the body is dropped, and the question
+// stays open until its answer.
+func TestAskMoreAfterTheBody(t *testing.T) {
+	folder := privateFolder(t)
+	s := startAnswerer(t, folder)
+	r := newAskRoute(t, through(folder))
+	c := r.open(post(question))
+	p := s.open(1)[0]
+	if _, err := io.WriteString(c, post(question)); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := c.SyscallConn()
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Until the route has read all of it: a close before that would be a reset.
+	for end, left := time.Now().Add(patience), 1; left > 0; time.Sleep(time.Millisecond) {
+		if cerr := raw.Control(func(fd uintptr) { left, err = unix.IoctlGetInt(int(fd), unix.SIOCOUTQ) }); cerr != nil || err != nil {
+			t.Fatal(cerr, err)
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the route leaves %d bytes unread", left)
+		}
+	}
+	s.decide(p, true)
+	if got := rest(t, c); got != given(yes) {
+		t.Errorf("the answer is %q", got)
 	}
 }
 

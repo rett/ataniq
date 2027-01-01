@@ -241,7 +241,14 @@ type said struct {
 	out, errout string
 }
 
+// app is the command on this machine. What it says to a nil buffer is lost.
 func (m *machine) app(out, errout *bytes.Buffer) *app {
+	if out == nil {
+		out = new(bytes.Buffer)
+	}
+	if errout == nil {
+		errout = new(bytes.Buffer)
+	}
 	in := m.in
 	if in == nil {
 		in = strings.NewReader(m.typed)

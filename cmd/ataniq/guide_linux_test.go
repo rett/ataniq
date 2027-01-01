@@ -208,10 +208,11 @@ func TestGuideCommandsAlone(t *testing.T) {
 	}
 }
 
-// The guide gives these times in words.
+// The guide gives these times and this size in words.
 func TestGuideTimes(t *testing.T) {
 	text := oneLine(readGuide(t, aloneFile).text)
 	for says, is := range map[string]bool{
+		"The phone shows at most 64 KiB of text":     localask.MaxShown == 64<<10,
 		"Twelve hours without an answer count as no": localask.Wait == 12*time.Hour,
 		"A job may take two hours":                   localjobs.DefaultLimit == 2*time.Hour,
 		"and never more than a day longer":           mostWaiting == 24*time.Hour,
@@ -219,6 +220,14 @@ func TestGuideTimes(t *testing.T) {
 		if !is || !strings.Contains(text, says) {
 			t.Errorf("the guide does not say %q, or that is not so", says)
 		}
+	}
+}
+
+// Other people can have devices in the user's Tailscale network.
+func TestGuideSaysWhoReachesThePhone(t *testing.T) {
+	text := oneLine(readGuide(t, aloneFile).text)
+	if !strings.Contains(text, "an address that only the devices of your Tailscale network reach") || strings.Contains(text, "own devices") {
+		t.Error("the guide does not say that the devices of the Tailscale network reach the phone's address")
 	}
 }
 

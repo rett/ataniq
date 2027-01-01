@@ -64,6 +64,33 @@ func shell(command string) string {
 	return fmt.Sprintf("POST /ask HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(body), body)
 }
 
+// The longest text that the user can see gets to the service as a whole, also when
+// the client needs two bytes for each of it. The agent is told when one is longer.
+func TestAsksWithALongText(t *testing.T) {
+	u := newUser(t, "demo")
+	q := u.phone(t)
+	r := u.start(t, "demo", off)
+	room := localask.MaxShown - len("Write"+"file_path"+"a"+"content")
+	for more, want := range []string{`"behavior":"allow"`, `"message":"The text was too long to be shown, so the answer is no. You can do it in smaller parts."`} {
+		body := `{"hook_event_name":"PermissionRequest","tool_name":"Write","tool_input":{"file_path":"a","content":"` + strings.Repeat(`\"`, room+more) + `"}}`
+		answer := make(chan string, 1)
+		go func() {
+			answer <- whole(t, r.socket, fmt.Sprintf("POST /ask HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(body), body))
+		}()
+		p := open(t, q, 1)[0]
+		if p.Whole() != (more == 0) {
+			t.Errorf("%d bytes too long: whole is %v", more, p.Whole())
+		}
+		if err := q.Answer(p.ID, p.Digest, more == 0, "phone"); err != nil {
+			t.Error(err)
+			_ = q.Answer(p.ID, p.Digest, false, "phone")
+		}
+		if got := <-answer; !strings.Contains(got, want) {
+			t.Errorf("%d bytes too long: the client gets %q", more, got)
+		}
+	}
+}
+
 func (u *user) waited(t *testing.T, name string) time.Duration {
 	t.Helper()
 	d, err := agentegress.Waited(agentegress.HelperFolder(u.runtime, name), time.Now())

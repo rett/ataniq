@@ -22,6 +22,9 @@
 // that resolves to any address, so only the Dialer keeps it from the host and
 // its networks.
 //
+// With Config.Refuse the caller names hosts that no client may reach, listed or
+// not (403, denied).
+//
 // With Config.Plain a connection whose first request line is well formed and
 // names another method than CONNECT goes to that handler in place of the 405.
 // It keeps its place in the limits until the handler returns.
@@ -98,6 +101,12 @@ type Config struct {
 	// not list. The Dialer must then refuse every address that the client may
 	// not reach, whatever name led to it.
 	AnyName bool
+	// Refuse tells whether a CONNECT to host is refused although Hosts or
+	// AnyName would let it pass. It gets what the client wrote, and a name in
+	// another case or with a trailing dot passes nowhere, so an exact comparison
+	// is enough. It is called for each such CONNECT, also several at once.
+	// Nil refuses none.
+	Refuse func(host string) bool
 	// Port is the only port a CONNECT may name; it must be 443.
 	Port uint16
 	// Signature is the Ataniq-Egress value of every answer: 1 to 128
@@ -603,7 +612,8 @@ func (s *Server) handle(ctx context.Context, ss *session) {
 }
 
 // judge refuses a well-formed request that names no listed name, nor with
-// AnyName a public one, on the listed port; it calls no dialer and no resolver.
+// AnyName a public one, on the listed port, or one that Refuse keeps back; it
+// calls no dialer and no resolver.
 func (s *Server) judge(r request) (int, string) {
 	if r.method != "CONNECT" {
 		return 405, "method"
@@ -614,14 +624,16 @@ func (s *Server) judge(r request) (int, string) {
 	if r.port != strconv.Itoa(int(s.c.Port)) {
 		return 403, "port"
 	}
-	if s.hosts[r.host] {
-		return 0, ""
+	if !s.hosts[r.host] {
+		if !s.c.AnyName {
+			return 403, "not-listed"
+		}
+		if !publicName(r.host) {
+			return 403, "not-public"
+		}
 	}
-	if !s.c.AnyName {
-		return 403, "not-listed"
-	}
-	if !publicName(r.host) {
-		return 403, "not-public"
+	if s.c.Refuse != nil && s.c.Refuse(r.host) {
+		return 403, "denied"
 	}
 	return 0, ""
 }

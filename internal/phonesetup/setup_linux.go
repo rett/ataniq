@@ -112,9 +112,9 @@ func (c *command) propose(ctx context.Context) (string, error) {
 		c.say(`   A phone makes a passkey only for an address with HTTPS and a certificate
    that it trusts. This computer has no such address yet.
    There are two ways to one:
-   - Tailscale: an address that only your own devices reach. You need an account
-     there. Install it from https://tailscale.com/download and sign in. Then type:
-     ataniq phone setup
+   - Tailscale: an address that only the devices of your Tailscale network reach.
+     You need an account there. Install it from https://tailscale.com/download and
+     sign in. Then type: ataniq phone setup
    - A name of your own on the internet, with a front server that has a
      certificate for it and passes it on to this computer. Then type:
      ataniq phone setup https://NAME`)
@@ -129,8 +129,8 @@ func (c *command) propose(ctx context.Context) (string, error) {
 		return "", err
 	}
 	yes, err := c.agree(ctx, fmt.Sprintf("   Tailscale gives this computer the address %s\n"+
-		"   Only your own devices reach it. But its name becomes public, in the log of all\n"+
-		"   certificates, and cannot be taken back. Use it?\n   ", origin))
+		"   Only the devices of your Tailscale network reach it. But its name\n"+
+		"   becomes public, in the log of all certificates, and cannot be taken back.\n   Use it?\n   ", origin))
 	if err != nil {
 		return "", err
 	}

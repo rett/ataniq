@@ -32,9 +32,9 @@
 // the body to Config.Ask as it came and waits up to 12 hours and 5 minutes. The
 // answer is the JSON of a yes or a no, or the empty object, which leaves the
 // decision to the client. The connection is the question's life: when the client
-// closes its side, or sends anything more, the question is withdrawn. The journal
-// has the line "ask end=END seconds=N", where END is allowed, refused,
-// no-decision or gone, and "refused reason=WORD" for a request that is no
+// closes its side, the question is withdrawn. What it sends after the body is
+// dropped. The journal has the line "ask end=END seconds=N", where END is allowed,
+// refused, no-decision or gone, and "refused reason=WORD" for a request that is no
 // question.
 //
 // An agent can have 20 questions open beside 64 tunnels and requests of the
