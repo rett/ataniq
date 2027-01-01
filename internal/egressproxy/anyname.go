@@ -1,19 +1,29 @@
 package egressproxy
 
-import "strings"
+import (
+	"maps"
+	"slices"
+	"strings"
+)
 
 // specialEnds are the last labels of the names that AnyName never lets pass.
 // Such a name belongs to no public server: it means this machine, its local
 // network or a network of its own, or nothing, so a local resolver could
 // answer it with a place the client must not reach.
 var specialEnds = map[string]bool{
-	"arpa":      true, // home.arpa with it
-	"internal":  true,
-	"invalid":   true,
-	"local":     true,
-	"localhost": true,
-	"onion":     true,
-	"test":      true,
+	"arpa":        true, // home.arpa with it
+	"corp":        true,
+	"home":        true,
+	"internal":    true,
+	"intranet":    true,
+	"invalid":     true,
+	"lan":         true,
+	"local":       true,
+	"localdomain": true,
+	"localhost":   true,
+	"onion":       true,
+	"private":     true,
+	"test":        true,
 }
 
 // publicName tells whether AnyName lets h pass: a name as validHost takes it
@@ -29,3 +39,7 @@ func publicName(h string) bool {
 	}
 	return !specialEnds[last]
 }
+
+// SpecialEnds are the last labels that a listed host must not have either. The
+// proxy does not ask this for a listed host, so the maker of the list does.
+func SpecialEnds() []string { return slices.Sorted(maps.Keys(specialEnds)) }

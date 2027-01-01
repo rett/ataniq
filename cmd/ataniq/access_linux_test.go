@@ -57,7 +57,7 @@ func TestAccessChanges(t *testing.T) {
 	}{
 		{"web off", localagent.Access{}, "That was so already.\n" + onlyOwn},
 		{"web search", localagent.Access{Web: localagent.WebSearch},
-			`"notes" may search the web: its provider does the search. It cannot open a website itself.` + "\n"},
+			`"notes" may search the web: its provider does the search. It cannot open a website itself.` + "\n" + warning},
 		{"add example.org", localagent.Access{Web: localagent.WebSearch, Sites: []string{"example.org"}},
 			`"notes" may search the web: its provider does the search. It may open these websites, by exactly these names: example.org.` + "\n" + warning},
 		{"web on", localagent.Access{Web: localagent.WebOn, Sites: []string{"example.org"}},
@@ -432,8 +432,7 @@ func TestNewWithTheWeb(t *testing.T) {
 		case localagent.WebOn:
 			has(t, s.out, "\n\n"+mayAll+warning+"\nStart it")
 		case localagent.WebSearch:
-			has(t, s.out, "its provider does the search")
-			lacks(t, s.out, warning)
+			has(t, s.out, "It cannot open a website itself.\n"+warning)
 		default:
 			lacks(t, s.out, "may search")
 		}
