@@ -281,7 +281,7 @@ func TestManyAtOnce(t *testing.T) {
 }
 
 func TestLimit(t *testing.T) {
-	if MaxConns != 64 {
+	if MaxConns != 96 {
 		t.Fatalf("MaxConns is %d", MaxConns)
 	}
 	path := socketPath(t)
