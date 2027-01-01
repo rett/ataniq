@@ -41,11 +41,20 @@ type Config struct {
 	// APIKey returns the key for APIHost, without a line end. Each request calls
 	// it, also several at once. Its error is not shown to anyone.
 	APIKey func() (string, error)
+	// Ask puts a question of the agent's client to the user. body is what the
+	// client sent, at most 256 KiB and not checked in any way. The answer is the
+	// JSON for the client; an error or any answer but a yes or a no becomes the
+	// empty object, which is no decision. ctx ends when the client goes away and
+	// after 12 hours and 5 minutes, and Ask must return soon after that. It is
+	// called for up to 20 questions at once. Nil leaves out the route of the
+	// questions.
+	Ask func(ctx context.Context, body []byte) (answer []byte, err error)
 	// Log takes the agent's journal lines, one at a time.
 	Log func(line string)
 
-	// Tests change the provider route with it.
+	// Tests change the routes with them.
 	tuneProvider func(*provider)
+	tuneAsker    func(*asker)
 }
 
 // Agent is one agent's listening socket and proxy.
@@ -66,12 +75,20 @@ func peerUID(c net.Conn) (uint32, error) { return ownsocket.PeerUID(c) }
 func listen(c Config, d egressproxy.Dialer, peer func(net.Conn) (uint32, error)) (*Agent, error) {
 	self := uint32(os.Geteuid())
 	var plain func(context.Context, *egressproxy.PlainConn)
+	var p *provider
 	if c.APIHost != "" || c.APIKey != nil {
-		p, err := newProvider(c, d)
-		if err != nil {
+		var err error
+		if p, err = newProvider(c, d); err != nil {
 			return nil, err
 		}
 		plain = p.serve
+	}
+	maxConns := 0 // the proxy's own
+	if c.Ask != nil {
+		tunnels := make(places, maxTunnels)
+		plain = (&routes{ask: newAsker(c), provider: p, tunnels: tunnels, signature: c.Signature}).serve
+		d = placedDialer{d, tunnels}
+		maxConns = maxTunnels + askMaxOpen + spareConns
 	}
 	server, err := egressproxy.New(egressproxy.Config{
 		Hosts:     c.Hosts,
@@ -95,7 +112,8 @@ func listen(c Config, d egressproxy.Dialer, peer func(net.Conn) (uint32, error))
 			}
 			return self, nil
 		},
-		Plain: plain,
+		Plain:    plain,
+		MaxConns: maxConns,
 	})
 	if err != nil {
 		return nil, err
