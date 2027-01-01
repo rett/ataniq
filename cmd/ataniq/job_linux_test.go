@@ -527,6 +527,108 @@ func TestJobAfterACrash(t *testing.T) {
 	})
 }
 
+// When the timer is off too, nobody would end the agent at its time limit. The lists
+// say so, the job cannot be removed, and a stop ends the run.
+func TestJobWithoutRunnerAndTimer(t *testing.T) {
+	const gone = "what ends that at its time limit is gone. To end it: ataniq stop notes"
+	lists := func(m *machine, say bool) {
+		m.t.Helper()
+		for _, args := range [][]string{{"list"}, {"schedule", "notes"}} {
+			if out := m.ok(args...).out; strings.Contains(out, gone) != say {
+				m.t.Errorf("%v speaks of a runner that is gone: %v, want %v\n%s", args, !say, say, out)
+			}
+		}
+	}
+	settled := func(m *machine, id string) {
+		m.t.Helper()
+		if e := m.entry(id); e.Begun != nil || e.Last().Outcome != localjobs.Failed || !strings.Contains(e.Last().Text, "cut off") {
+			m.t.Errorf("the job is %+v", e)
+		}
+		if got := m.running(); len(got) != 0 {
+			m.t.Errorf("%v still run", got)
+		}
+		lists(m, false)
+		m.ok("schedule", "notes", "remove", id)
+	}
+	at := func(t *testing.T) (*machine, string) {
+		m := made(t)
+		id := m.job(localjobs.Job{})
+		m.pass(19 * time.Hour)
+		m.ok("run-due")
+		m.begins()
+		lists(m, false)
+		return m, id
+	}
+	kill := func(m *machine) {
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		m.killRunner(jobOfNotes)
+	}
+	notRemoved := func(m *machine, id string) {
+		m.t.Helper()
+		m.refused([]string{"schedule", "notes", "remove", id}, id, "was cut off", "ataniq stop notes")
+		if m.entry(id).Begun == nil {
+			m.t.Error("the beginning is gone")
+		}
+	}
+	t.Run("the agent goes on", func(t *testing.T) {
+		m, id := at(t)
+		kill(m)
+		lists(m, true)
+		notRemoved(m, id)
+		has(t, m.ok("stop", "notes").out, `"notes" is stopped`)
+		settled(m, id)
+	})
+	t.Run("the computer went off", func(t *testing.T) {
+		m, id := at(t)
+		m.crash()
+		m.clearRuntime()
+		lists(m, false) // nothing runs
+		notRemoved(m, id)
+		m.ok("stop", "notes")
+		settled(m, id)
+	})
+	t.Run("the user has the agent open since", func(t *testing.T) {
+		m, id := at(t)
+		m.crash()
+		m.ok("open", "notes")
+		lists(m, false)
+		m.ok("stop", "notes")
+		settled(m, id)
+	})
+	t.Run("the agent is damaged", func(t *testing.T) {
+		m, id := at(t)
+		kill(m)
+		settings := m.agent("notes").State + "/settings.json"
+		was, err := os.ReadFile(settings)
+		if err != nil {
+			t.Fatal(err)
+		}
+		m.write(settings, "{}")
+		lists(m, true)
+		m.ok("stop", "notes")
+		m.write(settings, string(was))
+		settled(m, id)
+	})
+	t.Run("the jobs cannot be written", func(t *testing.T) {
+		m, id := at(t)
+		kill(m)
+		folder := m.base + "/h/.local/state/ataniq/local/jobs"
+		if err := os.Chmod(folder, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		has(t, m.ok("list").out, "The jobs of the agents cannot be read", "chmod 0700")
+		s := m.ok("stop", "notes")
+		has(t, s.out, `"notes" is stopped`)
+		has(t, s.errout, `How the last job of "notes" ended cannot be recorded`, "chmod 0700")
+		if err := os.Chmod(folder, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		m.ok("stop", "notes")
+		settled(m, id)
+	})
+}
+
 // While the user has the agent, its jobs wait, and then the one is made up once.
 func TestJobWaits(t *testing.T) {
 	m := made(t)
