@@ -32,9 +32,10 @@ import (
 // tree. Only the client's pin is another: it names the stand-in.
 
 const (
-	pinPackage = "ataniq/internal/localagent"
-	standin    = "standin"
-	deadProxy  = "deadproxy"
+	pinPackage    = "ataniq/internal/localagent"
+	standin       = "standin"
+	deadProxy     = "deadproxy"
+	fakeSystemctl = "systemctl"
 )
 
 var realPrograms = []string{"ataniq", probeProgram, holderProgram, egressProgram, consoleProgram}
@@ -60,7 +61,7 @@ func buildPrograms(t *testing.T, dir string) {
 			}
 		}
 	}
-	build(nil, "./testdata/"+standin, "./testdata/"+deadProxy)
+	build(nil, "./testdata/"+standin, "./testdata/"+deadProxy, "./testdata/"+fakeSystemctl)
 	digest := fileDigest(t, filepath.Join(dir, standin))
 	var packages []string
 	for _, p := range realPrograms {
@@ -176,6 +177,9 @@ func TestEndToEndParts(t *testing.T) {
 		}
 	})
 	t.Run("the stand-in answers", func(t *testing.T) { standinAnswers(t, bin, dir) })
+	t.Run("the stand-in does a job", func(t *testing.T) { standinDoesJobs(t, bin, dir) })
+	t.Run("the stand-in looks for a trace", func(t *testing.T) { standinLooksForATrace(t, bin, dir) })
+	t.Run("the units of the package are left alone", func(t *testing.T) { packageUnitsLeftAlone(t, bin, dir) })
 	t.Run("the dead proxy", func(t *testing.T) { deadProxyIsDead(t, bin, dir) })
 	t.Run("the console in a window", func(t *testing.T) { consoleInAWindow(t, bin, dir) })
 }

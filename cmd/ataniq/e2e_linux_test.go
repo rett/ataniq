@@ -36,11 +36,29 @@ import (
 //
 // The agents have a home, a state folder and a runtime folder of their own in a
 // temporary folder. Their units are in the user's one systemd, under names that
-// begin with "e2e-" and a random number.
+// begin with "e2e-" and a random number. That user can have other agents, so
+// "ataniq" gets a stand-in for systemctl (testdata/systemctl) that answers each call
+// about ataniq-jobs.timer and ataniq-phone.service itself: "schedule NAME add" would
+// turn the timer on for the user's agents, and "remove" would turn it off.
+//
+// The steps 9 to 14 are in alone_linux_test.go. They are an agent that works without a
+// window, and each has an agent of its own.
 
 const (
 	e2eSwitch  = "ATANIQ_E2E"
 	e2eCommand = e2eSwitch + "=1 sh scripts/go-tool.sh test -count=1 -v -timeout=20m ./cmd/ataniq/ -run '^TestEndToEnd$'"
+	e2eSteps   = `Its steps are:
+ 1 to 7   an agent in a window, what it reaches, and how it is stopped or killed
+ 8        two agents side by side
+ 9        a job asks through a stand-in for the phone service, which says yes
+ 10       a job asks, and there is no phone service
+ 11       a job at its time limit of one minute
+ 12       "ataniq stop" while a question is open
+ 13       a timer of the test's own starts a job that is due
+ 14       an agent with a made-up API key does not find the key
+ 15       starts that must fail
+ 16       all agents are removed
+`
 
 	startLimit = 2 * time.Minute  // longer than an open waits for a start
 	endLimit   = 30 * time.Second // longer than a unit may take to stop
@@ -60,7 +78,7 @@ type e2e struct {
 
 func TestEndToEnd(t *testing.T) {
 	if os.Getenv(e2eSwitch) != "1" {
-		t.Skip("this test starts real sandboxes and units and connects to the provider and to example.com. To run it: " + e2eCommand)
+		t.Skip("this test starts real sandboxes and units and connects to the provider and to example.com. " + e2eSteps + "To run it: " + e2eCommand)
 	}
 	e := newE2E(t)
 	d := &demo{e2e: e, whole: t, name: e.agent("demo")}
@@ -94,15 +112,18 @@ func TestEndToEnd(t *testing.T) {
 	}
 	if ok {
 		t.Run("8 two agents side by side", e.sideBySide)
+		e.alone(t, 9)
 	} else {
-		t.Log("step \"8 two agents side by side\" was not run, because an earlier one failed")
+		t.Log("the steps 8 to 14 were not run, because an earlier one failed")
 	}
-	t.Run("9 starts that must fail", e.refusedStarts)
+	// After all steps that start an agent: it damages the client's copy, which every
+	// agent shares.
+	t.Run("15 starts that must fail", e.refusedStarts)
 	if t.Failed() {
-		t.Log("step \"10 remove\" was not run, because an earlier one failed")
+		t.Log("step \"16 remove\" was not run, because an earlier one failed")
 		return
 	}
-	t.Run("10 remove", e.remove)
+	t.Run("16 remove", e.remove)
 }
 
 func newE2E(t *testing.T) *e2e {
@@ -126,6 +147,13 @@ func newE2E(t *testing.T) *e2e {
 	for _, n := range []string{"demo", "web", "plain", "filter", "proxy", "client"} {
 		e.agents = append(e.agents, e.agent(n))
 	}
+	for _, s := range aloneSteps {
+		e.agents = append(e.agents, e.agent(s.short))
+	}
+	systemctl, err := exec.LookPath("systemctl")
+	if err != nil {
+		t.Fatal(err)
+	}
 
 	e.base = shortDir(t)
 	t.Cleanup(func() {
@@ -143,7 +171,7 @@ func newE2E(t *testing.T) *e2e {
 		}
 	}()
 
-	for _, d := range []string{"bin", "client", "home/.ssh", "run"} {
+	for _, d := range []string{"bin", "client", "stubs", "home/.ssh", "run"} {
 		if err := os.MkdirAll(e.path(d), 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -159,9 +187,11 @@ func newE2E(t *testing.T) *e2e {
 	}
 	buildPrograms(t, e.path("bin"))
 	copyFile(t, e.path("bin", standin), e.path("client", program(t)))
+	copyFile(t, e.path("bin", fakeSystemctl), e.path("stubs", fakeSystemctl))
 	e.env = append([]string{
 		"HOME=" + e.path("home"), "XDG_RUNTIME_DIR=" + e.path("run"),
-		"PATH=" + e.path("client") + ":" + os.Getenv("PATH"),
+		"PATH=" + e.path("stubs") + ":" + e.path("client") + ":" + os.Getenv("PATH"),
+		"E2E_SYSTEMCTL=" + systemctl,
 	}, windowEnv...)
 	return e
 }
@@ -183,13 +213,7 @@ func (e *e2e) folder(name string) string { return e.path("home/ataniq", name) }
 // clean stops all that the test can have started and removes its files.
 func (e *e2e) clean() error {
 	e.cleaned.Do(func() {
-		var units []string
-		for _, n := range e.agents {
-			units = append(units, agentUnit(n), egressUnit(n))
-		}
-		if e.cleanErr = e.sys.Stop(units...); e.cleanErr != nil {
-			e.cleanErr = fmt.Errorf("the units %s may still run: %w", strings.Join(units, " "), e.cleanErr)
-		}
+		e.cleanErr = errors.Join(e.stopUnits(e.timerUnits()...), e.halt(e.agents...)) // the timer starts jobs
 		// The client's copy is in folders that nobody may write to.
 		filepath.WalkDir(e.base, func(p string, d fs.DirEntry, err error) error {
 			if d != nil && d.IsDir() {
@@ -202,13 +226,31 @@ func (e *e2e) clean() error {
 	return e.cleanErr
 }
 
+// halt stops all units of the agents, and the jobs first, because a job starts its
+// agent.
+func (e *e2e) halt(names ...string) error {
+	var jobs, agents []string
+	for _, n := range names {
+		jobs = append(jobs, jobUnit(n))
+		agents = append(agents, agentUnit(n), egressUnit(n))
+	}
+	return errors.Join(e.stopUnits(jobs...), e.stopUnits(agents...))
+}
+
+func (e *e2e) stopUnits(units ...string) error {
+	if err := e.sys.Stop(units...); err != nil {
+		return fmt.Errorf("the units %s may still run: %w", strings.Join(units, " "), err)
+	}
+	return nil
+}
+
 // diary shows what the units of the agent said, after a failure.
 func (e *e2e) diary(t *testing.T, name string) {
 	if !t.Failed() {
 		return
 	}
 	r, err := runProgram("journalctl", "--user", "--no-pager", "--quiet", "--lines=40",
-		"--unit="+agentUnit(name), "--unit="+egressUnit(name))
+		"--unit="+agentUnit(name), "--unit="+egressUnit(name), "--unit="+jobUnit(name))
 	t.Logf("the journal of the units of %s (%v):\n%s%s", name, err, r.out, r.errout)
 	log, err := os.ReadFile(e.store("agents", name, logFile))
 	t.Logf("the last words of the holder (%v):\n%s", err, log)
@@ -219,8 +261,17 @@ func (e *e2e) diary(t *testing.T, name string) {
 // run runs a command that shows no agent.
 func (e *e2e) run(t *testing.T, args ...string) said {
 	t.Helper()
+	return e.pipe(t, "", args...)
+}
+
+// pipe is run with an input that is a pipe, unless it is empty.
+func (e *e2e) pipe(t *testing.T, input string, args ...string) said {
+	t.Helper()
 	cmd := exec.Command(e.path("bin/ataniq"), args...)
 	cmd.Env, cmd.Dir = e.env, e.path("home")
+	if input != "" {
+		cmd.Stdin = strings.NewReader(input)
+	}
 	var out, errout strings.Builder
 	cmd.Stdout, cmd.Stderr = &out, &errout
 	err := cmd.Run()
@@ -294,10 +345,15 @@ func (e *e2e) kill(t *testing.T, unit string) {
 	}
 }
 
-// gone waits until systemd knows neither unit of the agent any more.
+// gone waits until systemd knows no unit of the agent any more.
 func (e *e2e) gone(t *testing.T, name string) {
 	t.Helper()
-	for _, u := range []string{agentUnit(name), egressUnit(name)} {
+	e.unitsGone(t, agentUnit(name), egressUnit(name), jobUnit(name))
+}
+
+func (e *e2e) unitsGone(t *testing.T, units ...string) {
+	t.Helper()
+	for _, u := range units {
 		if !until(t, endLimit, func() bool { return e.property(t, u, "LoadState") == "not-found" }) {
 			t.Errorf("the unit %s is still there: it is %s", u, e.property(t, u, "ActiveState"))
 		}
@@ -380,7 +436,8 @@ func copyFile(t *testing.T, from, to string) {
 	}
 }
 
-// demo is the one agent of the steps 1 to 7, and each of the two of step 8.
+// demo is the one agent of the steps 1 to 7, each of the two of step 8, and that of
+// step 14.
 type demo struct {
 	*e2e
 	whole *testing.T // of all steps: a window outlives the step that opens it
@@ -652,6 +709,7 @@ func (e *e2e) remove(t *testing.T) {
 		}
 	}
 	has(t, e.ok(t, "list").out, "no agents yet")
+	e.timerTurned(t)
 	for _, root := range []string{e.store(), e.path("run/ataniq")} {
 		err := filepath.WalkDir(root, func(p string, _ fs.DirEntry, err error) error {
 			if n := filepath.Base(p); strings.HasPrefix(n, e.prefix) || n == clientVersion {
