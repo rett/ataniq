@@ -67,6 +67,8 @@ func TestDecide(t *testing.T) {
 	once := Job{Time: "once 2027-01-02 7:00", Made: noon}
 	paused := daily
 	paused.Paused = true
+	resumed, resumedOnce := daily, once
+	resumed.Resumed, resumedOnce.Resumed = day(4, 12, 0), day(4, 12, 0)
 	for name, c := range map[string]struct {
 		job   Job
 		last  time.Time // the start of the last run
@@ -87,6 +89,11 @@ func TestDecide(t *testing.T) {
 		"waited past the next":       {daily, day(2, 7, 0), day(4, 8, 0), Free, Start},
 		"then once only":             {daily, day(4, 8, 0), day(4, 9, 0), Free, Nothing},
 		"paused":                     {paused, time.Time{}, day(9, 7, 0), Free, Nothing},
+		"resumed":                    {resumed, day(2, 7, 0), day(4, 12, 1), Free, Nothing},
+		"resumed, its first day":     {resumed, time.Time{}, day(4, 12, 1), Free, Nothing},
+		"resumed, the next time":     {resumed, day(2, 7, 0), day(5, 7, 0), Free, Start},
+		"resumed, and run since":     {resumed, day(5, 7, 0), day(5, 7, 1), Free, Nothing},
+		"once, passed while paused":  {resumedOnce, time.Time{}, day(9, 7, 0), Free, Nothing},
 		"once, early":                {once, time.Time{}, day(2, 6, 0), Free, Nothing},
 		"once, missed":               {once, time.Time{}, day(9, 7, 0), Free, Start},
 		"once, done":                 {once, day(2, 7, 0), day(9, 7, 0), Free, Nothing},
@@ -96,6 +103,13 @@ func TestDecide(t *testing.T) {
 		if got := Decide(c.job, Run{Start: c.last}, c.now, c.state); got != c.want {
 			t.Errorf("%s: %d, want %d", name, got, c.want)
 		}
+	}
+
+	if got := daily.Due(Run{Start: day(4, 8, 0)}, time.UTC); got != day(5, 7, 0) {
+		t.Errorf("the next time is %s", got)
+	}
+	if got := once.Due(Run{Start: day(2, 7, 0)}, time.UTC); !got.IsZero() {
+		t.Errorf("a single run comes again at %s", got)
 	}
 
 	// The location of now is the machine's local time.

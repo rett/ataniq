@@ -33,7 +33,8 @@ type Job struct {
 	Limit       time.Duration `json:"limit"`
 	SpendCents  int           `json:"spend_cents,omitempty"` // US cents; 0 is no spending limit
 	Paused      bool          `json:"paused,omitempty"`
-	Made        time.Time     `json:"made"` // no run is due for a time before it
+	Made        time.Time     `json:"made"`             // no run is due for a time before it
+	Resumed     time.Time     `json:"resumed,omitzero"` // nor before this, its last resuming
 }
 
 // NewJob completes a job that a user asks for: Agent, Time as typed,

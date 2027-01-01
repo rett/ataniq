@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"ataniq/internal/leadsandbox/safefile"
 )
@@ -76,7 +77,7 @@ func TestStore(t *testing.T) {
 		t.Errorf("the temporary file stays: %v", err)
 	}
 
-	must(t, s.SetPaused("notes", second.ID, true))
+	must(t, s.SetPaused("notes", second.ID, true, noon))
 	cost := 0
 	for i := range 23 {
 		must(t, s.AddRun("notes", first.ID, Run{
@@ -96,14 +97,16 @@ func TestStore(t *testing.T) {
 		t.Errorf("%d bytes, cost %v", len(last.Text), last.CostCents)
 	}
 
-	must(t, s.SetPaused("notes", second.ID, false))
+	must(t, s.SetPaused("notes", second.ID, false, noon.Add(time.Hour)))
+	second.Resumed = noon.Add(time.Hour)
+	must(t, s.SetPaused("notes", second.ID, false, noon.Add(2*time.Hour))) // it goes on already
 	must(t, s.Remove("notes", first.ID))
 	if jobs := load(t, s); len(jobs) != 1 || jobs[0].Job != second {
 		t.Errorf("after remove: %+v", jobs)
 	}
 	for name, err := range map[string]error{
 		"remove": s.Remove("notes", first.ID),
-		"pause":  s.SetPaused("notes", "", true),
+		"pause":  s.SetPaused("notes", "", true, noon),
 		"run":    s.AddRun("other", second.ID, Run{Start: noon, End: noon, Outcome: Done}),
 	} {
 		if !errors.Is(err, ErrNoJob) {
@@ -129,6 +132,81 @@ func TestStore(t *testing.T) {
 		if _, err := s.Add(j); err == nil {
 			t.Errorf("added to %q", name)
 		}
+	}
+}
+
+// A run that has begun is there until its end, for whoever comes after a crash.
+func TestStoreBeginAndEnd(t *testing.T) {
+	dir := newFolder(t)
+	s := open(t, dir)
+	j, err := s.Add(newJob(t))
+	must(t, err)
+	for name, err := range map[string]error{
+		"an epoch": s.SetEpoch("notes", j.ID, 7),
+		"an end":   s.End("notes", j.ID, Run{End: noon, Outcome: Done}),
+	} {
+		if !errors.Is(err, ErrNotBegun) {
+			t.Errorf("%s before a beginning: %v", name, err)
+		}
+	}
+	east := noon.In(time.FixedZone("", 3600))
+	must(t, s.Begin("notes", j.ID, east))
+	if e := load(t, open(t, dir))[0]; e.Begun == nil || *e.Begun != (Begun{Start: noon}) || len(e.Runs) != 0 {
+		t.Errorf("begun: %+v", e)
+	}
+	must(t, s.SetEpoch("notes", j.ID, 7))
+	if e := load(t, open(t, dir))[0]; *e.Begun != (Begun{Start: noon, Epoch: 7}) || e.Job != j {
+		t.Errorf("with its epoch: %+v", e)
+	}
+	if err := s.End("notes", j.ID, Run{End: noon, Outcome: "fine"}); err == nil || load(t, s)[0].Begun == nil {
+		t.Errorf("an end in no known way: %v", err)
+	}
+	must(t, s.End("notes", j.ID, Run{End: noon.Add(time.Hour), Outcome: Failed, Text: "a\xff"}))
+	want := Run{Start: noon, End: noon.Add(time.Hour), Outcome: Failed, Text: "a\ufffd"}
+	if e := load(t, s)[0]; e.Begun != nil || len(e.Runs) != 1 || e.Runs[0] != want {
+		t.Errorf("ended: %+v", e)
+	}
+	if err := s.End("notes", j.ID, Run{End: noon, Outcome: Done}); !errors.Is(err, ErrNotBegun) {
+		t.Errorf("a second end: %v", err)
+	}
+	if err := s.Begin("notes", j.ID, time.Time{}); err == nil {
+		t.Error("a beginning without a time")
+	}
+	if err := s.Begin("notes", "", noon); !errors.Is(err, ErrNoJob) {
+		t.Errorf("a beginning of no job: %v", err)
+	}
+}
+
+func TestStoreAgentsAndDrop(t *testing.T) {
+	dir := newFolder(t)
+	s := open(t, dir)
+	agents := func(want string) {
+		t.Helper()
+		if got, err := s.Agents(); err != nil || strings.Join(got, " ") != want {
+			t.Errorf("the agents are %q (%v), want %q", got, err, want)
+		}
+	}
+	agents("")
+	for _, name := range []string{"notes", "site", "mail"} {
+		j := newJob(t)
+		j.Agent = name
+		_, err := s.Add(j)
+		must(t, err)
+	}
+	for _, other := range []string{"/x.new", "/Notes.json", "/y"} {
+		must(t, os.WriteFile(dir+other, nil, 0o600))
+	}
+	agents("mail notes site")
+	must(t, os.WriteFile(dir+"/mail.json", []byte("{"), 0o600)) // damaged
+	must(t, s.Drop("mail"))
+	must(t, s.Drop("notes"))
+	must(t, s.Drop("notes"))
+	agents("site")
+	if jobs := load(t, s); jobs != nil {
+		t.Errorf("after a drop: %+v", jobs)
+	}
+	if err := s.Drop("../site"); err == nil {
+		t.Error("dropped a path")
 	}
 }
 

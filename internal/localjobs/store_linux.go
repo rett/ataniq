@@ -10,6 +10,8 @@ import (
 	"io/fs"
 	"os"
 	"slices"
+	"strings"
+	"time"
 
 	"golang.org/x/sys/unix"
 
@@ -21,17 +23,23 @@ const (
 	// maxFileBytes holds every job with the longest instruction and texts, also
 	// when each byte of them takes six in JSON.
 	maxFileBytes = 8 << 20
+	maxNames     = 4096 // in the folder
 	dirMode      = 0o700
 	fileMode     = 0o600
 )
 
-// ErrNoJob is an id that no job of the agent has.
-var ErrNoJob = errors.New("no such job")
+var (
+	// ErrNoJob is an id that no job of the agent has.
+	ErrNoJob = errors.New("no such job")
+	// ErrNotBegun is the end of a run that has not begun, or has its end already.
+	ErrNotBegun = errors.New("no run of the job has begun")
+)
 
 // Entry is a job with its runs, the newest last.
 type Entry struct {
 	Job
-	Runs []Run `json:"runs,omitempty"`
+	Begun *Begun `json:"begun,omitempty"`
+	Runs  []Run  `json:"runs,omitempty"`
 }
 
 // Last is the newest run, or the zero Run.
@@ -151,6 +159,9 @@ func (f jobFile) check() error {
 		if err := e.check(); err != nil {
 			return err
 		}
+		if e.Begun != nil && e.Begun.Start.IsZero() {
+			return fmt.Errorf("a run of the job %s has no start", e.ID)
+		}
 		if len(e.Runs) > KeptRuns {
 			return fmt.Errorf("the job %s has more than %d runs", e.ID, KeptRuns)
 		}
@@ -163,13 +174,8 @@ func (f jobFile) check() error {
 	return nil
 }
 
-// change reads the jobs of agent, lets edit alter them and writes them, while no
-// other change of this folder runs. The new file takes the old one's place in
-// one step.
-func (s *Store) change(agent string, edit func([]Entry) ([]Entry, error)) error {
-	if err := CheckName(agent); err != nil {
-		return err
-	}
+// locked calls do with a handle of the folder while no other change of it runs.
+func (s *Store) locked(do func(dir int) error) error {
 	h, err := s.dir.OpenDirHandle(".")
 	if err != nil {
 		return fmt.Errorf("localjobs: %s: %w", s.path, err)
@@ -191,7 +197,19 @@ func (s *Store) change(agent string, edit func([]Entry) ([]Entry, error)) error 
 	if err != nil {
 		return fmt.Errorf("localjobs: lock %s: %w", s.path, err)
 	}
+	return do(dir)
+}
 
+// change reads the jobs of agent, lets edit alter them and writes them. The new file
+// takes the old one's place in one step.
+func (s *Store) change(agent string, edit func([]Entry) ([]Entry, error)) error {
+	if err := CheckName(agent); err != nil {
+		return err
+	}
+	return s.locked(func(dir int) error { return s.rewrite(dir, agent, edit) })
+}
+
+func (s *Store) rewrite(dir int, agent string, edit func([]Entry) ([]Entry, error)) error {
 	jobs, err := s.Load(agent)
 	if err != nil {
 		return err
@@ -270,11 +288,87 @@ func (s *Store) Remove(agent, id string) error {
 	return s.job(agent, id, func(jobs []Entry, i int) []Entry { return slices.Delete(jobs, i, i+1) })
 }
 
-// SetPaused pauses a job or lets it go on.
-func (s *Store) SetPaused(agent, id string, paused bool) error {
+// SetPaused pauses a job or lets it go on from now.
+func (s *Store) SetPaused(agent, id string, paused bool, now time.Time) error {
 	return s.job(agent, id, func(jobs []Entry, i int) []Entry {
+		if jobs[i].Paused && !paused {
+			jobs[i].Resumed = now.UTC()
+		}
 		jobs[i].Paused = paused
 		return jobs
+	})
+}
+
+// Begin records that a run of a job begins. The caller sees to it that no other job
+// of the agent runs.
+func (s *Store) Begin(agent, id string, start time.Time) error {
+	return s.job(agent, id, func(jobs []Entry, i int) []Entry {
+		jobs[i].Begun = &Begun{Start: start.UTC()}
+		return jobs
+	})
+}
+
+// SetEpoch records which start of the agent is the run that has begun.
+func (s *Store) SetEpoch(agent, id string, epoch uint64) error {
+	return s.begun(agent, id, func(e *Entry) { e.Begun.Epoch = epoch })
+}
+
+// End records the end of the run that has begun, as [Store.AddRun] does. The start
+// of r is that of its beginning.
+func (s *Store) End(agent, id string, r Run) error {
+	return s.begun(agent, id, func(e *Entry) {
+		r.Start, e.Begun = e.Begun.Start, nil
+		e.add(r)
+	})
+}
+
+// begun changes a job whose run has begun.
+func (s *Store) begun(agent, id string, edit func(*Entry)) error {
+	has := false
+	err := s.job(agent, id, func(jobs []Entry, i int) []Entry {
+		if has = jobs[i].Begun != nil; has {
+			edit(&jobs[i])
+		}
+		return jobs
+	})
+	if err == nil && !has {
+		err = fmt.Errorf("%w: %q of %s", ErrNotBegun, id, agent)
+	}
+	return err
+}
+
+// Agents names the agents that have a file here, sorted, also one without a job in
+// it. It reads none of the files.
+func (s *Store) Agents() ([]string, error) {
+	names, err := s.dir.ReadDirNames(".", maxNames)
+	if err != nil {
+		return nil, fmt.Errorf("localjobs: %s: %w", s.path, err)
+	}
+	var out []string
+	for _, n := range names {
+		if name, ok := strings.CutSuffix(n, ".json"); ok && CheckName(name) == nil {
+			out = append(out, name)
+		}
+	}
+	slices.Sort(out)
+	return out, nil
+}
+
+// Drop deletes the file of agent with all its jobs, also one that cannot be read.
+func (s *Store) Drop(agent string) error {
+	if err := CheckName(agent); err != nil {
+		return err
+	}
+	return s.locked(func(dir int) error {
+		for _, name := range []string{agent + ".new", agent + ".json"} {
+			if err := unix.Unlinkat(dir, name, 0); err != nil && err != unix.ENOENT {
+				return fmt.Errorf("localjobs: remove %s/%s: %w", s.path, name, err)
+			}
+		}
+		if err := unix.Fsync(dir); err != nil {
+			return fmt.Errorf("localjobs: %s: %w", s.path, err)
+		}
+		return nil
 	})
 }
 
@@ -282,8 +376,12 @@ func (s *Store) SetPaused(agent, id string, paused bool) error {
 // the oldest beyond [KeptRuns].
 func (s *Store) AddRun(agent, id string, r Run) error {
 	return s.job(agent, id, func(jobs []Entry, i int) []Entry {
-		runs := append(jobs[i].Runs, r.kept())
-		jobs[i].Runs = runs[max(0, len(runs)-KeptRuns):]
+		jobs[i].add(r)
 		return jobs
 	})
+}
+
+func (e *Entry) add(r Run) {
+	runs := append(e.Runs, r.kept())
+	e.Runs = runs[max(0, len(runs)-KeptRuns):]
 }
