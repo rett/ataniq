@@ -24,6 +24,7 @@ var localPackageRecipe = []string{
 	localPackageStatic + localPackageStamp + "-o build/local/ataniq ./cmd/ataniq",
 	localPackageStatic + localPackageStamp + "-o build/local/ataniq-holder ./cmd/ataniq-holder",
 	localPackageStatic + localPackageStamp + "-o build/local/ataniq-egress ./cmd/ataniq-egress",
+	localPackageStatic + localPackageStamp + "-o build/local/ataniq-phone ./cmd/ataniq-phone",
 	localPackageStatic + "-o build/local/ataniq-probe ./cmd/ataniq-probe",
 	localPackageStatic + "-o build/local/ataniq-console ./cmd/ataniq-console",
 	"@sh scripts/go-tool.sh build -trimpath -o build/local/write-deb ./packaging/deb",
@@ -60,7 +61,7 @@ func TestLocalPackageTarget(t *testing.T) {
 		}
 	}
 	// Go says nothing when -X names a variable that is not there.
-	for _, p := range []string{"ataniq", "ataniq-holder", "ataniq-egress"} {
+	for _, p := range []string{"ataniq", "ataniq-holder", "ataniq-egress", "ataniq-phone"} {
 		src, err := os.ReadFile(filepath.Join(root(t), "cmd", p, "main_linux.go"))
 		if err != nil {
 			t.Fatal(err)
@@ -129,6 +130,7 @@ esac
 	want := static + stamp + "-o|build/local/ataniq|./cmd/ataniq|\n" +
 		static + stamp + "-o|build/local/ataniq-holder|./cmd/ataniq-holder|\n" +
 		static + stamp + "-o|build/local/ataniq-egress|./cmd/ataniq-egress|\n" +
+		static + stamp + "-o|build/local/ataniq-phone|./cmd/ataniq-phone|\n" +
 		static + "-o|build/local/ataniq-probe|./cmd/ataniq-probe|\n" +
 		static + "-o|build/local/ataniq-console|./cmd/ataniq-console|\n" +
 		"CGO_ENABLED= GOOS= GOARCH=|build|-trimpath|-o|build/local/write-deb|./packaging/deb|\n" +

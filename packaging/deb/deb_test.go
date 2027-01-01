@@ -151,6 +151,10 @@ func checkout(t *testing.T) string {
 	for _, p := range programs {
 		write("build/local/"+p.name, "program "+p.name+strings.Repeat(".", 2000), 0o700)
 	}
+	for _, u := range units {
+		write("packaging/systemd/"+u, "unit "+u+"\n", 0o600)
+	}
+	write("packaging/systemd/left-over.service", "not in the package", 0o600)
 	write("build/local/left-over", "not in the package", 0o755)
 	write("VERSION", "1.2.3\n", 0o600)
 	write("LICENSE", "the licence\n", 0o600)
@@ -191,7 +195,11 @@ func TestPackage(t *testing.T) {
 		"usr/libexec/ataniq-local/ataniq-console":                              fileEntry(0o755, program("ataniq-console")),
 		"usr/libexec/ataniq-local/ataniq-egress":                               fileEntry(0o755, program("ataniq-egress")),
 		"usr/libexec/ataniq-local/ataniq-holder":                               fileEntry(0o755, program("ataniq-holder")),
+		"usr/libexec/ataniq-local/ataniq-phone":                                fileEntry(0o755, program("ataniq-phone")),
 		"usr/libexec/ataniq-local/ataniq-probe":                                fileEntry(0o755, program("ataniq-probe")),
+		"usr/lib/systemd/user/ataniq-jobs.service":                             fileEntry(0o644, "unit ataniq-jobs.service\n"),
+		"usr/lib/systemd/user/ataniq-jobs.timer":                               fileEntry(0o644, "unit ataniq-jobs.timer\n"),
+		"usr/lib/systemd/user/ataniq-phone.service":                            fileEntry(0o644, "unit ataniq-phone.service\n"),
 		"usr/share/doc/ataniq/copyright":                                       fileEntry(0o644, "the licence\n"),
 		"usr/share/doc/ataniq/notices/go/LICENSE":                              fileEntry(0o644, "go licence\n"),
 		"usr/share/doc/ataniq/notices/go/PATENTS":                              fileEntry(0o644, "go patents\n"),
@@ -200,7 +208,7 @@ func TestPackage(t *testing.T) {
 	}
 	want := map[string]entry{}
 	for _, dir := range []string{
-		"", "usr/", "usr/bin/", "usr/libexec/", "usr/libexec/ataniq-local/", "usr/share/", "usr/share/doc/", "usr/share/doc/ataniq/",
+		"", "usr/", "usr/bin/", "usr/lib/", "usr/lib/systemd/", "usr/lib/systemd/user/", "usr/libexec/", "usr/libexec/ataniq-local/", "usr/share/", "usr/share/doc/", "usr/share/doc/ataniq/",
 		"usr/share/doc/ataniq/notices/", "usr/share/doc/ataniq/notices/go/", "usr/share/doc/ataniq/notices/github.com/",
 		"usr/share/doc/ataniq/notices/github.com/charmbracelet/", "usr/share/doc/ataniq/notices/github.com/charmbracelet/x/",
 		"usr/share/doc/ataniq/notices/github.com/charmbracelet/x/vt/",
@@ -248,6 +256,9 @@ Homepage: https://github.com/rett/ataniq`, size); fields != want {
 		if i > 0 && !strings.HasPrefix(line, " ") || strings.TrimSpace(line) == "" || len(line) > 80 {
 			t.Errorf("line %d of the description is %q", i+1, line)
 		}
+	}
+	if !strings.Contains(strings.ReplaceAll(description, "\n", ""), "reaches only its provider, unless you allow it the web.") {
+		t.Errorf("the description does not say what the agent reaches: %q", description)
 	}
 	if !strings.HasSuffix(description, "\n") || !strings.Contains(description, "ataniq new notes") {
 		t.Errorf("description %q", description)
@@ -316,6 +327,10 @@ func TestRefusedFiles(t *testing.T) {
 		"notice that anyone may write": {func(r string) error { return os.Chmod(r+"/"+licence, 0o646) }, "LICENSE may be written by anyone"},
 		"missing licence":              {func(r string) error { return os.Remove(r + "/LICENSE") }, "LICENSE: no such file"},
 		"module without its licence":   {func(r string) error { return os.Remove(r + "/" + licence) }, "has no licence of the module"},
+		"missing unit":                 {func(r string) error { return os.Remove(r + "/packaging/systemd/ataniq-jobs.timer") }, "ataniq-jobs.timer: no such file"},
+		"unit that anyone may write": {func(r string) error {
+			return os.Chmod(r+"/packaging/systemd/ataniq-phone.service", 0o646)
+		}, "ataniq-phone.service may be written by anyone"},
 		"linked guide": {func(r string) error {
 			return errors.Join(os.Mkdir(r+"/docs", 0o755), os.Symlink("nowhere", r+"/docs/one-machine.md"))
 		}, "one-machine.md is a symbolic link"},
@@ -352,7 +367,7 @@ func TestRefusedPaths(t *testing.T) {
 	}
 }
 
-// goodInfos is what the five programs of one build say of themselves.
+// goodInfos is what the programs of one build say of themselves.
 func goodInfos() map[string]*debug.BuildInfo {
 	infos := map[string]*debug.BuildInfo{}
 	for _, p := range programs {
