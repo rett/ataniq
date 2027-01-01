@@ -1,1 +1,0 @@
-- The front page says in one sentence what Ataniq aims to be, and what is next.
