@@ -62,8 +62,10 @@ type config struct {
 	managed *managedConfig
 	// local is the agent's name in local mode (--local NAME). The command line
 	// then gives only the epoch, the launch intent and the size, and loadLocal
-	// fills in the rest.
-	local string
+	// fills in the rest. continues (--continue) says that the client goes on with
+	// its last conversation.
+	local     string
+	continues bool
 }
 
 // value is one string flag: it knows whether it was given, and refuses a second

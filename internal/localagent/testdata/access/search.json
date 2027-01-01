@@ -1,0 +1,37 @@
+{
+  "allowManagedHooksOnly": true,
+  "allowManagedMcpServersOnly": true,
+  "allowManagedPermissionRulesOnly": true,
+  "allowedMcpServers": [],
+  "disableClaudeAiConnectors": true,
+  "disableRemoteControl": true,
+  "disableSideloadFlags": true,
+  "enableAllProjectMcpServers": false,
+  "enableArtifact": false,
+  "env": {
+    "ATANIQ_SETTINGS": "ataniq-local-settings/1",
+    "BUN_ENABLE_CRASH_REPORTING": "0",
+    "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1",
+    "CLAUDE_CODE_DISABLE_OFFICIAL_MARKETPLACE_AUTOINSTALL": "1",
+    "DISABLE_ERROR_REPORTING": "1",
+    "DISABLE_INSTALLATION_CHECKS": "1",
+    "DISABLE_TELEMETRY": "1",
+    "DISABLE_UPDATES": "1"
+  },
+  "permissions": {
+    "allow": [
+      "WebSearch"
+    ],
+    "defaultMode": "default",
+    "deny": [
+      "Read(//home/lead/.claude/.credentials.json)",
+      "WebFetch"
+    ],
+    "disableAutoMode": "disable",
+    "disableBypassPermissionsMode": "disable"
+  },
+  "requiredMaximumVersion": "9.9.9",
+  "requiredMinimumVersion": "9.9.9",
+  "syncClaudeAiPlugins": false,
+  "syncClaudeAiSkills": false
+}

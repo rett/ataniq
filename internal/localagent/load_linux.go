@@ -89,8 +89,8 @@ func (s *Store) load(name string, checkCopy func(*tree, pin) error) (Agent, erro
 			return Agent{}, refuse(err, "the file %s of the agent %q cannot be used: %v", t.abs(p), name, err)
 		}
 	}
-	if r.sealed().Seal != r.Seal {
-		return Agent{}, refuse(nil, "the record %s of the agent %q cannot be used: it is not what Ataniq wrote", t.abs(recordFile(name)), name)
+	if err := checkSeal(t, r); err != nil {
+		return Agent{}, err
 	}
 	if err := checkCopy(t, r.client()); err != nil {
 		return Agent{}, err

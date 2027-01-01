@@ -7,7 +7,7 @@ The [README](../README.md) says how to get Ataniq.
 
 - Linux on a 64-bit Intel or AMD processor, and an ordinary login of your own,
   not root.
-- systemd 254 or later, and the package `bubblewrap`, which builds the sandbox.
+- systemd 254 or later, and the package `bubblewrap`.
 - The agent's client: Claude Code, in version 2.1.351 or newer. You install it
   yourself from its provider, which did not make Ataniq, and need an account
   there.
@@ -19,15 +19,14 @@ ataniq new notes
 ataniq open notes
 ```
 
-The agent `notes` works in the new folder `~/ataniq/notes`. To use a folder of
-yours, name it:
+It works in the new folder `~/ataniq/notes`. To use one of yours, name it:
 
 ```sh
 ataniq new thesis ~/Documents/thesis
 ```
 
-Each start checks the sandbox first, which can take a minute. Then what you type
-goes to the agent. Press `Ctrl+\`, and then one of these:
+Each start checks the sandbox first, which can take a minute. Then you type to
+the agent. Press `Ctrl+\`, and then one of these:
 
 | Key | What it does |
 | --- | --- |
@@ -40,12 +39,14 @@ goes to the agent. Press `Ctrl+\`, and then one of these:
 
 ## Sign in
 
-The first time, the client asks for its colours and then for your sign-in. The
+The first time, the client asks for its colours and then your sign-in. The
 sandbox has no browser: mark the address that the client shows with the mouse,
-with `Shift` held if nothing is marked without it, and open it in your own
-browser. Copying by a key of the client is blocked. If the address takes more
-than one line, take out the line breaks. Every agent has its own sign-in and
-never uses yours.
+with `Shift` held if need be, and open it in your own browser. Copying by a key
+of the client is blocked. Take out any line breaks. Every agent has its own
+sign-in and never uses yours.
+
+The same screen offers an account that you pay by use: an API key account at the
+provider's console. Ataniq never sees a key.
 
 ## See and stop your agents
 
@@ -54,8 +55,15 @@ ataniq list
 ataniq stop notes
 ```
 
-A stopped agent keeps its files and its sign-in. An agent also ends with a
-restart or a logout. To let it go on after a logout:
+A stopped agent keeps its files and sign-in, and goes on with its last
+conversation when you open it. For a new one:
+
+```sh
+ataniq open notes --fresh
+```
+
+The client's `/resume` finds the old ones. An agent also ends with a restart or a
+logout. To let it go on after a logout:
 
 ```sh
 loginctl enable-linger
@@ -63,13 +71,46 @@ loginctl enable-linger
 
 This holds for all your background programs, until `loginctl disable-linger`.
 
-What to do about some states in the list:
+States in the list:
 
 - `stopped`, `ended by a restart or a logout`, `stopped unexpectedly`: open it
   again.
 - `did not start the last time`: open it again and read the reason.
 - `running, but does not answer`: stop it, then open it.
-- `cannot be used`: the line below the list says why.
+- `cannot be used`: the line below the list says why. You can still remove it.
+
+## Let an agent use the web
+
+At first this is off. You choose for each agent:
+
+| Command | What the agent can do |
+| --- | --- |
+| `ataniq access notes web off` | Neither search nor open websites |
+| `ataniq access notes web search` | Search, which its provider does, but open no website |
+| `ataniq access notes web on` | Search, and open every public website |
+| `ataniq access notes add example.org` | Open this website, also with the web off |
+
+Only exactly this name counts: `www.example.org` is another website.
+`ataniq access notes remove example.org` takes it away.
+
+A change counts from the next start. To see what `notes` may reach, and to make an
+agent with the web on at once:
+
+```sh
+ataniq access notes
+ataniq new research --web on
+```
+
+With "on" the client does not ask you for each website. It may still ask before
+it runs a command of its own, also one that downloads.
+
+**A web page can mislead an agent, and an agent that reaches the web can send out
+what is in its folder.** So give the web to an agent whose folder holds nothing
+secret, and use a second agent for the rest.
+
+Even with the web on, an agent opens only encrypted websites (https), and never
+reaches your computer itself or your home network. One known limit: the public
+address of your router, where that answers from inside.
 
 ## What the agent can reach
 
@@ -77,9 +118,9 @@ It can read and change everything in its folder, so keep secrets out. It sees th
 programs of your system, but none of your other files, SSH keys or windows. It
 may use half of the computer's memory.
 
-On the network it reaches the servers of its provider and no others. It cannot
-download a package, and its client is set not to search the web. The provider
-gets what the agent reads. A misled agent can send your files to another account at the provider, or
+On the network it reaches the servers of its provider, and no others but
+[those you allow](#let-an-agent-use-the-web). The provider gets what the agent
+reads. A misled agent can send your files to another account at the provider, or
 have the provider pass them on. Ataniq cannot see that.
 
 Keep no socket file in the folder: the agent could talk to its program.
@@ -98,24 +139,22 @@ Keep no socket file in the folder: the agent could talk to its program.
 
 ## Updates
 
-An agent runs a copy of the client. When yours is newer, the next start brings
-the agent to your version. It never goes back to an older one, and keeps its copy
-when yours cannot be used.
+When your client is newer than the agent's, the next start gives the agent a copy
+of yours:
 
 > "notes" uses version … of the client now, as you do.
 
 > Ataniq was not tested with version … of the client.
 
-Ataniq can tell a false client only for the versions that it was tested with.
-For all others it trusts your installation: install the client from its provider
-only.
+Ataniq can tell a false client only for the versions that it was tested with, so
+install the client from its provider only.
 
 After an update of Ataniq the next start brings each agent up to date:
 
 > "notes" was made with another version of Ataniq and is up to date now.
 
-An agent that runs during the update goes on as before, but you may have to stop
-it before you can see it again:
+Stop an agent that ran during the update, and open it again once. Until then you
+may see:
 
 > the agent "notes" still runs with another version of Ataniq …: stop it with:
 > ataniq stop notes, and open it again
@@ -134,13 +173,9 @@ Most refusals say what to do. Below, … stands for varying words.
 
 > … is version … of the client, and Ataniq needs version 2.1.351 or newer.
 
-Install a newer one and put its folder first in your `PATH`.
-
 > … is not version … of the client, although it says so.
 
 > … does not say which version of the client it is, so it may be another program
-
-Install the client again from its provider.
 
 > the folder … is the home folder itself: choose a folder in it
 
@@ -149,25 +184,20 @@ Install the client again from its provider.
 
 > There is a new Git repository in the folder.
 
-The agent starts. Run no git command there: see
-[what nobody promises](#what-nobody-promises).
+The agent starts. See [what nobody promises](#what-nobody-promises).
 
 > the agent "notes" did not start, because …; nothing of it is left running.
 
-If the reason names check 12, see whether you are online: a start needs the
-provider. If it names another check, the sandbox was not as it must be, and the
-agent never ran. Try once more, then report the whole message.
+If the reason names check 12, see whether you are online. At another check, try
+once more, then report the whole message.
 
 > "notes" is already open in another window. This one shows it, and you cannot
 > type here.
 
 > the systemd of your login does not answer …
 
-Log in to the computer, not with `su` or `sudo`.
-
 > … it is not what Ataniq wrote
 
-A file that Ataniq keeps for the agent was changed, and Ataniq does not mend it.
 Remove the agent and make a new one.
 
 ## Remove an agent
@@ -181,7 +211,6 @@ ataniq remove notes
 ```
 
 This deletes what Ataniq keeps for the agent, with its sign-in and its
-conversations, once you have typed its name. It also works for an agent that
-`cannot be used`. The folder that the agent worked in stays until you remove it.
+conversations, once you have typed its name. The folder that it worked in stays.
 
 Remove your agents before you uninstall Ataniq with `sudo apt remove ataniq`.

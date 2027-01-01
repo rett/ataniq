@@ -24,6 +24,9 @@ type Config struct {
 	// Hosts are the exact names the agent may reach, as in
 	// egressproxy.Config.
 	Hosts []string
+	// AnyName lets the agent also reach any other public name, as in
+	// egressproxy.Config.
+	AnyName bool
 	// Signature is the Ataniq-Egress value of every answer, as in
 	// egressproxy.Config: the EgressSignature of the network policy that Hosts
 	// come from. It has no default.
@@ -53,6 +56,7 @@ func listen(c Config, d egressproxy.Dialer, peer func(net.Conn) (uint32, error))
 	self := uint32(os.Geteuid())
 	server, err := egressproxy.New(egressproxy.Config{
 		Hosts:     c.Hosts,
+		AnyName:   c.AnyName,
 		Port:      port,
 		Signature: c.Signature,
 		Dialer:    d,

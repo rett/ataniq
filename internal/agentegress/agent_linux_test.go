@@ -346,6 +346,117 @@ func TestAgentsKeptApart(t *testing.T) {
 	}
 }
 
+// TestAnyNameReachesPublicNamesOnly: an agent with AnyName reaches a public
+// name that is in no list, and no other place, while an agent without it, served
+// at the same time, reaches its list alone.
+func TestAnyNameReachesPublicNamesOnly(t *testing.T) {
+	u := newUpstream(t)
+	var mu sync.Mutex
+	var resolved []string
+	names := map[string][]netip.Addr{
+		hostA + ".":                 addrs(addrA),
+		hostB + ".":                 addrs(addrB),
+		"127.0.0.1.example.com.":    addrs("127.0.0.1"),
+		"localhost.example.com.":    addrs("::1"),
+		"metadata.example.com.":     addrs("169.254.169.254"),
+		"mixed.example.com.":        addrs(addrA, "10.0.0.1"),
+		"mapped.example.com.":       addrs("::ffff:192.168.1.1"),
+		"translated.example.com.":   addrs("64:ff9b::7f00:1"),
+		"machine.example.com.":      addrs("93.184.216.99"),
+		"printer.local.":            addrs(addrB),
+		"metadata.google.internal.": addrs(addrB),
+		"a.localhost.":              addrs(addrB),
+		"127.0.0.0x1.":              addrs(addrB),
+	}
+	u.dialer.lookup = func(_ context.Context, name string) ([]netip.Addr, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		resolved = append(resolved, name)
+		if a, ok := names[name]; ok {
+			return a, nil
+		}
+		return nil, errors.New("no such name in this test")
+	}
+	u.dialer.own = func() ([]netip.Prefix, error) { return nets("93.184.216.99/32"), nil }
+
+	logOn, logOff := &journal{}, &journal{}
+	on, err := listen(Config{Folder: privateFolder(t), Hosts: []string{hostA}, AnyName: true, Signature: testSignature, Log: logOn.add}, u.dialer, peerUID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	stopOn := serve(t, on)
+	off, stopOff := start(t, u, privateFolder(t), logOff, hostA)
+
+	for _, host := range []string{hostA, hostB} {
+		if got, err := get(t, on.Path(), host); err != nil || got != "hello from "+host {
+			t.Fatalf("%s: %q, %v", host, got, err)
+		}
+	}
+	if got := u.addresses(); !slices.Equal(got, []string{addrA + ":443", addrB + ":443"}) {
+		t.Errorf("connected to %q", got)
+	}
+	// A public name with an answer that is refused: resolved, not connected to.
+	for _, host := range []string{"127.0.0.1", "localhost", "metadata", "mixed", "mapped", "translated", "machine", "unknown"} {
+		if status, signed := connect(t, on.Path(), host+".example.com:443"); status != "502 Bad Gateway" || !signed {
+			t.Errorf("%s: %q, signed %v", host, status, signed)
+		}
+	}
+	mu.Lock()
+	resolved = nil
+	mu.Unlock()
+	// Refused by the name, so not resolved.
+	for _, target := range []string{
+		"printer.local:443", "metadata.google.internal:443", "a.localhost:443", "localhost:443", "machine:443",
+		"127.0.0.0x1:443", "127.0.0.1:443", "[::1]:443", addrB + ":443", "2130706433:443", hostB + ":80", strings.ToUpper(hostB) + ":443",
+	} {
+		if status, signed := connect(t, on.Path(), target); status != "403 Forbidden" || !signed {
+			t.Errorf("%s: %q, signed %v", target, status, signed)
+		}
+	}
+	if status, signed := connect(t, off.Path(), hostB+":443"); status != "403 Forbidden" || !signed {
+		t.Errorf("the agent without AnyName: %q, signed %v", status, signed)
+	}
+	mu.Lock()
+	if len(resolved) != 0 {
+		t.Errorf("resolved %q", resolved)
+	}
+	mu.Unlock()
+	if got := u.addresses(); len(got) != 2 {
+		t.Errorf("connected to %q", got)
+	}
+	stopOn()
+	stopOff()
+	// 20 refused connections in one minute, 10 lines of them and one count.
+	if lines := strings.Split(logOn.text(), "\n"); len(lines) != 2+10+1 || !strings.HasPrefix(lines[len(lines)-1], "refused-held count=10 ") {
+		t.Errorf("the journal: %q", lines)
+	}
+	if got := logOff.text(); !strings.HasPrefix(got, "refused reason=not-listed ") || !strings.HasSuffix(got, " host="+hostB) {
+		t.Errorf("the journal of the agent without AnyName: %q", got)
+	}
+}
+
+// TestHostNetworkRefused: an agent reaches no neighbour of the host, whether
+// its list names the host or AnyName lets it pass.
+func TestHostNetworkRefused(t *testing.T) {
+	u := newUpstream(t)
+	u.dialer.own = func() ([]netip.Prefix, error) { return nets("93.184.216.34/29"), nil }
+	u.dialer.lookup = func(context.Context, string) ([]netip.Addr, error) { return addrs("93.184.216.35"), nil }
+	for _, c := range []Config{{Hosts: []string{hostB}}, {Hosts: []string{hostA}, AnyName: true}} {
+		c.Folder, c.Signature, c.Log = privateFolder(t), testSignature, (&journal{}).add
+		a, err := listen(c, u.dialer, peerUID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		serve(t, a)
+		if status, signed := connect(t, a.Path(), hostB+":443"); status != "502 Bad Gateway" || !signed {
+			t.Errorf("AnyName %v: %q, signed %v", c.AnyName, status, signed)
+		}
+	}
+	if got := u.addresses(); len(got) != 0 {
+		t.Errorf("connected to %q", got)
+	}
+}
+
 func TestRefusesAnotherUser(t *testing.T) {
 	u, log := newUpstream(t), &journal{}
 	peer := func(net.Conn) (uint32, error) { return uint32(os.Geteuid()) + 1, nil }
@@ -500,6 +611,7 @@ func TestFolderAndConfigRefused(t *testing.T) {
 		"link":           {Folder: link, Hosts: []string{hostA}, Signature: testSignature, Log: log},
 		"missing folder": {Folder: filepath.Join(good, "none"), Hosts: []string{hostA}, Signature: testSignature, Log: log},
 		"no hosts":       {Folder: good, Signature: testSignature, Log: log},
+		"no hosts, any":  {Folder: good, AnyName: true, Signature: testSignature, Log: log},
 		"wildcard":       {Folder: good, Hosts: []string{"*.example.com"}, Signature: testSignature, Log: log},
 		"address":        {Folder: good, Hosts: []string{addrA}, Signature: testSignature, Log: log},
 		"no log":         {Folder: good, Hosts: []string{hostA}, Signature: testSignature},
