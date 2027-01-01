@@ -1,0 +1,251 @@
+package phoneapp
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"regexp"
+	"slices"
+	"strings"
+	"time"
+
+	"ataniq/internal/exchange/leadtext"
+	"ataniq/internal/localask"
+	"ataniq/internal/localjobs"
+)
+
+const (
+	maxResults = 10
+	maxStart   = 160 // characters of a text in a list
+	stopWait   = 20 * time.Second
+)
+
+var questionID = regexp.MustCompile(`^[0-9a-f]{32}$`)
+
+// part is a piece of agent text. Mark says that it stands for a character that
+// could not be shown as it is.
+type part struct {
+	Text string
+	Mark bool
+}
+
+// escape is what leadtext and localask write for such a character. A backslash
+// in such a text always begins one.
+var escape = regexp.MustCompile(`\\(?:x[0-9a-fA-F]{2}|u\{[0-9a-fA-F]+\}|.)`)
+
+func parts(line string) []part {
+	var list []part
+	done := 0
+	for _, m := range escape.FindAllStringIndex(line, -1) {
+		if m[0] > done {
+			list = append(list, part{Text: line[done:m[0]]})
+		}
+		list = append(list, part{line[m[0]:m[1]], true})
+		done = m[1]
+	}
+	if done < len(line) {
+		list = append(list, part{Text: line[done:]})
+	}
+	return list
+}
+
+// start is the beginning of a text for a list.
+func start(s string) string {
+	if r := []rune(s); len(r) > maxStart {
+		return string(r[:maxStart]) + "…"
+	}
+	return s
+}
+
+type questionRow struct {
+	ID, Agent, Tool, Start, Left string
+}
+
+type agentRow struct {
+	Name, Shown, State, Job string
+	Busy                    bool
+}
+
+type resultRow struct {
+	Agent, Outcome, When, Start string
+	Good                        bool
+	Lines                       []string // the whole text, if Start is not
+}
+
+type homeView struct {
+	Questions           []questionRow
+	Agents              []agentRow
+	Results             []resultRow
+	NoAgents, NoResults bool   // they could not be read
+	NoticeKey           string // empty without notices
+}
+
+func (a *App) home(w http.ResponseWriter, r *http.Request, _ session) {
+	now := a.cfg.Clock.Now()
+	var v homeView
+	for _, p := range a.cfg.Questions.List() {
+		row := questionRow{ID: p.ID, Agent: p.Agent, Tool: p.Tool, Left: left(p.Ends.Sub(now))}
+		if len(p.Fields) > 0 {
+			row.Start = start(strings.Join(p.Fields[0].Lines, " "))
+		}
+		v.Questions = append(v.Questions, row)
+	}
+	agents, err := a.cfg.Agents.List(r.Context())
+	if err != nil {
+		v.NoAgents = true
+		a.cfg.Log("the agents cannot be read: " + err.Error())
+	}
+	for _, g := range agents {
+		row := agentRow{Name: g.Name, Shown: leadtext.EscapeName(g.Name), State: "asleep", Busy: g.State != Asleep}
+		switch g.State {
+		case Running:
+			row.State = "running"
+		case Working:
+			row.State, row.Job = "working on a job", start(leadtext.Escape(g.Job))
+		}
+		v.Agents = append(v.Agents, row)
+	}
+	results, err := a.cfg.Agents.Results(r.Context())
+	if err != nil {
+		v.NoResults = true
+		a.cfg.Log("the results cannot be read: " + err.Error())
+	}
+	for _, res := range results[:min(len(results), maxResults)] {
+		v.Results = append(v.Results, newResultRow(res, now))
+	}
+	if a.push != nil {
+		v.NoticeKey = a.push.key
+	}
+	a.show(w, r, "home", view{Title: "Ataniq", Token: a.token(cookie(r, sessionCookie)), Data: v})
+}
+
+func newResultRow(res Result, now time.Time) resultRow {
+	text := strings.TrimSpace(res.Run.Text)
+	row := resultRow{
+		Agent: leadtext.EscapeName(res.Agent), Outcome: string(res.Run.Outcome),
+		Good: res.Run.Outcome == localjobs.Done, When: clock(res.Run.End, now),
+		Start: start(leadtext.Escape(strings.ReplaceAll(text, "\n", " "))),
+	}
+	if strings.Contains(text, "\n") || strings.HasSuffix(row.Start, "…") {
+		for line := range strings.SplitSeq(text, "\n") {
+			row.Lines = append(row.Lines, leadtext.Escape(line))
+		}
+	}
+	return row
+}
+
+func left(d time.Duration) string {
+	if d >= time.Hour {
+		return fmt.Sprintf("%d h left", d/time.Hour)
+	}
+	return fmt.Sprintf("%d min left", max(d, 0)/time.Minute)
+}
+
+// clock is t in the time zone of this machine, with the day if it is not today.
+func clock(t, now time.Time) string {
+	t, now = t.Local(), now.Local()
+	if t.Format(time.DateOnly) == now.Format(time.DateOnly) {
+		return t.Format("15:04")
+	}
+	return t.Format("Mon 2 Jan, 15:04")
+}
+
+type questionView struct {
+	localask.Pending
+	Until    string
+	NotShown bool   // some field is left out
+	Over     string // why there is nothing to answer
+}
+
+func (a *App) question(w http.ResponseWriter, r *http.Request, _ session) {
+	id := r.PathValue("id")
+	v := view{Title: "Question", Token: a.token(cookie(r, sessionCookie))}
+	list := a.cfg.Questions.List()
+	i := slices.IndexFunc(list, func(p localask.Pending) bool { return p.ID == id })
+	if i < 0 {
+		v.Data = questionView{Over: a.ended(id)}
+	} else {
+		v.Data = questionView{
+			Pending: list[i],
+			// Always with the day: text that changes at midnight would load the
+			// page again under the finger.
+			Until:    list[i].Ends.Local().Format("Mon 15:04"),
+			NotShown: slices.ContainsFunc(list[i].Fields, func(f localask.Field) bool { return f.NotShown > 0 }),
+		}
+	}
+	a.show(w, r, "question", v)
+}
+
+// ended says how a question ended.
+func (a *App) ended(id string) string {
+	history := a.cfg.Questions.History()
+	i := slices.IndexFunc(history, func(d localask.Decided) bool { return d.ID == id })
+	if i < 0 {
+		return "This question has ended. The agent took it back, or it is an old one."
+	}
+	d := history[i]
+	if d.Result == localask.TimedOut {
+		return "Nobody answered in time. That counts as no."
+	}
+	where := "on the computer"
+	if d.Who == Who {
+		where = "on the phone"
+	}
+	if d.Result == localask.Allowed {
+		return "This was allowed " + where + "."
+	}
+	return "The answer was no, given " + where + "."
+}
+
+func (a *App) answer(w http.ResponseWriter, r *http.Request, s session) {
+	id, word := r.PostForm.Get("id"), r.PostForm.Get("answer")
+	if !questionID.MatchString(id) || word != "allow" && word != "no" {
+		http.Error(w, "This form cannot be read.", http.StatusBadRequest)
+		return
+	}
+	if err := a.cfg.Questions.Answer(id, r.PostForm.Get("digest"), word == "allow", Who); err != nil {
+		// The page of the question says what became of it.
+		http.Redirect(w, r, "/question/"+id+"?done=not-taken", http.StatusSeeOther)
+		return
+	}
+	a.log(r, "the question %s got the answer %q from the passkey %s", id, word, s.key)
+	http.Redirect(w, r, "/?done="+word, http.StatusSeeOther)
+}
+
+// busyAgent returns the agent with this name if there is something to stop.
+func (a *App) busyAgent(ctx context.Context, name string) (agentRow, bool) {
+	agents, err := a.cfg.Agents.List(ctx)
+	if err != nil {
+		a.cfg.Log("the agents cannot be read: " + err.Error())
+	}
+	ok := slices.ContainsFunc(agents, func(g Agent) bool { return g.Name == name && g.State != Asleep })
+	return agentRow{Name: name, Shown: leadtext.EscapeName(name)}, ok
+}
+
+// stopPage asks again, because the list can move under the finger.
+func (a *App) stopPage(w http.ResponseWriter, r *http.Request, _ session) {
+	row, ok := a.busyAgent(r.Context(), r.URL.Query().Get("agent"))
+	if !ok {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	a.show(w, r, "stop", view{Title: "Stop", Token: a.token(cookie(r, sessionCookie)), Data: row})
+}
+
+func (a *App) stop(w http.ResponseWriter, r *http.Request, s session) {
+	ctx, cancel := context.WithTimeout(r.Context(), stopWait)
+	defer cancel()
+	row, ok := a.busyAgent(ctx, r.PostForm.Get("agent"))
+	if !ok {
+		http.Redirect(w, r, "/", http.StatusSeeOther)
+		return
+	}
+	done := "stopped"
+	if err := a.cfg.Agents.Stop(ctx, row.Name); err != nil {
+		done = "not-stopped"
+		a.log(r, "the agent %s could not be stopped: %v", row.Shown, err)
+	} else {
+		a.log(r, "the agent %s was stopped with the passkey %s", row.Shown, s.key)
+	}
+	http.Redirect(w, r, "/?done="+done, http.StatusSeeOther)
+}
