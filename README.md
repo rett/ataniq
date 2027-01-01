@@ -111,8 +111,9 @@ Ataniq on your distribution and report what fails, and read the
 
 To change code, start with [CONTRIBUTING.md](CONTRIBUTING.md). Agents that work
 on this repository follow [AGENTS.md](AGENTS.md). Run the check that covers your
-change while you work. Before a feature is merged, the whole offline suite runs
-once with `make suite`. Both guides say which checks exist and when to run them.
+change while you work, and `make quick` before a feature is merged. The whole
+offline suite, `make suite`, runs before a release. Both guides say which checks
+exist and when to run them.
 
 ## License
 

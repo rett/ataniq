@@ -13,6 +13,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"io/fs"
 	"os"
 	"os/exec"
 	"os/signal"
@@ -346,8 +347,8 @@ func TestSuiteQuick(t *testing.T) {
 	}
 	path := os.Getenv("PATH")
 	lines := suiteMakeDry(t, path, "quick")
-	if len(lines) != 3 || lines[0] != suiteDoctorLine {
-		t.Fatalf("make quick runs %q, want doctor and two go tests", lines)
+	if len(lines) != 4 || lines[0] != suiteDoctorLine {
+		t.Fatalf("make quick runs %q, want doctor and three go tests", lines)
 	}
 	test := "sh scripts/go-tool.sh test -timeout=" + suiteTimeout + " "
 	expr, ok := strings.CutPrefix(lines[1], test+"./tests/ -run ")
@@ -381,8 +382,38 @@ func TestSuiteQuick(t *testing.T) {
 	if len(code) == 0 || at < 0 {
 		t.Fatalf("the group code names %q, make test-patched runs %q", code, patched)
 	}
-	if want := test + strings.Join(append(code, tail[at:]...), " "); lines[2] != want {
-		t.Errorf("make quick runs %q third, want %q", lines[2], want)
+	if want := test + strings.Join(append(code, tail[at:]...), " "); lines[3] != want {
+		t.Errorf("make quick runs %q last, want %q", lines[3], want)
+	}
+
+	// The cache does not see what a go command started by a test reads, so
+	// every package of code with such a test is run without it.
+	fresh, ok := strings.CutPrefix(lines[2], strings.Replace(test, "test ", "test -count=1 ", 1))
+	if !ok {
+		t.Fatalf("make quick runs %q third, want a run with -count=1", lines[2])
+	}
+	goCommand := regexp.MustCompile(`exec\.Command(Context)?\((ctx, )?"go"`)
+	var want []string
+	for _, pattern := range code {
+		top := strings.TrimSuffix(pattern, "/...")
+		err := filepath.WalkDir(filepath.Join(root(t), top), func(name string, d fs.DirEntry, err error) error {
+			if err != nil || d.IsDir() || !strings.HasSuffix(name, "_test.go") {
+				return err
+			}
+			if goCommand.MatchString(readFile(t, name)) {
+				dir, err := filepath.Rel(root(t), filepath.Dir(name))
+				want = append(want, "./"+dir+"/")
+				return err
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	slices.Sort(want)
+	if got := strings.Fields(fresh); !slices.Equal(got, slices.Compact(want)) {
+		t.Errorf("make quick runs %q without the cache, want the packages whose tests start go: %q", got, want)
 	}
 
 	for _, name := range []string{".github/workflows/test.yml", "scripts/suite.sh"} {

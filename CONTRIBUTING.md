@@ -18,10 +18,10 @@ The branching model is git-flow, as its author described it.
 
   | Change | Before the merge into `develop` |
   | --- | --- |
-  | Documents, changelog, comments or tests only | `make quick` and a short review, which may be that of the next feature |
-  | Anything else | `make quick` and one review of the finished feature. Push the feature when the review starts, so that CI runs every test beside it. The merge does not wait for CI. |
+  | Documents, changelog, comments or tests only | `make quick`, each changed test and a short review, which may be that of the next feature |
+  | Anything else | `make quick` and one review of the finished feature. When the review starts, push the feature and start CI on it (`gh workflow run test.yml --ref BRANCH`, since a push to a feature branch starts no run), so that every test runs beside the review. The merge does not wait for the result. |
   | Code for approvals, the sandbox, sign-in, signing or secrets | The same, with up to three reviews, and the merge waits until CI has passed on that commit |
-  | A release | The full suite and CI, both passed on the release branch |
+  | A release | `make suite` and CI, both passed on the release branch |
 
   After a rejection the next review reads only the fix. Scan for secrets before every push. Never waive a failed check. When CI fails on `develop`, repair it before anything else: no release and no deployment until it passes.
 - The full offline suite is `make test` (untagged, including patched packages). It prints nothing until `./tests/` has ended, which takes several minutes. Then run `make test-canary`, `make test-ownerchannel` and `make test-devlaunch`, in that order. The owner-channel target checks the owner tag alone and paired with canary. The dev launch target tests its tag alone. `make suite` runs the same tests on one machine in groups and never takes a result from Go's test cache: `./tests/` in three groups and the other packages in one, and beside them `make test-patched` and the three tagged targets one after another. It prints each group's output, result and time, and fails if a group fails or did not run. `make suite GROUP=NAME` runs one group, and `sh scripts/suite.sh --list` prints the groups and their commands. CI keeps its four jobs. The make targets among the groups read the whole repository while the tests run, so a test must not make, change or remove a file in the checkout (scripts/suite.sh names the one exception): it works in a temporary folder.
