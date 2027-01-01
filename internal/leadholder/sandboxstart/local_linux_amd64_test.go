@@ -391,6 +391,25 @@ func TestRunLocal(t *testing.T) {
 	assertNothingOpen(t, w.world)
 }
 
+// TestLocalCommandLines shows the two command lines that a start can have.
+func TestLocalCommandLines(t *testing.T) {
+	program := profile.AgentInside + "/bin/stand-in"
+	for word, want := range map[string][]string{"": {"--", program}, "--continue": {"--", program, "--continue"}} {
+		w := newLocalWorld(t)
+		w.cfg.Continue = word
+		st, err := w.start()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if argv := st.Plan.Argv; !slices.Equal(argv[len(argv)-len(want):], want) {
+			t.Errorf("%q: the plan is %q, want it to end with %q", word, argv, want)
+		}
+		if st.ProfileDigest != w.cfg.ProfileDigest {
+			t.Errorf("%q: the profile digest is %s", word, st.ProfileDigest)
+		}
+	}
+}
+
 // TestRunLocalAgain starts an agent that ran before: the folder is checked and
 // the client is hashed again, and the mount points are not made again.
 func TestRunLocalAgain(t *testing.T) {
@@ -829,8 +848,18 @@ func TestLocalConfigRefused(t *testing.T) {
 		"another hidden folder": func(c *LocalConfig) { c.Profile.NeverMounted = c.Profile.NeverMounted[1:] },
 		"another setting":       func(c *LocalConfig) { c.Env = nil },
 		"no program":            func(c *LocalConfig) { c.Argv = nil },
-		"a program elsewhere":   func(c *LocalConfig) { c.Argv = []string{"/usr/bin/sh"} },
-		"a render gate":         func(c *LocalConfig) { c.Inputs.Sources.RenderGateDir = c.Inputs.StateRoot + "/gate" },
+		"a word of its own":     func(c *LocalConfig) { c.Argv = append(c.Argv, "--continue") },
+		"another flag as well": func(c *LocalConfig) {
+			c.Argv, c.Continue = append(c.Argv, "--other"), "--continue"
+		},
+		"a word that is no flag": func(c *LocalConfig) { c.Continue = "continue" },
+		"a flag with a value":    func(c *LocalConfig) { c.Continue = "--continue=x" },
+		"two words in one":       func(c *LocalConfig) { c.Continue = "--continue --other" },
+		"a second line":          func(c *LocalConfig) { c.Continue = "--continue\n" },
+		"the end of the flags":   func(c *LocalConfig) { c.Continue = "--" },
+		"a short flag":           func(c *LocalConfig) { c.Continue = "-c" },
+		"a program elsewhere":    func(c *LocalConfig) { c.Argv = []string{"/usr/bin/sh"} },
+		"a render gate":          func(c *LocalConfig) { c.Inputs.Sources.RenderGateDir = c.Inputs.StateRoot + "/gate" },
 		"a way out of the client": func(c *LocalConfig) {
 			c.Argv = []string{profile.AgentInside + "/../../usr/bin/sh"}
 		},
