@@ -107,7 +107,11 @@ func standIn(argv []string) int {
 		return 93
 	}
 	if o.Hang {
-		os.WriteFile(filepath.Join(filepath.Dir(argv[0]), "hanging"), []byte(strconv.Itoa(os.Getpid())), 0o600)
+		// The test kills this process once the file is there, so it appears whole.
+		name := filepath.Join(filepath.Dir(argv[0]), "hanging")
+		if os.WriteFile(name+".new", []byte(strconv.Itoa(os.Getpid())), 0o600) != nil || os.Rename(name+".new", name) != nil {
+			os.Exit(1)
+		}
 		select {}
 	}
 	b, err = os.ReadFile(filepath.Join(filepath.Dir(sock), "bound", "spec", profile.SpecFileName))
