@@ -633,6 +633,10 @@ func packageUnitsLeftAlone(t *testing.T, bin, dir string) {
 	if err := sys.Stop(jobsTimer); err == nil {
 		t.Error("a call that the stand-in does not know is no error")
 	}
+	t.Setenv("HOME", dir)
+	if got, err := sys.Getenv("HOME"); got != dir || err != nil {
+		t.Errorf("the HOME of systemd is %q (%v), want %q", got, err, dir)
+	}
 	b, err := os.ReadFile(filepath.Join(stubs, "turned"))
 	if want := "enable " + jobsTimer + "\ndisable " + jobsTimer + "\ndisable " + phone + "\n"; string(b) != want {
 		t.Errorf("it wrote down %q (%v), want %q", b, err, want)

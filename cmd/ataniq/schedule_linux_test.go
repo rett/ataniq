@@ -250,6 +250,58 @@ func TestScheduleInAnotherStateFolder(t *testing.T) {
 	lacks(t, s.out, "by itself")
 }
 
+// The folder of the timer's service can have jobs that this command does not see. So
+// the last job of another folder does not turn the timer off.
+func TestLastJobOfAnotherStateFolder(t *testing.T) {
+	const left = "ataniq-jobs.timer is left as it is, because "
+	for name, c := range map[string]struct {
+		change  func(m *machine)
+		on      bool
+		add     string // what a new job says of the timer, if anything
+		removed string // and what the last one says when it goes
+	}{
+		"the usual folders":            {func(*machine) {}, false, "", ""},
+		"the usual folder by its name": {func(m *machine) { m.env["XDG_STATE_HOME"] = m.base + "/h/.local/state/" }, false, "", ""},
+		"another HOME": {func(m *machine) { m.managerEnv["HOME"] = "/other" }, true,
+			"will not start by itself, because HOME in this shell is not that of your systemd, which looks for jobs in /other/.local/state.\n",
+			left + "it looks for jobs in another folder, /other/.local/state.\n"},
+		"another HOME with the same state folder": {func(m *machine) {
+			m.managerEnv["HOME"], m.managerEnv["XDG_STATE_HOME"] = "/other", m.base+"/h/.local/state"
+		}, false, "", ""},
+		"another XDG_STATE_HOME": {func(m *machine) { m.env["XDG_STATE_HOME"] = m.base + "/state" }, true,
+			"will not start by itself yet, because XDG_STATE_HOME", left + "it looks for jobs in another folder, "},
+		"another XDG_STATE_HOME of systemd": {func(m *machine) { m.managerEnv["XDG_STATE_HOME"] = "/state" }, true,
+			"will not start by itself yet, because XDG_STATE_HOME", left + "it looks for jobs in another folder, /state.\n"},
+		"a systemd without HOME": {func(m *machine) { delete(m.managerEnv, "HOME") }, true, "",
+			left + "your systemd does not say where it looks for jobs (it has no HOME).\n"},
+		"a systemd that does not say it": {func(m *machine) { m.getenvErr = errors.New("no\nbus") }, true, "",
+			left + "your systemd does not say where it looks for jobs (no?bus).\n"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := newMachine(t)
+			c.change(m)
+			m.ok("new", "notes", m.base+"/h/notes")
+			last := func(command, out string) {
+				t.Helper()
+				if m.timerOn != c.on {
+					t.Errorf("%s: the timer is on: %v, want %v", command, m.timerOn, c.on)
+				}
+				if has(t, out, c.removed); c.removed == "" {
+					lacks(t, out, jobsTimer)
+				}
+			}
+			id, s := m.add("every hour", "x")
+			if has(t, s.out, c.add); c.add == "" {
+				lacks(t, s.out, "by itself")
+			}
+			last("schedule", m.ok("schedule", "notes", "remove", id).out)
+			m.add("every hour", "x")
+			m.typed = "notes\n"
+			last("remove", m.ok("remove", "notes").out)
+		})
+	}
+}
+
 func TestScheduleRefusals(t *testing.T) {
 	m := made(t)
 	m.refused([]string{"schedule", "other"}, `no agent "other"`, "ataniq list")

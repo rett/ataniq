@@ -275,5 +275,5 @@ func TestAgentInstructionPersonsAgents(t *testing.T) {
 	requirePhrases(t, instructionRow(t, "ataniq`, `ataniq-holder --local`, `ataniq-egress`, `ataniq-phone"),
 		"Tests without `ATANIQ_E2E`. | A person. The lead may run a throwaway agent that holds no login or key, also with jobs, "+
 			"a throwaway phone service with folders of its own",
-		"No agent reads or changes a person's agent, its key or jobs, answers its questions or pairs a phone with a person's service.")
+		"No agent reads or changes a person's agent, its key or jobs, answers its questions, pairs a phone with a person's service or stops `ataniq-jobs.timer` or `ataniq-phone.service`.")
 }

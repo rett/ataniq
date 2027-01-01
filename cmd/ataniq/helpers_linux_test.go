@@ -126,6 +126,7 @@ type machine struct {
 	noRunner       bool // the unit of a job starts, and its program does nothing
 	noTimer        bool // the timer for the jobs is not installed
 	timerErr       error
+	getenvErr      error
 
 	mu      sync.Mutex
 	units   map[string]*process
@@ -182,6 +183,7 @@ func newMachine(t *testing.T) *machine {
 		},
 	}
 	m.env = map[string]string{"HOME": base + "/h", "XDG_RUNTIME_DIR": base + "/r", "PATH": base + "/bin"}
+	m.managerEnv = map[string]string{"HOME": base + "/h"}
 	for _, d := range []string{"h/notes", "r", "bin", "tools"} {
 		if err := os.MkdirAll(base+"/"+d, 0o700); err != nil {
 			t.Fatal(err)
@@ -392,7 +394,9 @@ func (m *machine) turn(timer string, on bool) error {
 }
 
 // Getenv is the environment that systemd gives.
-func (m *machine) Getenv(name string) (string, error) { return m.managerEnv[name], m.systemdErr }
+func (m *machine) Getenv(name string) (string, error) {
+	return m.managerEnv[name], errors.Join(m.systemdErr, m.getenvErr)
+}
 
 func flagOf(argv []string, name string) string {
 	if i := slices.Index(argv, name); i >= 0 && i+1 < len(argv) {

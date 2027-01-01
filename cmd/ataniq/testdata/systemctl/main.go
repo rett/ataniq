@@ -2,7 +2,9 @@
 // the end-to-end test, and only for calls about the units that the package installs
 // for a user: that user can be the one who runs the test. It says that they are
 // there, and writes down who was turned on or off in the file "turned" beside itself.
-// Every other call goes to the real program, which E2E_SYSTEMCTL names.
+// It also says that the user's systemd has the HOME of the command, so that the timer
+// is the one of the test's agents. Every other call goes to the real program, which
+// E2E_SYSTEMCTL names.
 package main
 
 import (
@@ -18,6 +20,10 @@ import (
 
 func main() {
 	args := os.Args[1:]
+	if slices.Contains(args, "show-environment") {
+		fmt.Println("HOME=" + os.Getenv("HOME"))
+		return
+	}
 	i := slices.IndexFunc(args, func(a string) bool {
 		return strings.HasPrefix(a, "ataniq-jobs.") || strings.HasPrefix(a, "ataniq-phone.")
 	})
