@@ -20,7 +20,7 @@ import (
 const (
 	recordVersion  = 1
 	newFile        = "record.new" // in agents: a file that is not in its place yet
-	maxRecordBytes = 16 << 10
+	maxRecordBytes = 64 << 10     // room for the longest folder and the most websites
 	maxNameLen     = 31
 	// lockWait is how long a New waits for another one, which may be copying
 	// the client.
@@ -148,10 +148,11 @@ type record struct {
 	ClientVersion string `json:"client_version"`
 	ClientSHA256  string `json:"client_sha256"`
 	ProfileDigest string `json:"profile_digest"`
+	Access        Access `json:"access,omitzero"`
 
 	// Revision is the revision of the Ataniq that wrote the files, and Files the
 	// SHA-256 of each file by its path below the agent's State. A file has more
-	// than one while a Renew is under way.
+	// than one while a Renew or a SetAccess is under way.
 	Revision int                 `json:"revision,omitempty"`
 	Files    map[string][]string `json:"files,omitempty"`
 	// Seal is the SHA-256 of the record without it. It finds damage, and does not
@@ -171,7 +172,14 @@ func (r record) sealed() record {
 	return r
 }
 
-// unfinished says that a Renew was ended before its last step.
+func checkSeal(t *tree, r record) error {
+	if r.sealed().Seal != r.Seal {
+		return refuse(nil, "the record %s of the agent %q cannot be used: it is not what Ataniq wrote", t.abs(recordFile(r.Name)), r.Name)
+	}
+	return nil
+}
+
+// unfinished says that a Renew or a SetAccess was ended before its last step.
 func (r record) unfinished() bool {
 	for _, digests := range r.Files {
 		if len(digests) > 1 {
@@ -210,6 +218,9 @@ func (s *Store) readRecord(t *tree, name string) (record, error) {
 	if err == nil && (r.Version != recordVersion || r.Name != name || !bytes.Equal(r.bytes(), data)) {
 		err = errors.New("it is not what Ataniq wrote")
 	}
+	if err == nil {
+		err = r.Access.Check()
+	}
 	if err != nil {
 		return record{}, refuse(err, "the record %s of the agent %q cannot be used: %v", t.abs(recordFile(name)), name, err)
 	}
@@ -219,6 +230,7 @@ func (s *Store) readRecord(t *tree, name string) (record, error) {
 // Entry is one agent in a list. When Problem is set, only the Name is known.
 type Entry struct {
 	Name, Folder, ClientVersion string
+	Access                      Access
 	Problem                     error
 }
 
@@ -254,7 +266,7 @@ func (s *Store) list(t *tree) ([]Entry, error) {
 		if errors.Is(err, ErrNoAgent) {
 			continue // it went away after the names were read
 		}
-		out = append(out, Entry{Name: name, Folder: r.Folder, ClientVersion: r.ClientVersion, Problem: err})
+		out = append(out, Entry{Name: name, Folder: r.Folder, ClientVersion: r.ClientVersion, Access: r.Access, Problem: err})
 	}
 	return out, nil
 }

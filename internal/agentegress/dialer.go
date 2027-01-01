@@ -12,7 +12,8 @@ import (
 	"time"
 )
 
-// ErrNotPublic refuses an address that is not public or is the host's own.
+// ErrNotPublic refuses an address that is not public, is the host's own or is
+// in one of the host's own networks.
 var ErrNotPublic = errors.New("agentegress: the address is not a public one")
 
 // nonPublic are the special-purpose ranges of IANA's registries. It holds the
@@ -61,23 +62,28 @@ var nonPublic = func() []netip.Prefix {
 	return out
 }()
 
+// azureHost is where Azure serves its platform to a virtual machine. It lies in
+// a public range, so no registry of special ranges has it.
+var azureHost = netip.MustParseAddr("168.63.129.16")
+
 // public tells whether a is a global unicast address outside every
-// special-purpose range.
+// special-purpose range and no cloud's metadata address.
 func public(a netip.Addr) bool {
 	a = a.Unmap()
-	if !a.IsGlobalUnicast() || a.Zone() != "" {
+	if !a.IsGlobalUnicast() || a.Zone() != "" || a == azureHost {
 		return false
 	}
 	return !slices.ContainsFunc(nonPublic, func(p netip.Prefix) bool { return p.Contains(a) })
 }
 
 // Dialer connects to a host name through the host's ordinary resolver, and
-// only when every address of the name is public and none is the host's own.
+// only when every address of the name is public and none is the host's own or
+// in one of its networks.
 // It keeps no list of names: that is the proxy's part.
 type Dialer struct {
 	// Tests replace these.
 	lookup  func(ctx context.Context, name string) ([]netip.Addr, error)
-	own     func() ([]netip.Addr, error)
+	own     func() ([]netip.Prefix, error)
 	connect func(ctx context.Context, network, address string) (net.Conn, error)
 }
 
@@ -146,8 +152,29 @@ func (d *Dialer) attempt(ctx context.Context, left int, address string) (net.Con
 	return d.connect(ctx, "tcp", address)
 }
 
-// check refuses an address that is not public and one of the host's own
-// interfaces, and every address when those cannot be read.
+// homeBits is the length of the IPv6 network that counts as the host's own
+// around a public address of it. A home gets up to a /48 and may use several
+// /64 in it, and a DHCPv6 address often has the mask /128, so the mask alone
+// does not show the neighbours.
+const homeBits = 48
+
+// ownNetwork is the network that is refused for p, an address of the host with
+// its mask. A mask of zero bits counts as the address alone, since it would
+// refuse everything.
+func ownNetwork(p netip.Prefix) netip.Prefix {
+	a, bits := p.Addr(), p.Bits()
+	if bits == 0 {
+		bits = a.BitLen()
+	}
+	if a.Is6() && public(a) {
+		bits = min(bits, homeBits)
+	}
+	return netip.PrefixFrom(a, bits)
+}
+
+// check refuses an address that is not public, one of the host's own
+// interfaces and one in their networks, and every address when those cannot
+// be read.
 func (d *Dialer) check(a netip.Addr) error {
 	if !public(a) {
 		return fmt.Errorf("%w: %s", ErrNotPublic, a)
@@ -156,8 +183,12 @@ func (d *Dialer) check(a netip.Addr) error {
 	if err != nil {
 		return fmt.Errorf("%w: the host's own addresses cannot be read: %v", ErrNotPublic, err)
 	}
-	if slices.Contains(own, a.Unmap()) {
+	ip := a.Unmap()
+	if slices.ContainsFunc(own, func(p netip.Prefix) bool { return p.Addr() == ip }) {
 		return fmt.Errorf("%w: %s is the host's own", ErrNotPublic, a)
+	}
+	if slices.ContainsFunc(own, func(p netip.Prefix) bool { return ownNetwork(p).Contains(ip) }) {
+		return fmt.Errorf("%w: %s is in the host's own network", ErrNotPublic, a)
 	}
 	return nil
 }
@@ -175,19 +206,31 @@ func (d *Dialer) control(network, address string, _ syscall.RawConn) error {
 	return d.check(ap.Addr())
 }
 
-// ownAddresses are the addresses of the host's interfaces.
-func ownAddresses() ([]netip.Addr, error) {
+// ownAddresses are the addresses of the host's interfaces with their masks.
+func ownAddresses() ([]netip.Prefix, error) {
 	addrs, err := net.InterfaceAddrs()
 	if err != nil {
 		return nil, err
 	}
-	var out []netip.Addr
+	return prefixes(addrs)
+}
+
+// prefixes fails on an address or mask that it cannot read, since leaving it
+// out would open that network.
+func prefixes(addrs []net.Addr) ([]netip.Prefix, error) {
+	var out []netip.Prefix
 	for _, a := range addrs {
-		if n, ok := a.(*net.IPNet); ok {
-			if ip, ok := netip.AddrFromSlice(n.IP); ok {
-				out = append(out, ip.Unmap())
-			}
+		n, ok := a.(*net.IPNet)
+		if !ok {
+			return nil, fmt.Errorf("%v is not an address with a mask", a)
 		}
+		ip, _ := netip.AddrFromSlice(n.IP)
+		ip = ip.Unmap()
+		ones, bits := n.Mask.Size()
+		if bits == 0 || bits != ip.BitLen() {
+			return nil, fmt.Errorf("the address %v has the mask %v", n.IP, n.Mask)
+		}
+		out = append(out, netip.PrefixFrom(ip, ones))
 	}
 	return out, nil
 }

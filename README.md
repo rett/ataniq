@@ -32,9 +32,10 @@ ataniq open notes
 
 A last line of `apt` about a download "performed unsandboxed" is harmless. The
 agent `notes` works in the new folder `~/ataniq/notes`. It sees none of your
-other files, and reaches only its provider on the network. You install its
-client, Claude Code, yourself. The [guide](docs/one-machine.md) says what else
-you need, what the sandbox does not promise, and how to stop and remove an agent.
+other files, and reaches only its provider on the network until you allow it more.
+You install its client, Claude Code, yourself. The [guide](docs/one-machine.md)
+says what else you need, how to let an agent use the web, what the sandbox does
+not promise, and how to stop and remove an agent.
 
 On another distribution with systemd 254 and bubblewrap, build it as described
 below, but with `make local-package` as the last step. The command is then
@@ -74,7 +75,8 @@ approvals, `?` for help and `q` to quit. The
 | An agent in a sandbox on your own computer, under your own account | Yes, with the steps above. New, and not audited |
 | Agents under accounts of their own, with approval on the phone | Only in a development build, on a machine set aside for it |
 | Work other than software | Yes, with files in the agent's folder. The guided project setup on the phone can hand on only software plans |
-| Web access and outside services, allowed for each agent separately | Planned. Off for every agent today |
+| Web access, allowed for each agent separately | Yes, for an agent on your own computer. Off until you allow it |
+| Outside services, such as mail or a calendar, allowed for each agent separately | Planned. Off for every agent today |
 | Several machines working together | Planned |
 | Other AI providers | Planned. The development build has run one provider's agent |
 
@@ -83,9 +85,11 @@ approvals, `?` for help and `q` to quit. The
 
 What comes next, in the planned order:
 
-1. Web access for each agent.
-2. Approval on the phone without a domain of your own.
-3. The console with your real projects: start, watch, write, stop, approve.
+1. Approval on the phone without a domain of your own.
+2. The console with your real projects: start, watch, write, stop, approve.
+
+Outside services for each agent are planned too, but have no place in this order
+yet.
 
 ## How it is meant to work
 
@@ -111,8 +115,9 @@ Ataniq on your distribution and report what fails, and read the
 
 To change code, start with [CONTRIBUTING.md](CONTRIBUTING.md). Agents that work
 on this repository follow [AGENTS.md](AGENTS.md). Run the check that covers your
-change while you work. Before a feature is merged, the whole offline suite runs
-once with `make suite`. Both guides say which checks exist and when to run them.
+change while you work, and `make quick` before a feature is merged. The whole
+offline suite, `make suite`, runs before a release. Both guides say which checks
+exist and when to run them.
 
 ## License
 

@@ -29,6 +29,11 @@
 // The record also says whether the folder had a .git, and which. [Store.RenewGit]
 // fits an agent to one that came, went or was made anew.
 //
+// It says too what the agent may reach besides its provider: nothing, unless
+// [Store.SetAccess] was called. The client's settings and the agent's instructions
+// follow from that, and the profile digest with them. The network helper reads it
+// with [Store.Access], and [Access.Digest] tells the helper which one was meant.
+//
 // [Store.Remove] deletes an agent, and never the folder that it works in. After it
 // and after a Renew, copies of the client that no record names are deleted.
 //
@@ -42,11 +47,16 @@
 // [Agent.CheckFolder] before the mount points are prepared and before every
 // start, because the user can change the folder in between.
 //
+// [Store.HasConversation] says whether the client can go on with a conversation.
+// The starter asks once for each start and tells the holder only yes or no.
+// [Agent.CommandLine] has the two forms of the command line.
+//
 // # The client
 //
 // client.json holds what is the provider's: the name of the program, its usual
-// places and its managed settings. No Go file of core may name a provider. The settings turn
-// off web tools, connectors, remote control, updates and telemetry. They
+// places, its managed settings, its rules for the web, and how it goes on with its
+// last conversation. No Go file of core may name a provider. The settings turn off connectors, remote control, updates and
+// telemetry, and the web tools that the agent's [Access] does not allow. They
 // restrict none of the client's ways to sign in, because the provider's terms
 // forbid that. Ataniq copies the client unchanged.
 //

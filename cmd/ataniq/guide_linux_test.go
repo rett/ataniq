@@ -68,8 +68,8 @@ func oneLine(s string) string { return strings.Join(strings.Fields(s), " ") }
 
 func TestGuideIsShort(t *testing.T) {
 	g := readGuide(t)
-	if n := len(strings.Fields(g.text)); n >= 1200 {
-		t.Errorf("the guide has %d words, want fewer than 1200", n)
+	if n := len(strings.Fields(g.text)); n >= 1350 {
+		t.Errorf("the guide has %d words, want fewer than 1350", n)
 	}
 	if want := "in version " + builtInPin + " or newer."; !strings.Contains(oneLine(g.text), want) {
 		t.Errorf("the guide does not say %q", want)
@@ -77,7 +77,7 @@ func TestGuideIsShort(t *testing.T) {
 }
 
 // The commands of the guide run in their order on one machine. At the end one of
-// its two agents is deleted.
+// its agents is deleted.
 func TestGuideCommands(t *testing.T) {
 	g := readGuide(t)
 	m := newMachine(t)
@@ -125,6 +125,31 @@ func TestGuideCommands(t *testing.T) {
 	}
 	m.ok("new", "notes")
 	has(t, m.ok("open", "notes").out, "The first time, sign in")
+}
+
+// guideAccess is what a change of the access begins with in the guide.
+const guideAccess = "ataniq access notes "
+
+// The guide names each kind of change of the access. They run in the order of the
+// guide, so the website is added to an agent with the web on.
+func TestGuideAccess(t *testing.T) {
+	m := made(t)
+	m.ok("access", "notes", "web", "on") // or else the first one, off, would change nothing
+	var got []string
+	for _, span := range readGuide(t).spans {
+		if words, ok := strings.CutPrefix(span, guideAccess); ok {
+			m.ok(strings.Fields(span)[1:]...)
+			access := m.agent("notes").Access
+			got = append(got, strings.TrimSpace(words+": "+access.Web+" "+strings.Join(access.Sites, " ")))
+		}
+	}
+	want := []string{
+		"web off:", "web search: search", "web on: on",
+		"add example.org: on example.org", "remove example.org: on",
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the changes of the guide make\n%q, want\n%q", got, want)
+	}
 }
 
 // guideMessages makes the program say every message that the guide quotes, each
@@ -263,13 +288,15 @@ func TestGuideWords(t *testing.T) {
 		stateCrashed, stateGone, stateRefused, stateDamaged, stateNotKnown,
 	}
 	names := []string{
-		"ataniq", "notes", "bubblewrap", "su", "sudo", "PATH", "XDG_STATE_HOME", "ataniq/local",
+		"ataniq", "notes", "bubblewrap", "XDG_STATE_HOME", "ataniq/local",
 		"~/ataniq/notes", ".git/config", ".git/hooks", "git status", "git clone --no-local",
-		"loginctl disable-linger", "/logout", "sudo apt remove ataniq",
+		"loginctl disable-linger", "/logout", "/resume", "sudo apt remove ataniq",
+		"example.org", "www.example.org",
 		`Ctrl+\`, "q", "?", "PgUp", "Esc", "Shift", // TestEndToEndParts and the console's tests press them
 	}
 	for _, span := range readGuide(t).spans {
-		command := strings.HasPrefix(span, "ataniq ") && strings.Contains(usageText, strings.Replace(span, "notes", "NAME", 1))
+		command := strings.HasPrefix(span, "ataniq ") && strings.Contains(usageText, strings.Replace(span, "notes", "NAME", 1)) ||
+			strings.HasPrefix(span, guideAccess) // TestGuideAccess runs them
 		if !command && !slices.Contains(states, span) && !slices.Contains(names, span) {
 			t.Errorf("the guide has %q in backticks, which is no command and no state", span)
 		}

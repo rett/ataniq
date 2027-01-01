@@ -38,5 +38,14 @@
     "requiredMinimumVersion": "@VERSION@",
     "syncClaudeAiPlugins": false,
     "syncClaudeAiSkills": false
+  },
+  "web": {
+    "search": ["WebSearch"],
+    "on": ["WebFetch", "WebSearch"]
+  },
+  "site": "WebFetch(domain:@SITE@)",
+  "continue": {
+    "word": "--continue",
+    "stored": "projects/*/*.jsonl"
   }
 }

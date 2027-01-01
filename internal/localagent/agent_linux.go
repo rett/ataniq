@@ -42,6 +42,7 @@ type Tools struct {
 type Agent struct {
 	Name   string
 	Folder string // the user's folder it works in
+	Access Access // what it may reach; a running one can still have another: see SetAccess
 
 	// State holds inputs.json, and has room for the epoch and the locks.
 	State string
@@ -58,9 +59,11 @@ type Agent struct {
 	// Inputs is what inputs.json holds. The next three are what the holder adds
 	// to it.
 	Inputs        sandboxstart.Inputs
-	Argv          []string
+	Argv          []string // without Continue: see CommandLine
 	Env           []profile.EnvVar
 	ProfileDigest string
+	// Continue is the client's word for going on with its last conversation.
+	Continue string
 
 	// Profile is the sandbox profile of the agent: that of Inputs, but with the
 	// user's folder as the workspace, which inputs.json cannot say.
@@ -86,8 +89,8 @@ func (s *Store) given(r record) (map[string][]byte, error) {
 		return nil, err
 	}
 	return map[string][]byte{
-		"settings.json":   s.client.settings(r.ClientVersion),
-		"instructions.md": []byte(instructions),
+		"settings.json":   s.client.settingsFor(r.ClientVersion, r.Access),
+		"instructions.md": []byte(r.Access.instructions()),
 		"git/config":      []byte("[user]\n\tname = " + r.Name + "\n\temail = " + r.Name + "@invalid\n"),
 		"filter.bpf":      filter,
 	}, nil
@@ -103,7 +106,7 @@ func sum(b []byte) string {
 func (s *Store) places(r record) Agent {
 	l := layout(s.state, r.Name)
 	return Agent{
-		Name: r.Name, Folder: r.Folder,
+		Name: r.Name, Folder: r.Folder, Access: r.Access,
 		State: path.Join(s.state, "agents", r.Name), HolderState: l.Holder(),
 		Runtime:       sandboxstart.RuntimeFolder(s.runtimeRoot(), l.Role),
 		Egress:        path.Join(s.runtime, "egress", r.Name),
@@ -130,6 +133,7 @@ func (s *Store) agent(r record, files map[string][]byte, tools Tools) (Agent, er
 		never = append(never, s.home+"/"+rt.ConfigDirName())
 	}
 	a.Argv = []string{profile.AgentInside + "/bin/" + s.client.Program}
+	a.Continue = s.client.Continue.Word
 	a.Env = s.client.env()
 	a.Inputs = sandboxstart.Inputs{
 		Version: sandboxstart.InputsVersion,
@@ -207,17 +211,28 @@ func (s *Store) profile(a Agent, git bool) (profile.Inputs, error) {
 	return p, p.Validate()
 }
 
-// compose is all that this version of Ataniq writes for an agent: the record, and
-// the files by their path below the agent's State.
+// compose is write for an agent that reaches its provider only, with the .git that
+// is in the folder now.
 func (s *Store) compose(name, folder string, git bool, client pin, tools Tools) (Agent, record, map[string][]byte, error) {
+	return s.write(chosen(name, folder, git, client, Access{}), tools)
+}
+
+// chosen is a record with what does not follow from anything else.
+func chosen(name, folder string, git bool, client pin, access Access) record {
 	r := record{
-		Version: recordVersion, Name: name, Folder: folder, Git: git,
+		Name: name, Folder: folder, Git: git, Access: access,
 		ClientVersion: client.version, ClientSHA256: client.sha256,
-		Revision: s.revision, Files: map[string][]string{},
 	}
 	if git {
 		r.GitID = gitID(folder)
 	}
+	return r
+}
+
+// write is all that this version of Ataniq writes for an agent: the record r with
+// what follows from it, and the files by their path below the agent's State.
+func (s *Store) write(r record, tools Tools) (Agent, record, map[string][]byte, error) {
+	r.Version, r.Revision, r.Files = recordVersion, s.revision, map[string][]string{}
 	files, err := s.given(r)
 	if err != nil {
 		return Agent{}, record{}, nil, err

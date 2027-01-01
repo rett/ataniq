@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"debug/elf"
 	"encoding/binary"
@@ -23,6 +24,8 @@ import (
 
 	"ataniq/internal/holderctl"
 	"ataniq/internal/leadholder/wire"
+	"ataniq/internal/leadsandbox/sandboxnet"
+	"ataniq/internal/localagent"
 )
 
 // The programs of the end-to-end test. They are the real ones, built from this
@@ -204,7 +207,7 @@ func standinAnswers(t *testing.T, bin, dir string) {
 		t.Fatal(err)
 	}
 	w := openWindow(t, t, []string{"HTTPS_PROXY=http://" + proxy.Addr().String(), "SSL_CERT_FILE=" + ca},
-		"/usr/bin/env", "-C", work, filepath.Join(bin, standin))
+		"/usr/bin/env", "-C", work, filepath.Join(bin, standin), "--one", "two")
 	id := standinID(t, w, answerLimit)
 	for _, tc := range []struct{ question, want string }{
 		{"id", id},
@@ -212,6 +215,10 @@ func standinAnswers(t *testing.T, bin, dir string) {
 		{"write note.txt two words", "written"},
 		{"write no/note.txt two words", "failed: no such file or directory"},
 		{"look note.txt", "it is there"},
+		{"folder deep/er", "made"},
+		{"write deep/er/note.txt two words", "written"},
+		{"folder note.txt/er", "failed: not a directory"},
+		{"arguments", `["--one" "two"]`},
 		{"look " + dir + "/nothing", "failed: no such file or directory"},
 		{"connect tcp " + proxy.Addr().String(), "connected"},
 		{"connect unix " + dir + "/nothing", "failed: no such file or directory"},
@@ -219,6 +226,7 @@ func standinAnswers(t *testing.T, bin, dir string) {
 		{"vsock", ""},
 		{"tunnel example.com:443", "tunnel and TLS handshake done"},
 		{"tunnel refused.invalid:443", "the proxy refused with 403"},
+		{"tunnel closed.invalid:443", "the connection was closed without an answer"},
 		{"dance", "not a question"},
 	} {
 		if got := w.ask(t, answerLimit, tc.question); !strings.HasPrefix(got, tc.want) {
@@ -233,11 +241,15 @@ func standinAnswers(t *testing.T, bin, dir string) {
 	w.close(t)
 }
 
-// smallProxy opens a tunnel to site for example.com and refuses all else.
+// smallProxy opens a tunnel to site for example.com, gives closed.invalid no
+// answer and refuses all else.
 func smallProxy(c net.Conn, site string) {
 	defer c.Close()
 	r := bufio.NewReader(c)
 	req, err := http.ReadRequest(r)
+	if err == nil && req.Host == "closed.invalid:443" {
+		return
+	}
 	if err != nil || req.Host != "example.com:443" {
 		io.WriteString(c, "HTTP/1.1 403 Forbidden\r\n\r\n")
 		return
@@ -257,7 +269,7 @@ func deadProxyIsDead(t *testing.T, bin, dir string) {
 	if err := os.MkdirAll(folder, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.Command(filepath.Join(bin, deadProxy), "x")
+	cmd := exec.Command(filepath.Join(bin, deadProxy), "x", localagent.Access{}.Digest())
 	cmd.Env = []string{"XDG_RUNTIME_DIR=" + dir}
 	if err := cmd.Start(); err != nil {
 		t.Fatal(err)
@@ -275,6 +287,19 @@ func deadProxyIsDead(t *testing.T, bin, dir string) {
 	conn.SetDeadline(time.Now().Add(answerLimit))
 	if n, err := conn.Read(make([]byte, 1)); n != 0 || err != io.EOF {
 		t.Errorf("it gave %d bytes and %v, want an end and nothing before it", n, err)
+	}
+	policy, err := sandboxnet.LookupPolicy(sandboxnet.PolicyProviderSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), answerLimit)
+	defer cancel()
+	head, err := askTunnel(ctx, folder+"/egress.sock", policy.TunnelHosts()[0]+":443")
+	if err == nil {
+		err = policy.CheckProxyAnswer(head, 403)
+	}
+	if err != nil {
+		t.Errorf("asked for the provider: %v", err)
 	}
 }
 

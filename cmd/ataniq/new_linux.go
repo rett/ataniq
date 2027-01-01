@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -16,7 +17,14 @@ const (
 	consoleProgram = "ataniq-console"
 )
 
-func (a *app) newAgent(name, folder string) error {
+// notReady lists what the machine lacks. It is the one error of several lines: in
+// any other a line break comes from a name on the disk.
+type notReady string
+
+func (e notReady) Error() string { return string(e) }
+
+// newAgent makes an agent, and then gives it the level web.
+func (a *app) newAgent(ctx context.Context, name, folder, web string) error {
 	if err := localagent.CheckName(name); err != nil {
 		return err
 	}
@@ -25,7 +33,7 @@ func (a *app) newAgent(name, folder string) error {
 		// When nothing else is missing, New finds the client itself. It can ask the
 		// program for its version, and this cannot.
 		if err := a.store.CheckClient(); err != nil {
-			missing = append(missing, "the client that the agent runs, which you install yourself.\n   "+err.Error())
+			missing = append(missing, "the client that the agent runs, which you install yourself.\n   "+visible(err.Error(), ""))
 		}
 		var b strings.Builder
 		b.WriteString("this computer is not ready for an agent yet, and nothing was made. What is missing:\n")
@@ -33,7 +41,7 @@ func (a *app) newAgent(name, folder string) error {
 			fmt.Fprintf(&b, "\n%d. %s\n", i+1, m)
 		}
 		b.WriteString("\nThen run the same command again.")
-		return errors.New(b.String())
+		return notReady(b.String())
 	}
 	ag, err := a.store.New(name, folder, tools)
 	if errors.Is(err, localagent.ErrExists) {
@@ -62,8 +70,27 @@ Before you start it:
 `, ag.Name, printable(ag.Folder), ag.Inputs.Runtime, ag.ClientVersion,
 		printable(ag.Inputs.Sources.AgentInstall), printable(a.store.ClientFrom()), ag.ClientSHA256)
 	a.untested(ag)
+	if web != localagent.WebOff {
+		c := change{"web", web}
+		changed, _, err := a.changeAccess(ctx, name, c)
+		if err != nil {
+			return a.madeOnly(name, web, err)
+		}
+		fmt.Fprintln(a.out)
+		a.sayChange(changed, c)
+	}
 	fmt.Fprintf(a.out, "\nStart it with:  ataniq open %s\n", ag.Name)
 	return nil
+}
+
+// madeOnly is the error of a new agent whose web could not be set as the user wants.
+func (a *app) madeOnly(name, web string, err error) error {
+	again := fmt.Sprintf("ataniq access %s web %s", name, web)
+	now, unread := a.store.Access(name)
+	if unread != nil || now.Web != localagent.WebOff {
+		return fmt.Errorf("the agent %q is made, but the change for the web did not come to its end: %w. To end it: %s", name, err, again)
+	}
+	return fmt.Errorf("the agent %q is made, with the web off, because the change for the web failed: %w. To try that again: %s. To use the agent as it is: ataniq open %s", name, err, again, name)
 }
 
 // prerequisites finds the programs of a start and names all that the machine

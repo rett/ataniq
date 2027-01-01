@@ -1093,12 +1093,12 @@ func (t *deskTerminal) loop(out terminalOutput, sigs <-chan os.Signal, keys <-ch
 				}
 				painted = nil // retry the flush before dispatching or acknowledging
 			default:
-				return err
+				return nil // the terminal is gone, as when a write or the reader fails
 			}
 		}
 		var dwell <-chan time.Time
 		if remaining, quit, err := t.checkDwell(); err != nil {
-			return err
+			return nil // the terminal is gone here too
 		} else if quit != nil && quit == s.generation {
 			return nil
 		} else if remaining > 0 {

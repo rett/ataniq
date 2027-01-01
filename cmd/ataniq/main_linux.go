@@ -5,6 +5,10 @@
 //	ataniq-egress-NAME  the agent's one way to the network
 //	ataniq-agent-NAME   the holder, which starts the sandbox with the agent
 //
+// Both take what the agent may reach from its record when they start. So a change
+// by "ataniq access" holds the lock that a start holds, stops nothing, and counts
+// from the next start.
+//
 // Package localagent has all that is on the disk, and package holderctl the
 // conversation with the holder.
 package main
@@ -17,6 +21,7 @@ import (
 	"os"
 	"os/signal"
 	"path"
+	"strings"
 	"syscall"
 	"time"
 
@@ -39,6 +44,10 @@ const usageText = `Ataniq runs an AI agent on this computer, locked into one fol
   ataniq new NAME [FOLDER]   make an agent that may work in FOLDER, which must
                              exist (without FOLDER: in a new one, ~/ataniq/NAME)
   ataniq open NAME           start the agent if it is not running, and show it
+  ataniq open NAME --fresh   start it with a new conversation, not the last one
+  ataniq access NAME         show what the agent may reach on the web
+  ataniq access NAME web off|search|on   let it search, or open every website
+  ataniq access NAME add|remove SITE     let it open one website, or no longer
   ataniq stop NAME           stop the agent; its files stay
   ataniq remove NAME         delete the agent and its sign-in, not its FOLDER
   ataniq list                show your agents and what each is doing
@@ -47,19 +56,19 @@ const usageText = `Ataniq runs an AI agent on this computer, locked into one fol
 Example:  ataniq new notes      then      ataniq open notes
 
 NAME is up to 31 of the characters a-z, 0-9 and -, and begins with a letter.
-Closing the window leaves the agent running. The first time, you sign in to
-the agent's client on its own screen.
+Closing the window leaves the agent running. You sign in there the first time.
 
-The agent sees its folder and none of your other files, and reaches only its
-provider's servers. Treat the files it leaves like a download, and run no git
-command in its folder. Nobody outside the project has audited the sandbox.
-Ataniq is not made by the provider of the client.
+The agent sees its folder and none of your other files. It reaches only its
+provider's servers, unless you allow more: see above, or new --web search|on.
+Treat its files like a download, and run no git command in its folder. Nobody
+outside the project has audited the sandbox. The provider did not make Ataniq.
 `
 
 // limits are the waits of the command. Tests shorten them.
 type limits struct {
 	lock   time.Duration // for another command on the same agent: longer than a whole start
 	egress time.Duration // for the socket of the network helper
+	refuse time.Duration // for all that the network helper is asked before a start
 	start  time.Duration // for the holder: longer than the time limit of the sandbox's checks
 	answer time.Duration // for a holder that runs and does not answer
 	stop   time.Duration // for a holder that was asked to stop
@@ -67,7 +76,7 @@ type limits struct {
 }
 
 var realLimits = limits{
-	lock: 150 * time.Second, egress: 10 * time.Second, start: 90 * time.Second,
+	lock: 150 * time.Second, egress: 10 * time.Second, refuse: 5 * time.Second, start: 90 * time.Second,
 	answer: 10 * time.Second, stop: 15 * time.Second, poll: 100 * time.Millisecond,
 }
 
@@ -118,7 +127,12 @@ func (a *app) run(ctx context.Context, args []string) int {
 		fmt.Fprintf(a.errout, "ataniq: %s\n\n%s", usage, usageText)
 		return exitUsage
 	}
-	fmt.Fprintf(a.errout, "ataniq: %s\n", visible(err.Error(), "\n"))
+	keep := ""
+	var list notReady
+	if errors.As(err, &list) {
+		keep = "\n"
+	}
+	fmt.Fprintf(a.errout, "ataniq: %s\n", visible(err.Error(), keep))
 	return exitFail
 }
 
@@ -134,10 +148,27 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 		}
 	}
 	least, most, wrong := 1, 1, usageError(`"`+verb+`" needs one agent's name`)
+	web, fresh := localagent.WebOff, false
+	var c change
+	var err error
 	switch verb {
 	case "new":
+		if rest, web, err = newOptions(rest); err != nil {
+			return err
+		}
 		most, wrong = 2, `"new" needs a name for the agent and, if you like, one folder`
-	case "open", "stop", "remove":
+	case "access":
+		if len(rest) > 0 {
+			if c, err = accessChange(rest[1:]); err != nil {
+				return err
+			}
+			most = len(rest)
+		}
+	case "open":
+		if rest, fresh, err = openOptions(rest); err != nil {
+			return err
+		}
+	case "stop", "remove":
 	case "list", "version", "--version":
 		least, most, wrong = 0, 0, `"list" and "version" take nothing after them`
 	default:
@@ -153,7 +184,6 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 	if a.uid == 0 {
 		return errors.New("Ataniq does not run as root: use it from your own account, without sudo")
 	}
-	var err error
 	if a.store, err = localagent.Open(a.getenv); err != nil {
 		return err
 	}
@@ -174,9 +204,11 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 				folder = path.Join(here, folder)
 			}
 		}
-		return a.newAgent(rest[0], folder)
+		return a.newAgent(ctx, rest[0], folder, web)
+	case "access":
+		return a.access(ctx, rest[0], c)
 	case "open":
-		return a.open(ctx, rest[0])
+		return a.open(ctx, rest[0], fresh)
 	case "stop":
 		return a.stop(ctx, rest[0])
 	case "remove":
@@ -185,11 +217,57 @@ func (a *app) dispatch(ctx context.Context, args []string) error {
 	return a.list()
 }
 
-// load is the store's Load, with the next step for a name that no agent has.
-func (a *app) load(name string) (localagent.Agent, error) {
-	ag, err := a.store.Load(name)
+// openOptions takes the option out of the words after "open".
+func openOptions(words []string) (names []string, fresh bool, err error) {
+	for _, word := range words {
+		switch {
+		case !strings.HasPrefix(word, "-"):
+			names = append(names, word)
+		case word != "--fresh":
+			return nil, false, usageError(`"open" has no option but --fresh`)
+		case fresh:
+			return nil, false, usageError("--fresh is there twice")
+		default:
+			fresh = true
+		}
+	}
+	return names, fresh, nil
+}
+
+// newOptions takes the options out of the words after "new".
+func newOptions(words []string) (names []string, web string, err error) {
+	given := false
+	for i := 0; i < len(words); i++ {
+		option, level, joined := strings.Cut(words[i], "=")
+		switch {
+		case !strings.HasPrefix(option, "-"):
+			names = append(names, words[i])
+			continue
+		case option != "--web":
+			return nil, "", usageError(`"new" has no option but --web. Put ./ before a folder whose name begins with -`)
+		case given:
+			return nil, "", usageError("--web is there twice")
+		case !joined && i+1 < len(words):
+			i++
+			level = words[i]
+		}
+		if web, given = webLevel(level); !given {
+			return nil, "", usageError("--web needs one of the words search and on")
+		}
+	}
+	return names, web, nil
+}
+
+// noAgent adds the next step to a refusal of a name that no agent has.
+func noAgent(err error, name string) error {
 	if errors.Is(err, localagent.ErrNoAgent) {
 		err = fmt.Errorf("%w. See yours with: ataniq list. Make this one with: ataniq new %s", err, name)
 	}
-	return ag, err
+	return err
+}
+
+// load is the store's Load, with the next step for a name that no agent has.
+func (a *app) load(name string) (localagent.Agent, error) {
+	ag, err := a.store.Load(name)
+	return ag, noAgent(err, name)
 }

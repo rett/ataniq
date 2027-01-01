@@ -843,6 +843,41 @@ func TestDeskKeyClockSamplePrecedesRead(t *testing.T) {
 	}
 }
 
+// hangsUp is a terminal that goes away as soon as it has shown the first screen:
+// after that write and before the paint reads the waiting input. What turns the
+// screen on goes through WriteString and is not counted.
+type hangsUp struct {
+	*os.File
+	master *os.File
+	writes int
+}
+
+func (h *hangsUp) Write(b []byte) (int, error) {
+	n, err := h.File.Write(b)
+	if h.writes++; h.writes == 1 {
+		h.master.Close()
+	}
+	return n, err
+}
+
+// A terminal that goes away ends the session without an error, at whatever moment.
+func TestDeskHangupDuringPaint(t *testing.T) {
+	master, tty := openPty(t)
+	restore, err := makeRaw(tty)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer restore()
+	terminal := deskTerminal{ticks: make(chan time.Time)}
+	terminal.keyboard(tty)
+	out := &hangsUp{File: tty, master: master}
+	end := time.AfterFunc(10*time.Second, func() { panic("the session goes on without its terminal") })
+	defer end.Stop()
+	if err := terminal.loop(out, nil, nil, nil, nil, nil); err != nil || out.writes == 0 {
+		t.Errorf("the session ends with %v after %d writes, want no error", err, out.writes)
+	}
+}
+
 func TestDeskPaintUnderContinuousInput(t *testing.T) {
 	master, tty := openPty(t)
 	newSink(master)

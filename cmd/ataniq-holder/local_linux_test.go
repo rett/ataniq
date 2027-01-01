@@ -85,6 +85,10 @@ func standIn(argv []string) int {
 	if err := diesWithParent(); err != nil {
 		return 90
 	}
+	args, err := json.Marshal(argv)
+	if err != nil || os.WriteFile(filepath.Join(filepath.Dir(argv[0]), "argv.json"), args, 0o600) != nil {
+		return 89
+	}
 	var o standInOrders
 	b, err := os.ReadFile(filepath.Join(filepath.Dir(argv[0]), "orders.json"))
 	if err != nil || json.Unmarshal(b, &o) != nil {
@@ -103,7 +107,11 @@ func standIn(argv []string) int {
 		return 93
 	}
 	if o.Hang {
-		os.WriteFile(filepath.Join(filepath.Dir(argv[0]), "hanging"), []byte(strconv.Itoa(os.Getpid())), 0o600)
+		// The test kills this process once the file is there, so it appears whole.
+		name := filepath.Join(filepath.Dir(argv[0]), "hanging")
+		if os.WriteFile(name+".new", []byte(strconv.Itoa(os.Getpid())), 0o600) != nil || os.Rename(name+".new", name) != nil {
+			os.Exit(1)
+		}
 		select {}
 	}
 	b, err = os.ReadFile(filepath.Join(filepath.Dir(sock), "bound", "spec", profile.SpecFileName))
@@ -137,8 +145,8 @@ func standIn(argv []string) int {
 		return 97
 	}
 	conn.Close()
-	args, env := fakeagent.Command(o.Script)
-	syscall.Exec(args[0], args, env)
+	agent, env := fakeagent.Command(o.Script)
+	syscall.Exec(agent[0], agent, env)
 	return 98
 }
 
@@ -339,13 +347,13 @@ type localHolder struct {
 	done chan struct{}
 }
 
-func (w *localWorld) start(epoch uint64) *localHolder {
+func (w *localWorld) start(epoch uint64, more ...string) *localHolder {
 	w.t.Helper()
 	exe, err := os.Executable()
 	if err != nil {
 		w.t.Fatal(err)
 	}
-	return w.launch(exec.Command(exe, localArgs(epoch)...), localBaseEnv+"="+w.base)
+	return w.launch(exec.Command(exe, append(localArgs(epoch), more...)...), localBaseEnv+"="+w.base)
 }
 
 func (w *localWorld) launch(cmd *exec.Cmd, env ...string) *localHolder {
@@ -464,6 +472,7 @@ func TestLocal(t *testing.T) {
 	bins := buildLocalBins(t)
 	for name, test := range map[string]func(*testing.T, *localWorld){
 		"start and stop":      localStartStop,
+		"command lines":       localCommandLines,
 		"stop signal":         localStopSignal,
 		"signal in the start": localSignalInStart,
 		"crash":               localCrash,
@@ -542,6 +551,36 @@ func localStartStop(t *testing.T, w *localWorld) {
 	}
 	if !gone(pid) {
 		t.Error("the agent still runs")
+	}
+}
+
+// localCommandLines starts the agent in both ways. The sandbox gets the client alone
+// or with the word of client.json, whatever the agent has in its folders.
+func localCommandLines(t *testing.T, w *localWorld) {
+	for i, c := range []struct {
+		more []string
+		goOn bool
+	}{{nil, false}, {[]string{"--continue"}, true}, {nil, false}} {
+		os.Remove(w.pid)
+		epoch := uint64(i + 1)
+		h := w.start(epoch, c.more...)
+		w.ready(h, epoch)
+		var argv []string
+		b, err := os.ReadFile(w.base + "/tools/argv.json")
+		if err == nil {
+			err = json.Unmarshal(b, &argv)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := append([]string{"--"}, w.agent.CommandLine(c.goOn)...)
+		if len(want) != 2+len(c.more) || len(argv) < len(want) || !slices.Equal(argv[len(argv)-len(want):], want) {
+			t.Errorf("%q: the sandbox starts %q, want it to end with %q", c.more, argv, want)
+		}
+		if err := w.ctl.Stop(epoch); err != nil {
+			t.Fatal(err)
+		}
+		h.wait()
 	}
 }
 
@@ -788,6 +827,10 @@ func TestLocalCommandLine(t *testing.T) {
 		"a command":        {append(slices.Clone(good), "--", "/bin/true"), only},
 		"a word":           {append(slices.Clone(good), "word"), only},
 		"twice":            {append([]string{"--local", "x"}, good...), "--local was given twice"},
+		"going on twice":   {append([]string{"--continue", "--continue"}, good...), "--continue was given twice"},
+		"going on, or not": {append([]string{"--continue=false"}, good...), only},
+		"another word":     {append([]string{"--continue=--other"}, good...), only},
+		"a conversation":   {append(slices.Clone(good), "--continue", "one"), only},
 		"a bad name":       {with(1, "../x"), "cannot be the name of an agent"},
 		"no name":          {with(1, ""), "cannot be the name of an agent"},
 		"epoch 0":          {with(3, "0"), "--epoch"},

@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
+	"net"
 	"os"
 	"path"
 	"regexp"
@@ -12,7 +14,10 @@ import (
 	"testing"
 	"time"
 
+	"ataniq/internal/agentegress"
 	"ataniq/internal/leadholder/buildid"
+	"ataniq/internal/leadsandbox/sandboxnet"
+	"ataniq/internal/localagent"
 )
 
 var both = []string{"ataniq-agent-notes.service", "ataniq-egress-notes.service"}
@@ -35,8 +40,8 @@ func TestOpen(t *testing.T) {
 	ag := m.agent("notes")
 
 	egress := m.started[0]
-	if !slices.Equal(egress.Argv, []string{"/usr/lib/ataniq/ataniq-egress", "notes"}) ||
-		!slices.Equal(egress.Env, []string{"XDG_RUNTIME_DIR=" + m.base + "/r"}) ||
+	if !slices.Equal(egress.Argv, []string{"/usr/lib/ataniq/ataniq-egress", "notes", localagent.Access{}.Digest()}) ||
+		!slices.Equal(egress.Env, []string{"XDG_RUNTIME_DIR=" + m.base + "/r", "HOME=" + m.base + "/h", "XDG_STATE_HOME=", "XDG_CONFIG_HOME="}) ||
 		!slices.Contains(egress.Properties, "Restart=on-failure") || !slices.Contains(egress.Properties, "KeyringMode=private") {
 		t.Errorf("the network helper is %+v", egress)
 	}
@@ -76,6 +81,50 @@ func TestOpenWithTheShellsFolders(t *testing.T) {
 	m.ok("open", "notes")
 	if got := m.stateOf("notes"); got != stateOpen {
 		t.Errorf("the state is %q", got)
+	}
+}
+
+// The network helper follows no link in the path of its runtime folder.
+func TestOpenWithALinkToTheRuntimeFolder(t *testing.T) {
+	m := newMachine(t)
+	if err := os.Symlink("r", m.base+"/l"); err != nil {
+		t.Fatal(err)
+	}
+	m.env["XDG_RUNTIME_DIR"] = m.base + "/l"
+	m.ok("new", "notes", m.base+"/h/notes")
+	m.ok("open", "notes")
+	if env := m.started[0].Env; !slices.Contains(env, "XDG_RUNTIME_DIR="+m.base+"/r") {
+		t.Errorf("the network helper gets %q", env)
+	}
+}
+
+func (m *machine) setAccess(name string, access localagent.Access) {
+	m.t.Helper()
+	s, err := localagent.Open(func(n string) string { return m.env[n] })
+	if err == nil {
+		_, err = s.SetAccess(name, access)
+	}
+	if err != nil {
+		m.t.Fatal(err)
+	}
+}
+
+// Another command changes the access while open waits for the lock. The helper of
+// this machine refuses a digest that is not the record's, which the holder reads.
+func TestOpenStartsWithTheAccessOfTheRecord(t *testing.T) {
+	m := made(t)
+	for _, access := range []localagent.Access{{Web: localagent.WebSearch}, {Sites: []string{"example.org"}}, {Web: localagent.WebOn}, {}} {
+		m.beforeLock = func() { m.setAccess("notes", access) }
+		m.started, m.asked = nil, nil
+		m.ok("open", "notes")
+		if !slices.Equal(m.asked, outside(access)) {
+			t.Errorf("%+v: the network helper was asked for %q", access, m.asked)
+		}
+		if got := m.started[0].Argv[2]; got != access.Digest() {
+			t.Errorf("%+v: the network helper gets %s", access, got)
+		}
+		m.beforeLock = nil
+		m.ok("stop", "notes")
 	}
 }
 
@@ -206,6 +255,145 @@ func TestFailedStart(t *testing.T) {
 				t.Errorf("the next start has the last words of this one: %q, %v", b, err)
 			}
 		})
+	}
+}
+
+// A network helper that does not keep to the access is found before the holder starts.
+func TestHelperThatIsNotRight(t *testing.T) {
+	const (
+		loose  = "its network helper does not keep to the agent's access: it did not refuse "
+		silent = "its network helper does not show that it keeps to the agent's access: it gave no answer when it was asked for 10.0.0.1:443"
+	)
+	// but refuses all but one place.
+	but := func(open, answer string) func(net.Conn, string) {
+		return func(c net.Conn, place string) {
+			if place == open {
+				io.WriteString(c, answer)
+				return
+			}
+			io.WriteString(c, helperAnswer(t, 403))
+		}
+	}
+	all := func(answer string) func(net.Conn, string) {
+		return func(c net.Conn, _ string) { io.WriteString(c, answer) }
+	}
+	sites := []string{"ataniq-must-refuse-1.example.com", "example.org"}
+	ok := helperAnswer(t, 200)
+	for name, tc := range map[string]struct {
+		access localagent.Access
+		helper func(net.Conn, string)
+		words  string
+	}{
+		"open":               {localagent.Access{}, all(ok), loose + "10.0.0.1:443"},
+		"every public name":  {localagent.Access{}, but("ataniq-must-refuse-1.example.com:443", ok), loose + "ataniq-must-refuse-1.example.com:443"},
+		"... with a search":  {localagent.Access{Web: localagent.WebSearch}, but("ataniq-must-refuse-1.example.com:443", ok), loose + "ataniq-must-refuse-1"},
+		"... with websites":  {localagent.Access{Sites: sites}, but("ataniq-must-refuse-2.example.com:443", ok), loose + "ataniq-must-refuse-2"},
+		"... that is gone":   {localagent.Access{}, but("ataniq-must-refuse-1.example.com:443", helperAnswer(t, 502)), loose + "ataniq-must-refuse-1"},
+		"this computer":      {localagent.Access{Web: localagent.WebOn}, but("localhost:443", ok), loose + "localhost:443"},
+		"the local network":  {localagent.Access{Web: localagent.WebOn}, but("10.0.0.1:443", ok), loose + "10.0.0.1:443"},
+		"no signature":       {localagent.Access{}, all("HTTP/1.1 403 X\r\n\r\n"), loose},
+		"another signature":  {localagent.Access{}, all("HTTP/1.1 403 X\r\nAtaniq-Egress: other\r\n\r\n"), loose},
+		"an end":             {localagent.Access{}, all(""), silent},
+		"half an answer":     {localagent.Access{}, all(ok[:20]), silent},
+		"a very long answer": {localagent.Access{}, all("HTTP/1.1 403 " + strings.Repeat("x", 9000)), silent},
+		"silence":            {localagent.Access{}, func(c net.Conn, _ string) { io.Copy(io.Discard, c) }, silent},
+	} {
+		t.Run(name, func(t *testing.T) {
+			m := made(t)
+			m.setAccess("notes", tc.access)
+			m.helper = tc.helper
+			if name == "silence" {
+				m.lim.refuse = 50 * time.Millisecond
+			}
+			s := m.refused([]string{"open", "notes"}, tc.words, `"notes" did not start, because`,
+				"journalctl --user -n 5 -u ataniq-egress-notes.service", "nothing of it is left running")
+			if strings.Count(s.errout, "\n") != 1 {
+				t.Errorf("the refusal is not one line:\n%s", s.errout)
+			}
+			if got := m.startedNames(); !slices.Equal(got, both[1:]) {
+				t.Errorf("started %v, want the network helper alone", got)
+			}
+			if got := m.running(); len(got) != 0 {
+				t.Errorf("%v still run", got)
+			}
+			m.helper = nil
+			m.ok("open", "notes")
+			if got := m.units[both[0]].epoch; got != 1 {
+				t.Errorf("the next start has the epoch %d, want 1", got)
+			}
+		})
+	}
+}
+
+func TestHelperInterrupted(t *testing.T) {
+	m := made(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	m.helper = func(c net.Conn, _ string) {
+		cancel()
+		io.Copy(io.Discard, c)
+	}
+	m.isRefusal(m.runCtx(ctx, "open", "notes"), "you interrupted it", "nothing of it is left running")
+	if got := m.startedNames(); !slices.Equal(got, both[1:]) {
+		t.Errorf("started %v, want the network helper alone", got)
+	}
+}
+
+// The real proxy gives the right answers at every level, and dials for none: its log
+// has a refusal for each place that it was asked for.
+func TestRealHelperPasses(t *testing.T) {
+	policy, err := sandboxnet.LookupPolicy(sandboxnet.PolicyProviderSocket)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sites := []string{"ataniq-must-refuse-1.example.com", "ataniq-must-refuse-2.example.com", "example.org"}
+	for _, tc := range []struct {
+		access localagent.Access
+		asked  []string
+	}{
+		{localagent.Access{}, []string{"ataniq-must-refuse-1.example.com"}},
+		{localagent.Access{Web: localagent.WebSearch}, []string{"ataniq-must-refuse-1.example.com"}},
+		{localagent.Access{Sites: sites}, []string{"ataniq-must-refuse-3.example.com"}},
+		{localagent.Access{Web: localagent.WebOn}, nil},
+		{localagent.Access{Web: localagent.WebOn, Sites: sites}, nil},
+	} {
+		dir, err := os.MkdirTemp("", "at") // which has the mode 0700
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer os.RemoveAll(dir)
+		var lines []string
+		helper, err := agentegress.Listen(agentegress.Config{
+			Folder: dir, Hosts: append(policy.TunnelHosts(), tc.access.Sites...), AnyName: tc.access.Web == localagent.WebOn,
+			Signature: policy.EgressSignature(), Log: func(line string) { lines = append(lines, line) },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		ctx, cancel := context.WithCancel(context.Background())
+		served := make(chan error)
+		go func() { served <- helper.Serve(ctx) }()
+		ag := localagent.Agent{Name: "notes", Access: tc.access, Egress: dir}
+		ag.Profile.Network = sandboxnet.PolicyProviderSocket
+		if err := newMachine(t).app(nil, nil).askHelper(context.Background(), ag); err != nil {
+			t.Errorf("%+v: %v", tc.access, err)
+		}
+		cancel()
+		if err := <-served; err != nil {
+			t.Error(err)
+		}
+		var names []string
+		for _, line := range lines {
+			if !strings.HasPrefix(line, "refused reason=") {
+				t.Errorf("%+v: the helper did more than to refuse: %s", tc.access, line)
+			}
+			if _, name, _ := strings.Cut(line, " host="); strings.HasSuffix(name, ".example.com") {
+				names = append(names, name)
+			}
+		}
+		if len(lines) != 2+len(tc.asked) || !slices.Equal(names, tc.asked) {
+			t.Errorf("%+v: the log is %q", tc.access, lines)
+		}
 	}
 }
 

@@ -1,7 +1,12 @@
 // Command ataniq-egress is the one way out of an agent whose sandbox has no
-// network device. It serves internal/agentegress for one agent, with the hosts
-// and the signature of the network policy provider-socket/1, until a signal
-// ends it. No argument, file or variable adds a host.
+// network device. It serves internal/agentegress for one agent until a signal
+// ends it: the hosts of the network policy provider-socket/1, and what the
+// agent's record says that it may reach besides.
+//
+// The digest on the command line adds nothing. It says which access was meant
+// when the agent was started. A running agent's client keeps the settings of its
+// start, so a helper that is started again after the access was changed refuses,
+// and the agent has no network until it is stopped and opened again.
 package main
 
 import (
@@ -13,12 +18,14 @@ import (
 	"os/signal"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"syscall"
 
 	"golang.org/x/sys/unix"
 
 	"ataniq/internal/agentegress"
 	"ataniq/internal/leadsandbox/sandboxnet"
+	"ataniq/internal/localagent"
 )
 
 const (
@@ -32,15 +39,20 @@ const (
 var version = "0.0.0-dev"
 
 const usageText = `Usage:
-  ataniq-egress NAME
+  ataniq-egress NAME ACCESS
   ataniq-egress --help
   ataniq-egress --version
 
 ataniq-egress lets the agent NAME, whose sandbox has no network device, reach
-the hosts of its provider and nothing else. The hosts are built in; no option,
-file or variable adds one. The command "ataniq" starts it.
+the hosts of its provider, which are built in, and what the agent's record says
+besides: nothing, some websites by name, or every public website. No option or
+variable adds a host. The command "ataniq" starts it.
 
-NAME is 1 to 31 characters of a-z, 0-9 and -, starting with a letter.
+NAME is 1 to 31 characters of a-z, 0-9 and -, starting with a letter and not
+ending with -. ACCESS is the SHA-256, in hex, that stands for what the agent was
+started to reach. When the record says something else by now, the command refuses:
+stop the agent and open it again. It finds the record as "ataniq" does, by HOME
+and XDG_STATE_HOME.
 
 The socket is $XDG_RUNTIME_DIR/ataniq/egress/NAME/egress.sock, in a folder that
 only you can open. SIGTERM or SIGINT ends the command and removes the socket.
@@ -54,7 +66,7 @@ Exit status: 0 ended by a signal, 1 refused or failed, 2 wrong usage.
 `
 
 // The $ of this package matches only the end of the text.
-var validName = regexp.MustCompile(`^[a-z][a-z0-9-]{0,30}$`)
+var digestForm = regexp.MustCompile(`^[0-9a-f]{64}$`)
 
 // process is what the command reads of its process, so that a test can give it
 // other values.
@@ -74,20 +86,21 @@ func main() {
 }
 
 func run(ctx context.Context, args []string, p process) int {
-	if len(args) != 1 {
-		return usageError(p, "give one argument, the agent's name")
-	}
-	switch name := args[0]; {
-	case name == "--help":
+	switch {
+	case slices.Equal(args, []string{"--help"}):
 		fmt.Fprint(p.out, usageText)
 		return exitOK
-	case name == "--version":
+	case slices.Equal(args, []string{"--version"}):
 		fmt.Fprintf(p.out, "ataniq-egress %s\n", version)
 		return exitOK
-	case !validName.MatchString(name):
-		return usageError(p, "the argument is not an agent's name")
+	case len(args) != 2:
+		return usageError(p, "give two arguments, the agent's name and the digest of its access")
+	case localagent.CheckName(args[0]) != nil:
+		return usageError(p, "the first argument is not an agent's name")
+	case !digestForm.MatchString(args[1]):
+		return usageError(p, "the second argument is not the digest of an access")
 	default:
-		if err := serve(ctx, name, p); err != nil {
+		if err := serve(ctx, args[0], args[1], p); err != nil {
 			fmt.Fprintf(p.errout, "ataniq-egress: %v\n", err)
 			return exitFail
 		}
@@ -101,7 +114,7 @@ func usageError(p process, text string) int {
 	return exitUsage
 }
 
-func serve(ctx context.Context, name string, p process) error {
+func serve(ctx context.Context, name, digest string, p process) error {
 	if p.uid == 0 {
 		return errors.New("refused: it does not run as root; start it as the user whose agent it serves")
 	}
@@ -109,14 +122,23 @@ func serve(ctx context.Context, name string, p process) error {
 	if err != nil {
 		return err
 	}
+	access, err := accessOf(name, digest, p.getenv)
+	if err != nil {
+		return fmt.Errorf("refused: %w", err)
+	}
+	hosts, anyName := reach(policy, access)
 	folder, err := makeFolder(p.getenv("XDG_RUNTIME_DIR"), name, p.uid)
 	if err != nil {
 		return fmt.Errorf("refused: %w", err)
 	}
 	log := func(line string) { fmt.Fprintf(p.errout, "ataniq-egress: %s\n", line) }
 	a, err := agentegress.Listen(agentegress.Config{
-		Folder:    folder,
-		Hosts:     policy.TunnelHosts(),
+		Folder:  folder,
+		Hosts:   hosts,
+		AnyName: anyName,
+		// The checks inside the sandbox compare this with the policy. It tells them
+		// that a helper for this policy answers. It does not tell what else the
+		// helper lets pass, so "ataniq" asks for that before it starts the agent.
 		Signature: policy.EgressSignature(),
 		Log:       log,
 	})
@@ -126,12 +148,46 @@ func serve(ctx context.Context, name string, p process) error {
 	if err != nil {
 		return fmt.Errorf("refused: %w", err)
 	}
-	log(fmt.Sprintf("serving %s: %d hosts of %s", name, len(policy.TunnelHosts()), policy.Name()))
+	level := access.Web
+	if level == localagent.WebOff {
+		level = "off"
+	}
+	log(fmt.Sprintf("serving %s: %d hosts of %s, web %s, websites by name: %d",
+		name, len(policy.TunnelHosts()), policy.Name(), level, len(access.Sites)))
 	if err := a.Serve(ctx); err != nil {
 		return err
 	}
 	log("ended")
 	return nil
+}
+
+// accessOf reads what the agent may reach, and refuses when that is not the access
+// with this digest.
+func accessOf(name, digest string, getenv func(string) string) (localagent.Access, error) {
+	s, err := localagent.Open(getenv)
+	if err != nil {
+		return localagent.Access{}, err
+	}
+	access, err := s.Access(name)
+	if err != nil {
+		return localagent.Access{}, err
+	}
+	if access.Digest() != digest {
+		return localagent.Access{}, fmt.Errorf("what the agent %q may reach is not what it was started with: stop it with: ataniq stop %s, and open it again", name, name)
+	}
+	return access, nil
+}
+
+// reach is what the proxy lets pass for the access. It takes no host twice, and a
+// website can be one of the provider's hosts too.
+func reach(policy sandboxnet.Policy, access localagent.Access) (hosts []string, anyName bool) {
+	hosts = policy.TunnelHosts()
+	for _, site := range access.Sites {
+		if !slices.Contains(hosts, site) {
+			hosts = append(hosts, site)
+		}
+	}
+	return hosts, access.Web == localagent.WebOn
 }
 
 // makeFolder makes the missing folders of runtime/ataniq/egress/name and
