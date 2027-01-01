@@ -52,7 +52,7 @@ type style int
 
 const (
 	oneLine style = iota // a line feed is only an escape
-	lines                // LF or CR LF ends a line and is not shown otherwise
+	lines                // a line feed ends a line and is not shown
 	quoted               // as lines, inside the quotes of a nested string
 )
 
@@ -65,9 +65,6 @@ func (t *text) write(s string, as style) {
 		if t.cut {
 			return
 		}
-		if breaks && r == '\r' && strings.HasPrefix(s[i+1:], "\n") {
-			continue
-		}
 		if breaks && r == '\n' {
 			t.add("\n")
 			continue
@@ -77,7 +74,7 @@ func (t *text) write(s string, as style) {
 			// run would take too long.
 			rest := strings.TrimLeft(s[i:], " ")
 			run = len(s) - len(rest)
-			atLineEnd = strings.HasPrefix(rest, "\n") || strings.HasPrefix(rest, "\r\n")
+			atLineEnd = strings.HasPrefix(rest, "\n")
 		}
 		plain := string(r)
 		shown := leadtext.Escape(plain)

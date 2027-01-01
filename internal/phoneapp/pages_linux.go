@@ -70,12 +70,13 @@ type row struct {
 // of the agent, so that the end of a line and a wrap look different.
 type numbered struct {
 	Rows []row
+	One  bool // the field is one line, which gets no number
 	Wide bool // a number has three digits or more
 	More bool // the rows are only the first ones
 }
 
 func number(lines []string) numbered {
-	var v numbered
+	v := numbered{One: len(lines) == 1}
 	for i := 0; i < len(lines); i++ {
 		end := i
 		for end < len(lines) && lines[end] == "" {

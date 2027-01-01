@@ -254,8 +254,8 @@ func TestEdges(t *testing.T) {
 	}
 }
 
-// A line feed, also one after a carriage return, ends a line and is no reason
-// for a warning. Everything else that ends or moves a line keeps its mark.
+// A line feed ends a line and is no reason for a warning. Everything else that
+// ends or moves a line keeps its mark, also a carriage return before a line feed.
 func TestLineEnds(t *testing.T) {
 	for _, c := range []struct {
 		in      string
@@ -264,20 +264,22 @@ func TestLineEnds(t *testing.T) {
 		summary string
 	}{
 		{"a\nb", []string{"a", "b"}, false, `a\nb`},
-		{"a\r\nb\r\n", []string{"a", "b", ""}, false, `a\r\nb\r\n`},
+		{"a\r\nb\r\n", []string{`a\r`, `b\r`, ""}, true, `a\r\nb\r\n`},
+		// A shell takes the carriage return as a part of the folder's name.
+		{"cd build\r\nrm -rf x", []string{`cd build\r`, "rm -rf x"}, true, `cd build\r\nrm -rf x`},
 		{"a\n\n\n\nb", []string{"a", "", "", "", "b"}, false, `a\n\n\n\nb`},
 		{"\n", []string{"", ""}, false, `\n`},
 		{"a\n  b", []string{"a", "  b"}, false, `a\n  b`},
 		{"a\rb", []string{`a\rb`}, true, `a\rb`},
 		{"a\r", []string{`a\r`}, true, `a\r`},
-		{"a\r\r\nb", []string{`a\r`, "b"}, true, `a\r\r\nb`},
+		{"a\r\r\nb", []string{`a\r\r`, "b"}, true, `a\r\r\nb`},
 		{"a\n\rb", []string{"a", `\rb`}, true, `a\n\rb`},
 		{"a\tb\nc", []string{`a\tb`, "c"}, true, `a\tb\nc`},
 		{"a\vb\fc", []string{`a\x0bb\x0cc`}, true, `a\x0bb\x0cc`},
 		{"a\u2028b\u2029c\u0085d", []string{`a\u{2028}b\u{2029}c\u{85}d`}, true, `a\u{2028}b\u{2029}c\u{85}d`},
 		// Blanks at the end of a line are marked, in the middle they are not.
 		{"a  b \\ \nc", []string{`a  b \\\x20`, "c"}, true, `a  b \\ \nc`},
-		{"a \r\nc", []string{`a\x20`, "c"}, true, `a \r\nc`},
+		{"a \r\nc", []string{`a \r`, "c"}, true, `a \r\nc`},
 		{"a\n   \nb", []string{"a", `\x20\x20\x20`, "b"}, true, `a\n   \nb`},
 		{"a \rb", []string{`a \rb`}, true, `a \rb`},
 		// A mark that would join what is before it does not start a line.
@@ -295,7 +297,7 @@ func TestLineEnds(t *testing.T) {
 	// Inside a nested string a line ends too, and blanks before the end are
 	// marked. Blanks before the closing quote can be seen.
 	q := parse(t, hook("x", `{"a":["b \n c \r\nd "]}`))
-	if got := q.Fields[0].Lines; !slices.Equal(got, []string{`["b\x20`, ` c\x20`, `d "]`}) || !q.Escaped {
+	if got := q.Fields[0].Lines; !slices.Equal(got, []string{`["b\x20`, ` c \r`, `d "]`}) || !q.Escaped {
 		t.Errorf("nested: %q, escaped %v", got, q.Escaped)
 	}
 	q = parse(t, hook("x", `{"a":["b\nc "]}`))

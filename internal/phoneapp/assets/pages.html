@@ -25,7 +25,7 @@
 
 {{define "text"}}{{range parts .}}{{if .Mark}}<mark>{{.Text}}</mark>{{else}}{{.Text}}{{end}}{{end}}{{end}}
 
-{{define "lines"}}<ol class="lines{{if .Wide}} wide{{end}}">{{range .Rows}}{{if .Empty}}<li class="gap" value="{{.N}}">{{.Empty}} empty lines</li>{{else}}<li class="line" value="{{.N}}">{{template "text" .Text}}</li>{{end}}{{end}}{{if .More}}<li class="gap">More lines</li>{{end}}</ol>{{end}}
+{{define "lines"}}{{if .One}}<div class="line">{{template "text" (index .Rows 0).Text}}</div>{{else}}<ol class="lines{{if .Wide}} wide{{end}}">{{range .Rows}}{{if .Empty}}<li class="gap" value="{{.N}}">{{.Empty}} empty lines</li>{{else}}<li class="line" value="{{.N}}">{{template "text" .Text}}</li>{{end}}{{end}}{{if .More}}<li class="gap">More lines</li>{{end}}</ol>{{end}}{{end}}
 
 {{define "home"}}<div data-live>
 <h1>Questions</h1>

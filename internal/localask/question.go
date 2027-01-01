@@ -52,8 +52,9 @@ type Question struct {
 // Field is one input of the tool.
 type Field struct {
 	Name string
-	// Lines is the value, split where it has a line feed, which may stand
-	// after a carriage return. Neither of the two is shown.
+	// Lines is the value, split at each line feed, which is not shown. A
+	// carriage return is shown, also before a line feed: a shell takes it as
+	// part of the command.
 	Lines []string
 	// NotShown is the size in bytes of a value that is left out, or 0. Only a
 	// known file tool has one, and never for the path.

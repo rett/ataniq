@@ -126,7 +126,7 @@ func gap(n, empty int) string {
 }
 
 // A command of several lines is no reason for a warning, and each of its lines
-// has a number that a wrapped one does not get.
+// has a number that a wrapped one does not get. One line alone has none.
 func TestLinesOnThePage(t *testing.T) {
 	w := newWorld(t, nil)
 	b, _ := w.signedIn()
@@ -142,9 +142,16 @@ func TestLinesOnThePage(t *testing.T) {
 		return `<ol class="lines` + class + `">` + strings.Join(items, "") + `</ol>`
 	}
 
-	p, body := page("cd build\r\nrm -rf *\n")
-	has(t, body, list("", line(1, "cd build"), line(2, "rm -rf *"), line(3, "")), p.Digest, `id="end"`, `id="allow"`, "disabled")
+	p, body := page("cd build\nrm -rf x\n")
+	has(t, body, list("", line(1, "cd build"), line(2, "rm -rf x"), line(3, "")), p.Digest, `id="end"`, `id="allow"`, "disabled")
 	hasNot(t, body, "replaced", "<mark>", `class="gap"`)
+	// With a carriage return the same two lines do something else.
+	_, body = page("cd build\r\nrm -rf x")
+	has(t, body, list("", line(1, `cd build<mark>\r</mark>`), line(2, "rm -rf x")), "Some characters were replaced")
+
+	_, body = page("rm -rf x")
+	has(t, body, `<div class="line">rm -rf x</div>`)
+	hasNot(t, body, "<ol", "<li class")
 
 	// One or two empty lines stand as they are, more of them are counted.
 	_, body = page("a\n\n\nb" + strings.Repeat("\n", 21) + "rm -rf ~")
@@ -170,6 +177,26 @@ func TestLinesOnThePage(t *testing.T) {
 	}
 }
 
+// The style of agent text turns ligatures off, and no font shorthand for such
+// text comes later in the sheet and turns them on again.
+func TestNoLigatures(t *testing.T) {
+	sheet, err := files.ReadFile("assets/app.css")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, after, ok := strings.Cut(string(sheet), "\n.agent, .agent * { font-variant-ligatures: none; }\n")
+	if !ok {
+		t.Fatal("agent text has no rule against ligatures")
+	}
+	// The note of the page is not agent text, and no button or field is.
+	for rule := range strings.SplitSeq(after, "}") {
+		if strings.Contains(rule, "font:") && !strings.Contains(rule, ".lines .gap") &&
+			!strings.Contains(rule, "button") && !strings.Contains(rule, "input") {
+			t.Errorf("a font shorthand after the rule: %s", rule)
+		}
+	}
+}
+
 // The list shows where the first lines of a question end, too.
 func TestLinesInTheList(t *testing.T) {
 	w := newWorld(t, nil)
@@ -188,17 +215,20 @@ func TestLinesInTheList(t *testing.T) {
 	long := strings.Repeat("y", maxStart)
 	for command, want := range map[string]string{
 		"":                  "</div>",
-		"one two":           line(1, "one two"),
+		"one two":           `<div class="line">one two</div>`,
 		"one\ntwo":          line(1, "one") + line(2, "two"),
 		"a\nb\nc":           line(1, "a") + line(2, "b") + line(3, "c"),
 		"a\nb\nc\nTHE-END":  line(1, "a") + line(2, "b") + line(3, "c") + more,
 		"\n\n\n\nrm":        gap(1, 4) + line(5, "rm"),
-		long + "THE-END":    line(1, long+"…"),
+		long + "THE-END":    `<div class="line">` + long + "…</div>",
 		long + "\nTHE-END":  line(1, long) + more,
 		long + "y\nTHE-END": line(1, long+"…") + more,
 	} {
-		if command != "" {
+		switch {
+		case strings.Contains(command, "\n"):
 			want = `<ol class="lines">` + want + "</ol></div>"
+		case command != "":
+			want += "</div>"
 		}
 		if got := list(command); got != want {
 			t.Errorf("%q: the list has %s", command, got)

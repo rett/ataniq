@@ -128,8 +128,13 @@ a { color: var(--link); }
 .line { min-height: 1.5em; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.9rem; }
 .short { display: block; margin-top: 8px; font-size: 0.9rem; }
 
-/* The lines of a value. A number marks where a line of the agent starts, and a
-   long one that wraps gets none. No text of an agent gets left of the rule. */
+/* Text of an agent is read sign by sign: no two of them are drawn as one. This
+   stands after .raw, whose font shorthand would turn ligatures on again. */
+.agent, .agent * { font-variant-ligatures: none; }
+
+/* The lines of a value that has two or more. A number marks where a line of the
+   agent starts, and a long one that wraps gets none. No text of an agent gets
+   left of the rule. */
 .lines { margin: 0; padding: 0 0 0 2.2rem; white-space: normal; }
 .lines.wide { padding-left: 3.6rem; }
 .lines li { padding-left: 8px; border-left: 1px solid var(--bubble-line); }
