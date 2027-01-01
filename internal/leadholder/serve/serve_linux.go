@@ -282,6 +282,12 @@ type Config struct {
 	// accepts the process whose pid it holds while it is locked. A managed
 	// holder has none.
 	DaemonLock string
+	// ViewOnly refuses every writer ticket, for an agent that does a job without a
+	// user. Nobody can then type, paste or change the size. Messages and the
+	// interrupt key do not go by tickets: their holder must give no Deliverer and no
+	// Interrupter, which a release build does not have. A managed holder refuses
+	// writers without this.
+	ViewOnly bool
 
 	// Enrolled makes the holder a managed holder: its sockets are in the
 	// launcher's ctl/ folder and their one peer is the daemon the root-written

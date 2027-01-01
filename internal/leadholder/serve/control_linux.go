@@ -278,7 +278,8 @@ func interruptDisabled() wire.Response {
 // ticket writer-refused, a ticket without a binding bad-request and a binding
 // for another launch than its own (the role epoch and intent of its
 // LaunchAuth binding) wrong-launch. A scratch holder answers a binding
-// bad-request. These checks come first and change nothing when they refuse.
+// bad-request. A ViewOnly holder answers a writer ticket writer-refused too.
+// These checks come first and change nothing when they refuse.
 // A binding whose desk connection a drain has fenced is answered fenced and
 // registers nothing. The binding is stored with the ticket, for the Hello that presents it; it
 // is never logged or answered with.
@@ -295,6 +296,9 @@ func (s *Server) issueTicket(req wire.Request) wire.Response {
 		}
 	} else if req.Bind != nil {
 		return refusal(wire.CodeBadRequest, "a bound ticket needs a managed holder")
+	}
+	if s.cfg.ViewOnly && role != wire.RoleViewer {
+		return refusal(wire.CodeWriterRefused, "the agent does a job and can only be watched")
 	}
 	var bind *wire.AttachBinding
 	if req.Bind != nil {
