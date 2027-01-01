@@ -5,6 +5,9 @@
 // It takes lines of the form "TOKEN VERB ARGUMENT..." and answers each in one
 // line, "=TOKEN RESULT". When it starts it adds a line to the file "started" in
 // its folder, so that the test knows of every process that ever ran.
+//
+// With the command line of a job it takes one question from the file of the job
+// instead, and ends with the answer.
 package main
 
 import (
@@ -38,6 +41,9 @@ func main() {
 	if err := add("started", id); err != nil {
 		fmt.Println("the stand-in cannot write in its folder:", reason(err))
 	}
+	if len(os.Args) > 1 && os.Args[1] == "-p" {
+		os.Exit(job(id, os.Args[1:]))
+	}
 	fmt.Printf("stand-in %s is ready\n", id)
 	for in := bufio.NewScanner(os.Stdin); in.Scan(); {
 		if f := strings.Fields(in.Text()); len(f) > 1 {
@@ -54,6 +60,15 @@ func answer(id, verb string, args []string) string {
 		return strings.ToUpper(strings.Join(args, " "))
 	case verb == "write" && len(args) > 1:
 		return outcome("written", add(args[0], strings.Join(args[1:], " ")))
+	case verb == "ask" && len(args) > 1:
+		return ask(args[0], strings.Join(args[1:], " "))
+	case verb == "wait" && len(args) == 0:
+		time.Sleep(time.Hour) // longer than the test, which ends it
+		return "nobody ended the wait"
+	case verb == "trace" && len(args) > 1:
+		return trace(args[0], args[1:])
+	case verb == "variable" && len(args) == 1:
+		return os.Getenv(args[0])
 	case verb == "folder" && len(args) == 1:
 		return outcome("made", os.MkdirAll(args[0], 0o700))
 	case verb == "arguments" && len(args) == 0:
