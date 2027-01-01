@@ -333,6 +333,65 @@ func TestSuiteGroups(t *testing.T) {
 	}
 }
 
+// TestSuiteQuick: make quick runs doctor, the quick tests of ./tests/ and every
+// package of the group code with the patched ones, and nothing that judges a
+// push or a release uses it, because it takes results from Go's test cache.
+func TestSuiteQuick(t *testing.T) {
+	mk := readFile(t, filepath.Join(root(t), "Makefile"))
+	if rules := managedBuildRuleLines(mk, "quick"); !slices.Equal(rules, []string{"quick: doctor"}) {
+		t.Errorf("the rules of quick are %q, want doctor as its sole prerequisite", rules)
+	}
+	if !managedBuildPhonyHas(mk, "quick") {
+		t.Error("quick is not phony")
+	}
+	path := os.Getenv("PATH")
+	lines := suiteMakeDry(t, path, "quick")
+	if len(lines) != 3 || lines[0] != suiteDoctorLine {
+		t.Fatalf("make quick runs %q, want doctor and two go tests", lines)
+	}
+	test := "sh scripts/go-tool.sh test -timeout=" + suiteTimeout + " "
+	expr, ok := strings.CutPrefix(lines[1], test+"./tests/ -run ")
+	if !ok {
+		t.Fatalf("make quick runs %q second, want a run of ./tests/", lines[1])
+	}
+	re, err := regexp.Compile(strings.Trim(expr, "'"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	names := suiteTestNames(t)
+	for _, want := range []string{"TestRepositoryDocumentationLinks", "TestSuiteGroups", "TestSuiteQuick"} {
+		if !slices.Contains(names, want) || !re.MatchString(want) {
+			t.Errorf("make quick does not run %s", want)
+		}
+	}
+
+	var code []string
+	for _, g := range suiteList(t) {
+		if g.name == "code" {
+			for _, field := range strings.Fields(g.command) {
+				if strings.HasPrefix(field, "./") {
+					code = append(code, field)
+				}
+			}
+		}
+	}
+	patched := suiteMakeDry(t, path, "test-patched")
+	tail := strings.Fields(patched[len(patched)-1])
+	at := slices.IndexFunc(tail, func(f string) bool { return strings.HasPrefix(f, "github.com/") })
+	if len(code) == 0 || at < 0 {
+		t.Fatalf("the group code names %q, make test-patched runs %q", code, patched)
+	}
+	if want := test + strings.Join(append(code, tail[at:]...), " "); lines[2] != want {
+		t.Errorf("make quick runs %q third, want %q", lines[2], want)
+	}
+
+	for _, name := range []string{".github/workflows/test.yml", "scripts/suite.sh"} {
+		if strings.Contains(readFile(t, filepath.Join(root(t), name)), "make quick") {
+			t.Errorf("%s uses make quick, which takes results from the test cache", name)
+		}
+	}
+}
+
 func TestSuiteMakeTarget(t *testing.T) {
 	data, err := os.ReadFile(filepath.Join(root(t), "Makefile"))
 	if err != nil {

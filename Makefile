@@ -1,4 +1,4 @@
-.PHONY: bootstrap doctor test test-dash test-canary test-ownerchannel test-devlaunch ownerchannel-build scratch-seat-build devlaunch-build home-build managed-build desk-build local-package canary-build test-dev test-patched qualification-host-build qualification-leadsandbox-build changelog-fold changelog-check
+.PHONY: bootstrap doctor quick test test-dash test-canary test-ownerchannel test-devlaunch ownerchannel-build scratch-seat-build devlaunch-build home-build managed-build desk-build local-package canary-build test-dev test-patched qualification-host-build qualification-leadsandbox-build changelog-fold changelog-check
 
 # Under load, ./tests/ can exceed Go's default 10-minute package timeout.
 TEST_TIMEOUT ?= 40m
@@ -123,6 +123,17 @@ GROUP =
 .PHONY: suite
 suite: doctor
 	@TEST_TIMEOUT=$(TEST_TIMEOUT) sh scripts/suite.sh $(GROUP)
+
+# The quick check before a feature is merged into develop: the repository's
+# own rules (QUICK_TESTS of ./tests/) first, then every package but ./tests/,
+# and the patched ones. It is the one test target that takes results from Go's
+# test cache, so after a small change only the changed packages and what imports
+# them run again. CI runs every test on the pushed feature, and a release runs
+# make suite, so neither may use this target.
+QUICK_TESTS = Documentation|Instruction|Changelog|Permission|PackBoundary|Suite(Groups|MakeTarget|Quick)
+quick: doctor
+	@sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) ./tests/ -run '$(QUICK_TESTS)'
+	@sh scripts/go-tool.sh test -timeout=$(TEST_TIMEOUT) ./cmd/... ./internal/... ./packaging/... ./packs/... ./qualification/... $(PATCHED_PACKAGES)
 
 # The daemon with the owner channel, built with the owner channel's build tag
 # into build/owner/, which git ignores, and nothing else: no console, no holder,
