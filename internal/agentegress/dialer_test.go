@@ -10,6 +10,7 @@ import (
 	"net/netip"
 	"slices"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -18,6 +19,15 @@ func addrs(list ...string) []netip.Addr {
 	var out []netip.Addr
 	for _, s := range list {
 		out = append(out, netip.MustParseAddr(s))
+	}
+	return out
+}
+
+// nets are addresses of the host with their masks.
+func nets(list ...string) []netip.Prefix {
+	var out []netip.Prefix
+	for _, s := range list {
+		out = append(out, netip.MustParsePrefix(s))
 	}
 	return out
 }
@@ -32,7 +42,7 @@ func fakeDialer(names map[string][]netip.Addr, connect func(ctx context.Context,
 			}
 			return nil, &net.DNSError{Err: "no such host", Name: name, IsNotFound: true}
 		},
-		own:     func() ([]netip.Addr, error) { return nil, nil },
+		own:     func() ([]netip.Prefix, error) { return nil, nil },
 		connect: connect,
 	}
 }
@@ -111,7 +121,7 @@ func TestDialRefusesBeforeConnecting(t *testing.T) {
 		calls++
 		return nil, errors.New("connected")
 	})
-	d.own = func() ([]netip.Addr, error) { return addrs("93.184.216.34"), nil }
+	d.own = func() ([]netip.Prefix, error) { return nets("93.184.216.34/32"), nil }
 	for _, name := range []string{"private", "loopback", "metadata", "mixed", "own"} {
 		if _, err := d.DialContext(t.Context(), "tcp", name+".example.test:443"); !errors.Is(err, ErrNotPublic) {
 			t.Errorf("%s: %v", name, err)
@@ -126,7 +136,7 @@ func TestDialRefusesBeforeConnecting(t *testing.T) {
 	if _, err := d.DialContext(t.Context(), "udp", "public.example.test:443"); err == nil {
 		t.Error("udp: no error")
 	}
-	d.own = func() ([]netip.Addr, error) { return nil, errors.New("no interfaces in this test") }
+	d.own = func() ([]netip.Prefix, error) { return nil, errors.New("no interfaces in this test") }
 	if _, err := d.DialContext(t.Context(), "tcp", "public.example.test:443"); !errors.Is(err, ErrNotPublic) {
 		t.Errorf("unreadable interfaces: %v", err)
 	}
@@ -139,7 +149,8 @@ func TestDialRefusesBeforeConnecting(t *testing.T) {
 // address refuses the name, in every form, alone and beside a public one, and
 // the check at the socket refuses it again.
 func TestDialRefusesEveryKind(t *testing.T) {
-	const ownV4, ownV6 = "93.184.216.34", "2606:4700:4700::1001"
+	// ownV6 is outside the /48 of the public address in the answers below.
+	const ownV4, ownV6 = "93.184.216.34", "2620:fe::fe"
 	for kind, list := range map[string][]string{
 		"private":        {"10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.0.1", "fc00::1", "fd00::1"},
 		"link-local":     {"169.254.1.1", "fe80::1", "fe80::1%eth0", "febf::1"},
@@ -171,7 +182,7 @@ func TestDialRefusesEveryKind(t *testing.T) {
 					t.Errorf("%s: %s, %s: connected to %s", kind, bad, form, address)
 					return nil, errors.New("connected")
 				})
-				d.own = func() ([]netip.Addr, error) { return addrs(ownV4, ownV6), nil }
+				d.own = func() ([]netip.Prefix, error) { return nets(ownV4+"/32", ownV6+"/128"), nil }
 				if _, err := d.DialContext(t.Context(), "tcp", "hostile.example.com:443"); !errors.Is(err, ErrNotPublic) {
 					t.Errorf("%s: %s, %s: %v", kind, bad, form, err)
 				}
@@ -222,15 +233,97 @@ func TestDialAgainstRebinding(t *testing.T) {
 	// The host gets the address between the check and the connect.
 	lookups = 0
 	reads := 0
-	d.own = func() ([]netip.Addr, error) {
+	d.own = func() ([]netip.Prefix, error) {
 		reads++
 		if reads == 1 {
 			return nil, nil
 		}
-		return addrs("1.1.1.1"), nil
+		return nets("1.1.1.1/32"), nil
 	}
 	if _, err := d.DialContext(t.Context(), "tcp", "hostile.example.com:443"); !errors.Is(err, ErrNotPublic) {
 		t.Errorf("an address that became the host's own: %v", err)
+	}
+}
+
+// TestDialRefusesOwnNetworks: a name that resolves to a neighbour of the host
+// is refused before the connect and at the socket, an address just outside
+// passes both.
+func TestDialRefusesOwnNetworks(t *testing.T) {
+	const host, network = "is the host's own", "is in the host's own network"
+	for _, c := range []struct {
+		name, own, answer string
+		refused           string // the end of the refusal, empty when it passes
+	}{
+		{"the address itself", "2a02:8000:1:2::10/64", "2a02:8000:1:2::10", host},
+		{"same /64", "2a02:8000:1:2::10/64", "2a02:8000:1:2::99", network},
+		{"another /64 of the /48", "2a02:8000:1:2::10/64", "2a02:8000:1:ff00::1", network},
+		{"last of the /48", "2a02:8000:1:2::10/64", "2a02:8000:1:ffff:ffff:ffff:ffff:ffff", network},
+		{"after the /48", "2a02:8000:1:2::10/64", "2a02:8000:2::", ""},
+		{"before the /48", "2a02:8000:1:2::10/64", "2a02:8000:0:ffff:ffff:ffff:ffff:ffff", ""},
+		{"mask /128", "2a02:8000:1:2::10/128", "2a02:8000:1:3::1", network},
+		{"outside mask /128", "2a02:8000:1:2::10/128", "2a02:8000:2::1", ""},
+		{"IPv6 mask /32", "2a02:8000:1:2::10/32", "2a02:8000:ffff::1", network},
+		{"outside IPv6 mask /32", "2a02:8000:1:2::10/32", "2a02:8001::1", ""},
+		{"IPv6 mask /0", "2a02:8000:1:2::10/0", "2a02:8000:1:3::1", network},
+		{"outside IPv6 mask /0", "2a02:8000:1:2::10/0", "2a02:8000:2::1", ""},
+		{"first of the /29", "93.184.216.34/29", "93.184.216.32", network},
+		{"last of the /29", "93.184.216.34/29", "93.184.216.39", network},
+		{"after the /29", "93.184.216.34/29", "93.184.216.40", ""},
+		{"before the /29", "93.184.216.34/29", "93.184.216.31", ""},
+		{"IPv4 mask /32", "93.184.216.34/32", "93.184.216.35", ""},
+		{"IPv4 mask /0", "93.184.216.34/0", "93.184.216.35", ""},
+		{"the address with mask /0", "93.184.216.34/0", "93.184.216.34", host},
+		{"mapped neighbour", "93.184.216.34/29", "::ffff:93.184.216.35", network},
+		{"mapped outside", "93.184.216.34/29", "::ffff:93.184.216.40", ""},
+		{"special address with mask /0", "fd00:1:2:3::1/0", "2a02:8000:1::1", ""},
+	} {
+		for form, answer := range map[string][]netip.Addr{
+			"alone":                addrs(c.answer),
+			"among public answers": addrs("1.1.1.1", c.answer, "2606:4700:4700::1111"),
+		} {
+			connected := false
+			d := fakeDialer(map[string][]netip.Addr{"hostile.example.com.": answer}, func(context.Context, string, string) (net.Conn, error) {
+				connected = true
+				return nil, errors.New("connected")
+			})
+			d.own = func() ([]netip.Prefix, error) { return nets("127.0.0.1/8", c.own, "fe80::1/64"), nil }
+			_, dialErr := d.DialContext(t.Context(), "tcp", "hostile.example.com:443")
+			if connected != (c.refused == "") {
+				t.Errorf("%s, %s: connected %v: %v", c.name, form, connected, dialErr)
+			}
+			socketErr := d.control("tcp6", net.JoinHostPort(c.answer, "443"), nil)
+			if c.refused == "" {
+				if socketErr != nil {
+					t.Errorf("%s at the socket: %v", c.name, socketErr)
+				}
+				continue
+			}
+			for _, err := range []error{dialErr, socketErr} {
+				if !errors.Is(err, ErrNotPublic) || !strings.HasSuffix(err.Error(), c.refused) {
+					t.Errorf("%s, %s: %v", c.name, form, err)
+				}
+			}
+		}
+	}
+}
+
+// TestDialRefusesNewNetwork: the host joins the network of the address between
+// the check and the connect.
+func TestDialRefusesNewNetwork(t *testing.T) {
+	d := fakeDialer(map[string][]netip.Addr{"hostile.example.com.": addrs("2a02:8000:1:3::1")}, nil)
+	tried := 0
+	d.connect = func(_ context.Context, _, address string) (net.Conn, error) {
+		tried++
+		return nil, d.control("tcp6", address, nil)
+	}
+	d.own = func() ([]netip.Prefix, error) {
+		if tried == 0 {
+			return nil, nil
+		}
+		return nets("2a02:8000:1:2::10/64"), nil
+	}
+	if _, err := d.DialContext(t.Context(), "tcp", "hostile.example.com:443"); !errors.Is(err, ErrNotPublic) || tried != 1 {
+		t.Errorf("tried %d: %v", tried, err)
 	}
 }
 
@@ -292,8 +385,31 @@ func TestOwnAddresses(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, a := range own {
-		if a.Is4In6() {
+		if a.Addr().Is4In6() {
 			t.Errorf("%s is not in the form that check compares", a)
+		}
+	}
+}
+
+func TestPrefixes(t *testing.T) {
+	v4 := net.IPv4(93, 184, 216, 34) // 16 bytes, as net.InterfaceAddrs gives it
+	got, err := prefixes([]net.Addr{
+		&net.IPNet{IP: v4, Mask: net.CIDRMask(29, 32)},
+		&net.IPNet{IP: v4, Mask: net.CIDRMask(0, 32)},
+		&net.IPNet{IP: net.ParseIP("2a02:8000:1:2::10"), Mask: net.CIDRMask(128, 128)},
+	})
+	if want := nets("93.184.216.34/29", "93.184.216.34/0", "2a02:8000:1:2::10/128"); err != nil || !slices.Equal(got, want) {
+		t.Errorf("%v, %v, want %v", got, err, want)
+	}
+	for name, a := range map[string]net.Addr{
+		"no mask":       &net.IPNet{IP: v4},
+		"mask of holes": &net.IPNet{IP: v4, Mask: net.IPv4Mask(255, 0, 255, 0)},
+		"IPv6 mask":     &net.IPNet{IP: v4, Mask: net.CIDRMask(120, 128)},
+		"no address":    &net.IPNet{Mask: net.CIDRMask(8, 32)},
+		"another kind":  &net.IPAddr{IP: v4},
+	} {
+		if got, err := prefixes([]net.Addr{a}); err == nil {
+			t.Errorf("%s: %v", name, got)
 		}
 	}
 }

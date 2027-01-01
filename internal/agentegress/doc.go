@@ -16,4 +16,9 @@
 // resolver and connects only to public addresses. With AnyName the agent
 // chooses the names, and a name can resolve to any address, so the Dialer alone
 // keeps the agent off the host and its private networks.
+//
+// The Dialer also refuses the public addresses in the networks of the host's
+// interfaces, for IPv6 the whole /48 around each. It cannot see the public
+// address of the user's router in front of a private IPv4 network, so that
+// address passes.
 package agentegress
