@@ -1,5 +1,6 @@
 // Package agentegress gives an agent without a network device its one way
-// out: tunnels to a fixed list of host names on port 443.
+// out: tunnels to a fixed list of host names on port 443, or with
+// Config.AnyName to any public host name on that port.
 //
 // Listen makes one Unix socket and one egressproxy.Server for one agent, so
 // the host list, the limits and the journal lines are that agent's alone. The
@@ -12,5 +13,7 @@
 // processes.
 //
 // The [Dialer] opens the upstream connections. It asks the host's ordinary
-// resolver and connects only to public addresses.
+// resolver and connects only to public addresses. With AnyName the agent
+// chooses the names, and a name can resolve to any address, so the Dialer alone
+// keeps the agent off the host and its private networks.
 package agentegress
