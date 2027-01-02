@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -276,34 +277,44 @@ func stateFolder(state, home string) string {
 	return path.Clean(state)
 }
 
-// sameFolder compares two folders as the programs open them, which follow the links
-// of these paths. One that cannot be found counts as it is written.
+// sameFolder compares the real paths of two folders, which an agent's files hold. So
+// two mounts of one folder are not the same. One that cannot be found counts as it is
+// written.
 func sameFolder(a, b string) bool {
 	if a == b {
 		return true
 	}
-	infoA, errA := os.Stat(a)
-	infoB, errB := os.Stat(b)
-	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
+	realA, errA := filepath.EvalSymlinks(a)
+	realB, errB := filepath.EvalSymlinks(b)
+	return errA == nil && errB == nil && realA == realB
 }
 
-// sayOtherState warns when the timer's service would look for the jobs in another
-// place than this command, and so never find one.
+// sayOtherState warns when the timer's service cannot start the jobs of this command.
+// It has to look in the same folder for them, and an agent works only with the HOME in
+// which it was made.
 func (a *app) sayOtherState() {
 	here, there, err := a.stateFolders()
-	if err != nil || sameFolder(here, there) {
+	if err != nil {
 		return
 	}
-	config := "~/.config"
-	if home, err := a.units.Getenv("HOME"); err == nil && path.IsAbs(home) && !sameFolder(home, a.getenv("HOME")) {
-		// Is it HOME alone that makes the difference?
-		if sameFolder(stateFolder(a.getenv(stateHome), home), there) {
-			fmt.Fprintf(a.out, "It will not start by itself, because HOME in this shell is not that of your systemd, which looks for jobs in %s.\nTo have it start by itself, make the agent and the job again in a shell where HOME is %s.\n", printable(there), printable(home))
-			return
+	home, err := a.units.Getenv("HOME")
+	if err != nil || !path.IsAbs(home) || sameFolder(home, a.getenv("HOME")) {
+		if !sameFolder(here, there) {
+			fmt.Fprintf(a.out, "It will not start by itself yet, because %s in this shell is not that of your systemd. Put this line into a file in ~/.config/environment.d, such as ataniq.conf, and restart the computer: %s=%s\n", stateHome, stateHome, printable(here))
 		}
-		config = printable(path.Join(home, ".config"))
+		return
 	}
-	fmt.Fprintf(a.out, "It will not start by itself yet, because %s in this shell is not that of your systemd. Put this line into a file in %s/environment.d, such as ataniq.conf, and restart the computer: %s=%s\n", stateHome, config, stateHome, printable(here))
+	first, and := "", ""
+	infoHere, errHere := os.Stat(here)
+	infoThere, errThere := os.Stat(there)
+	if errHere == nil && errThere == nil && os.SameFile(infoHere, infoThere) {
+		// The name is taken there, also through another mount.
+		first = "remove the agent, and then "
+	}
+	if !sameFolder(stateFolder(a.getenv(stateHome), home), there) {
+		and = fmt.Sprintf(" and %s is %s", stateHome, printable(there))
+	}
+	fmt.Fprintf(a.out, "It will not start by itself, because HOME in this shell is not that of your systemd, which looks for jobs in %s.\nTo have it start by itself, %smake the agent and the job again in a shell where HOME is %s%s.\n", printable(there), first, printable(home), and)
 }
 
 // anyJobs says that an agent has a job. What cannot be read counts as one.

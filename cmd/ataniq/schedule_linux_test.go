@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
+	"maps"
 	"os"
 	"regexp"
 	"slices"
@@ -275,6 +277,86 @@ func (m *machine) link(folder string) string {
 	return m.base + "/link"
 }
 
+// A new job has a warning exactly when the timer's service cannot start it, and what
+// the warning says makes the next one start.
+func TestScheduleSaysWhatMakesAJobStart(t *testing.T) {
+	states := []string{"", "/s", "/h/.local/state", "/o/.local/state"}
+	for _, home := range []string{"/h", "/link", "/o"} {
+		for _, shell := range states {
+			for _, manager := range states {
+				t.Run(fmt.Sprintf("HOME=%s,%q,%q", home, shell, manager), func(t *testing.T) {
+					m := newMachine(t)
+					m.link("h")
+					if err := os.Mkdir(m.base+"/o", 0o700); err != nil {
+						t.Fatal(err)
+					}
+					m.managerEnv["HOME"] = m.base + home
+					if shell != "" {
+						m.env["XDG_STATE_HOME"] = m.base + shell
+					}
+					if manager != "" {
+						m.managerEnv["XDG_STATE_HOME"] = m.base + manager
+					}
+					m.ok("new", "notes")
+					_, s := m.add("every hour", "x")
+					warned := strings.Contains(s.out, "will not start by itself")
+					if started := m.startsByItself(); started == warned {
+						t.Fatalf("the job started: %v, and the command said\n%s", started, s.out)
+					}
+					if !warned {
+						return
+					}
+					if line := regexp.MustCompile(`environment\.d, .*: XDG_STATE_HOME=(.+)\n`).FindStringSubmatch(s.out); line != nil {
+						m.managerEnv["XDG_STATE_HOME"] = line[1]
+					} else {
+						again := regexp.MustCompile(`itself, (remove the agent, and then )?make the agent and the job again in a shell where HOME is (\S+?)(?: and XDG_STATE_HOME is (\S+))?\.\n`).FindStringSubmatch(s.out)
+						if again == nil {
+							t.Fatalf("it does not say what to do:\n%s", s.out)
+						}
+						if again[1] != "" {
+							m.typed = "notes\n"
+							m.ok("remove", "notes")
+						}
+						m.env["HOME"] = again[2]
+						if again[3] != "" {
+							m.env["XDG_STATE_HOME"] = again[3]
+						}
+						m.ok("new", "notes")
+					}
+					_, after := m.add("every hour", "x")
+					lacks(t, after.out, "by itself")
+					if !m.startsByItself() {
+						t.Errorf("the job does not start after what the command said:\n%s", s.out)
+					}
+				})
+			}
+		}
+	}
+}
+
+// startsByItself says that the service of the timer, which has the environment of
+// systemd, starts a job of "notes" in the next hour. It then stops the agent.
+func (m *machine) startsByItself() bool {
+	m.t.Helper()
+	shell := m.env
+	defer func() { m.env = shell }()
+	m.env = maps.Clone(m.managerEnv)
+	m.env["XDG_RUNTIME_DIR"], m.env["PATH"] = shell["XDG_RUNTIME_DIR"], shell["PATH"]
+	m.pass(time.Hour)
+	m.ok("run-due")
+	started := false
+	m.until("the job at work, or the end of its runner", func() bool {
+		running := m.running()
+		started = slices.Contains(running, both[0])
+		return started || !slices.Contains(running, jobOfNotes)
+	})
+	if started {
+		m.ok("stop", "notes")
+		m.until("the end of the runner", func() bool { return len(m.running()) == 0 })
+	}
+	return started
+}
+
 // The folder of the timer's service can have jobs that this command does not see. So
 // the last job of another folder does not turn the timer off.
 func TestLastJobOfAnotherStateFolder(t *testing.T) {
@@ -292,7 +374,7 @@ func TestLastJobOfAnotherStateFolder(t *testing.T) {
 			left + "it looks for jobs in another folder, /other/.local/state.\n"},
 		"another HOME with the same state folder": {func(m *machine) {
 			m.managerEnv["HOME"], m.managerEnv["XDG_STATE_HOME"] = "/other", m.base+"/h/.local/state"
-		}, false, "", ""},
+		}, false, "To have it start by itself, remove the agent, and then make the agent and the job again in a shell where HOME is /other and XDG_STATE_HOME is ", ""},
 		"the same HOME through a link":              {func(m *machine) { m.managerEnv["HOME"] = m.link("h") }, false, "", ""},
 		"the same HOME, and the shell has the link": {func(m *machine) { m.env["HOME"] = m.link("h") }, false, "", ""},
 		"the same state folder through a link": {func(m *machine) {
@@ -307,12 +389,12 @@ func TestLastJobOfAnotherStateFolder(t *testing.T) {
 		"another HOME, and the shell has an XDG_STATE_HOME": {func(m *machine) {
 			m.env["XDG_STATE_HOME"], m.managerEnv["HOME"] = m.base+"/state", "/other"
 		}, true,
-			"because XDG_STATE_HOME in this shell is not that of your systemd. Put this line into a file in /other/.config/environment.d, ",
+			"To have it start by itself, make the agent and the job again in a shell where HOME is /other and XDG_STATE_HOME is /other/.local/state.\n",
 			left + "it looks for jobs in another folder, /other/.local/state.\n"},
 		"another HOME, and systemd has an XDG_STATE_HOME": {func(m *machine) {
 			m.managerEnv["HOME"], m.managerEnv["XDG_STATE_HOME"] = "/other", "/state"
 		}, true,
-			"because XDG_STATE_HOME in this shell is not that of your systemd. Put this line into a file in /other/.config/environment.d, ",
+			"To have it start by itself, make the agent and the job again in a shell where HOME is /other and XDG_STATE_HOME is /state.\n",
 			left + "it looks for jobs in another folder, /state.\n"},
 		"another XDG_STATE_HOME": {func(m *machine) { m.env["XDG_STATE_HOME"] = m.base + "/state" }, true,
 			"will not start by itself yet, because XDG_STATE_HOME", left + "it looks for jobs in another folder, "},
