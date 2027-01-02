@@ -274,14 +274,25 @@ func (a *app) stateFolders() (here, there string, err error) {
 	return here, below(state, home), err
 }
 
+// sameFolder compares two folders as the programs open them, which follow the links
+// of these paths. One that cannot be found counts as it is written.
+func sameFolder(a, b string) bool {
+	if a == b {
+		return true
+	}
+	infoA, errA := os.Stat(a)
+	infoB, errB := os.Stat(b)
+	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
+}
+
 // sayOtherState warns when the timer's service would look for the jobs in another
 // place than this command, and so never find one.
 func (a *app) sayOtherState() {
 	here, there, err := a.stateFolders()
-	if err != nil || here == there {
+	if err != nil || sameFolder(here, there) {
 		return
 	}
-	if home, err := a.units.Getenv("HOME"); err == nil && path.Clean(home) != path.Clean(a.getenv("HOME")) {
+	if home, err := a.units.Getenv("HOME"); err == nil && !sameFolder(path.Clean(home), path.Clean(a.getenv("HOME"))) {
 		fmt.Fprintf(a.out, "It will not start by itself, because HOME in this shell is not that of your systemd, which looks for jobs in %s.\n", printable(there))
 		return
 	}
@@ -307,7 +318,7 @@ func (a *app) letSleep(jobs *localjobs.Store) {
 	case err != nil:
 		fmt.Fprintf(a.out, "%s is left as it is, because your systemd does not say where it looks for jobs (%s).\n", jobsTimer, visible(err.Error(), ""))
 		return
-	case here != there:
+	case !sameFolder(here, there):
 		fmt.Fprintf(a.out, "%s is left as it is, because it looks for jobs in another folder, %s.\n", jobsTimer, printable(there))
 		return
 	}
