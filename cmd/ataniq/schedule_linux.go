@@ -287,23 +287,29 @@ func sameFolder(a, b string) bool {
 	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
 }
 
-// sayOtherState warns when the timer's service would look for the jobs in another
-// place than this command, and so never find one.
+// sayOtherState warns when the timer's service cannot start the jobs of this command.
+// It has to look in the same folder for them, and an agent works only with the HOME in
+// which it was made.
 func (a *app) sayOtherState() {
 	here, there, err := a.stateFolders()
-	if err != nil || sameFolder(here, there) {
+	if err != nil {
 		return
 	}
-	config := "~/.config"
-	if home, err := a.units.Getenv("HOME"); err == nil && path.IsAbs(home) && !sameFolder(home, a.getenv("HOME")) {
-		// Is it HOME alone that makes the difference?
-		if sameFolder(stateFolder(a.getenv(stateHome), home), there) {
-			fmt.Fprintf(a.out, "It will not start by itself, because HOME in this shell is not that of your systemd, which looks for jobs in %s.\nTo have it start by itself, make the agent and the job again in a shell where HOME is %s.\n", printable(there), printable(home))
-			return
+	home, err := a.units.Getenv("HOME")
+	if err != nil || !path.IsAbs(home) || sameFolder(home, a.getenv("HOME")) {
+		if !sameFolder(here, there) {
+			fmt.Fprintf(a.out, "It will not start by itself yet, because %s in this shell is not that of your systemd. Put this line into a file in ~/.config/environment.d, such as ataniq.conf, and restart the computer: %s=%s\n", stateHome, stateHome, printable(here))
 		}
-		config = printable(path.Join(home, ".config"))
+		return
 	}
-	fmt.Fprintf(a.out, "It will not start by itself yet, because %s in this shell is not that of your systemd. Put this line into a file in %s/environment.d, such as ataniq.conf, and restart the computer: %s=%s\n", stateHome, config, stateHome, printable(here))
+	first, and := "", ""
+	if sameFolder(here, there) { // where the name is taken
+		first = "remove the agent, and then "
+	}
+	if !sameFolder(stateFolder(a.getenv(stateHome), home), there) {
+		and = fmt.Sprintf(" and %s is %s", stateHome, printable(there))
+	}
+	fmt.Fprintf(a.out, "It will not start by itself, because HOME in this shell is not that of your systemd, which looks for jobs in %s.\nTo have it start by itself, %smake the agent and the job again in a shell where HOME is %s%s.\n", printable(there), first, printable(home), and)
 }
 
 // anyJobs says that an agent has a job. What cannot be read counts as one.
