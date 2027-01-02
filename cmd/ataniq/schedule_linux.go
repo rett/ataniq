@@ -254,13 +254,7 @@ const stateHome = "XDG_STATE_HOME"
 // stateFolders are the folders below which this command and the service of the timer
 // look for jobs. An error means that the second is not known.
 func (a *app) stateFolders() (here, there string, err error) {
-	below := func(state, home string) string {
-		if !path.IsAbs(state) { // which counts as unset
-			return path.Join(home, ".local/state")
-		}
-		return path.Clean(state)
-	}
-	here = below(a.getenv(stateHome), a.getenv("HOME"))
+	here = stateFolder(a.getenv(stateHome), a.getenv("HOME"))
 	state, err := a.units.Getenv(stateHome)
 	if err != nil {
 		return here, "", err
@@ -271,7 +265,15 @@ func (a *app) stateFolders() (here, there string, err error) {
 			err = errors.New("it has no HOME")
 		}
 	}
-	return here, below(state, home), err
+	return here, stateFolder(state, home), err
+}
+
+// stateFolder is the folder for these values of XDG_STATE_HOME and HOME.
+func stateFolder(state, home string) string {
+	if !path.IsAbs(state) { // which counts as unset
+		return path.Join(home, ".local/state")
+	}
+	return path.Clean(state)
 }
 
 // sameFolder compares two folders as the programs open them, which follow the links
@@ -292,11 +294,16 @@ func (a *app) sayOtherState() {
 	if err != nil || sameFolder(here, there) {
 		return
 	}
-	if home, err := a.units.Getenv("HOME"); err == nil && !sameFolder(path.Clean(home), path.Clean(a.getenv("HOME"))) {
-		fmt.Fprintf(a.out, "It will not start by itself, because HOME in this shell is not that of your systemd, which looks for jobs in %s.\n", printable(there))
-		return
+	config := "~/.config"
+	if home, err := a.units.Getenv("HOME"); err == nil && path.IsAbs(home) && !sameFolder(home, a.getenv("HOME")) {
+		// Is it HOME alone that makes the difference?
+		if sameFolder(stateFolder(a.getenv(stateHome), home), there) {
+			fmt.Fprintf(a.out, "It will not start by itself, because HOME in this shell is not that of your systemd, which looks for jobs in %s.\nTo have it start by itself, make the agent and the job again in a shell where HOME is %s.\n", printable(there), printable(home))
+			return
+		}
+		config = printable(path.Join(home, ".config"))
 	}
-	fmt.Fprintf(a.out, "It will not start by itself yet, because %s in this shell is not that of your systemd. Put this line into a file in ~/.config/environment.d, such as ataniq.conf, and restart the computer: %s=%s\n", stateHome, stateHome, printable(here))
+	fmt.Fprintf(a.out, "It will not start by itself yet, because %s in this shell is not that of your systemd. Put this line into a file in %s/environment.d, such as ataniq.conf, and restart the computer: %s=%s\n", stateHome, config, stateHome, printable(here))
 }
 
 // anyJobs says that an agent has a job. What cannot be read counts as one.
