@@ -250,6 +250,31 @@ func TestScheduleInAnotherStateFolder(t *testing.T) {
 	lacks(t, s.out, "by itself")
 }
 
+// The message about another HOME says what helps.
+func TestScheduleInAnotherHome(t *testing.T) {
+	m := made(t)
+	other := m.base + "/other"
+	if err := os.Mkdir(other, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	m.managerEnv["HOME"] = other
+	_, s := m.add("every hour", "x")
+	has(t, s.out, "looks for jobs in "+other+"/.local/state.\nTo have it start by itself, make the agent and the job again in a shell where HOME is "+other+".\n")
+	m.env["HOME"] = other
+	m.ok("new", "notes")
+	_, s = m.add("every hour", "x")
+	lacks(t, s.out, "by itself")
+}
+
+// link makes another name for a folder of the machine.
+func (m *machine) link(folder string) string {
+	m.t.Helper()
+	if err := os.Symlink(folder, m.base+"/link"); err != nil {
+		m.t.Fatal(err)
+	}
+	return m.base + "/link"
+}
+
 // The folder of the timer's service can have jobs that this command does not see. So
 // the last job of another folder does not turn the timer off.
 func TestLastJobOfAnotherStateFolder(t *testing.T) {
@@ -268,6 +293,27 @@ func TestLastJobOfAnotherStateFolder(t *testing.T) {
 		"another HOME with the same state folder": {func(m *machine) {
 			m.managerEnv["HOME"], m.managerEnv["XDG_STATE_HOME"] = "/other", m.base+"/h/.local/state"
 		}, false, "", ""},
+		"the same HOME through a link":              {func(m *machine) { m.managerEnv["HOME"] = m.link("h") }, false, "", ""},
+		"the same HOME, and the shell has the link": {func(m *machine) { m.env["HOME"] = m.link("h") }, false, "", ""},
+		"the same state folder through a link": {func(m *machine) {
+			if err := os.Mkdir(m.base+"/state", 0o700); err != nil {
+				m.t.Fatal(err)
+			}
+			m.env["XDG_STATE_HOME"], m.managerEnv["XDG_STATE_HOME"] = m.base+"/state", m.link("state")
+		}, false, "", ""},
+		"another HOME through a link": {func(m *machine) { m.managerEnv["HOME"] = m.link("r") }, true,
+			"will not start by itself, because HOME in this shell is not that of your systemd, ",
+			left + "it looks for jobs in another folder, "},
+		"another HOME, and the shell has an XDG_STATE_HOME": {func(m *machine) {
+			m.env["XDG_STATE_HOME"], m.managerEnv["HOME"] = m.base+"/state", "/other"
+		}, true,
+			"because XDG_STATE_HOME in this shell is not that of your systemd. Put this line into a file in /other/.config/environment.d, ",
+			left + "it looks for jobs in another folder, /other/.local/state.\n"},
+		"another HOME, and systemd has an XDG_STATE_HOME": {func(m *machine) {
+			m.managerEnv["HOME"], m.managerEnv["XDG_STATE_HOME"] = "/other", "/state"
+		}, true,
+			"because XDG_STATE_HOME in this shell is not that of your systemd. Put this line into a file in /other/.config/environment.d, ",
+			left + "it looks for jobs in another folder, /state.\n"},
 		"another XDG_STATE_HOME": {func(m *machine) { m.env["XDG_STATE_HOME"] = m.base + "/state" }, true,
 			"will not start by itself yet, because XDG_STATE_HOME", left + "it looks for jobs in another folder, "},
 		"another XDG_STATE_HOME of systemd": {func(m *machine) { m.managerEnv["XDG_STATE_HOME"] = "/state" }, true,

@@ -346,41 +346,46 @@ func TestStopOfAJob(t *testing.T) {
 	m := made(t)
 	m.slowToStop = true // and the runner waits for its end
 	id := m.job(localjobs.Job{})
-	for name, stop := range map[string]func(){
-		"the command": func() {
-			has(t, m.ok("stop", "notes").out, `"notes" is stopped`, "ataniq open notes")
-		},
-		"the unit": func() {
-			if err := m.Stop(jobOfNotes); err != nil {
-				t.Error(err)
-			}
-		},
-		"a deaf holder": func() {
-			m.mu.Lock()
-			m.deafToStop = true
-			m.mu.Unlock()
-			has(t, m.ok("stop", "notes").out, `"notes" is stopped`)
-		},
-	} {
-		if name == "a deaf holder" {
-			m.lim.stop = 20 * time.Millisecond
+	type way struct {
+		name  string
+		deaf  bool // the holder does not end when it is asked
+		limit time.Duration
+		stop  func()
+	}
+	patient := m.lim.stop
+	command := way{"the command", false, patient, func() {
+		has(t, m.ok("stop", "notes").out, `"notes" is stopped`, "ataniq open notes")
+	}}
+	unit := way{"the unit", false, patient, func() {
+		if err := m.Stop(jobOfNotes); err != nil {
+			t.Error(err)
 		}
+	}}
+	// Its limit is far below the time that the slow holder takes, so a case that
+	// gets this limit by mistake fails.
+	deaf := way{"a deaf holder", true, time.Millisecond, func() {
+		has(t, m.ok("stop", "notes").out, `"notes" is stopped`)
+	}}
+	for _, c := range []way{deaf, command, deaf, unit, deaf} {
+		m.mu.Lock()
+		m.deafToStop = c.deaf
+		m.mu.Unlock()
+		m.lim.stop = c.limit
 		m.pass(24 * time.Hour)
 		m.ok("run-due")
 		m.begins()
 		m.forced = nil
-		stop()
-		if forced := slices.Contains(m.forced, both[0]); forced != (name == "a deaf holder") {
-			t.Errorf("%s: by force %v", name, m.forced)
+		c.stop()
+		if forced := slices.Contains(m.forced, both[0]); forced != c.deaf {
+			t.Errorf("%s: by force %v", c.name, m.forced)
 		}
 		if got := m.ended(id); got.Outcome != localjobs.Stopped || !got.Start.Equal(m.now()) {
-			t.Errorf("%s: the run is %+v", name, got)
+			t.Errorf("%s: the run is %+v", c.name, got)
 		}
 		m.ok("run-due")
 		if got := m.running(); len(got) != 0 {
-			t.Errorf("%s: it was started again: %v", name, got)
+			t.Errorf("%s: it was started again: %v", c.name, got)
 		}
-		m.deafToStop = false
 	}
 }
 

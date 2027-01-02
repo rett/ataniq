@@ -123,7 +123,7 @@ When a job does not run:
 
 > It will not start by itself, because …
 
-Your systemd does not look for jobs. Do what the message says.
+Your systemd does not look for this job. Do what the message says.
 
 > No job starts by itself now, because ataniq-jobs.timer is off.
 

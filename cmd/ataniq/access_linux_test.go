@@ -234,7 +234,10 @@ func TestAccessThatIsNotKnown(t *testing.T) {
 		if data != "" {
 			m.write(file, data)
 		}
-		has(t, m.access("web", "search"), nextStart+" "+canDiffer)
+		m.setAccess("notes", localagent.Access{}) // the case before changed it
+		says := m.access("web", "search")
+		has(t, says, nextStart+" "+canDiffer)
+		lacks(t, says, "already")
 		if got := m.access(); !strings.Contains(got, canDiffer) {
 			t.Errorf("%s: it says\n%s", name, got)
 		}
