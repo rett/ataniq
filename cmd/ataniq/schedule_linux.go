@@ -7,6 +7,7 @@ import (
 	"math"
 	"os"
 	"path"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -276,15 +277,16 @@ func stateFolder(state, home string) string {
 	return path.Clean(state)
 }
 
-// sameFolder compares two folders as the programs open them, which follow the links
-// of these paths. One that cannot be found counts as it is written.
+// sameFolder compares the real paths of two folders, which an agent's files hold. So
+// two mounts of one folder are not the same. One that cannot be found counts as it is
+// written.
 func sameFolder(a, b string) bool {
 	if a == b {
 		return true
 	}
-	infoA, errA := os.Stat(a)
-	infoB, errB := os.Stat(b)
-	return errA == nil && errB == nil && os.SameFile(infoA, infoB)
+	realA, errA := filepath.EvalSymlinks(a)
+	realB, errB := filepath.EvalSymlinks(b)
+	return errA == nil && errB == nil && realA == realB
 }
 
 // sayOtherState warns when the timer's service cannot start the jobs of this command.
@@ -303,7 +305,10 @@ func (a *app) sayOtherState() {
 		return
 	}
 	first, and := "", ""
-	if sameFolder(here, there) { // where the name is taken
+	infoHere, errHere := os.Stat(here)
+	infoThere, errThere := os.Stat(there)
+	if errHere == nil && errThere == nil && os.SameFile(infoHere, infoThere) {
+		// The name is taken there, also through another mount.
 		first = "remove the agent, and then "
 	}
 	if !sameFolder(stateFolder(a.getenv(stateHome), home), there) {
