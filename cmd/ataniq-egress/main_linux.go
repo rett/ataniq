@@ -245,11 +245,12 @@ func route(s *localagent.Store, name string, h localagent.Helper) (host string, 
 // phoneHost tells whether a host is the address of the phone's pages. The address can
 // change while an agent runs, so each call reads the small file with the settings
 // anew. Without settings there is no such host. While they cannot be read, it is the
-// one that was read last, and the log has one line about that.
+// one that was read last. The log has one line about that, and another one when that
+// line is no longer so, which takes a change of the settings.
 func phoneHost(getenv func(string) string, log func(string)) func(host string) bool {
 	places, noPlaces := phonectl.FindPlaces(getenv)
-	var mu sync.Mutex // held while reading too, so that no older host comes last
-	last, said := "", false
+	var mu sync.Mutex    // held while reading too, so that no older host comes last
+	last, said := "", "" // said is what the log has about settings that cannot be read
 	return func(host string) bool {
 		mu.Lock()
 		defer mu.Unlock()
@@ -257,18 +258,23 @@ func phoneHost(getenv func(string) string, log func(string)) func(host string) b
 		if err == nil {
 			s, err = phonectl.ReadSettings(places.State)
 		}
+		line := ""
 		switch {
 		case err == nil:
 			last = s.Host()
 		case errors.Is(err, phonectl.ErrNotSetUp):
 			last = ""
-		case !said:
-			said = true
-			then := "is not known, so it is not refused"
-			if last != "" {
-				then = "can be another one now, and the one from before is still refused"
+		case last != "":
+			line = fmt.Sprintf("the address of your phone's pages can be another one now, and the one from before is still refused: %v", err)
+		default:
+			line = fmt.Sprintf("the address of your phone's pages is not known, so it is not refused: %v", err)
+		}
+		if line != said {
+			said = line
+			if line == "" {
+				line = "the settings of your phone are in order again: the address in them is refused, if there is one"
 			}
-			log(fmt.Sprintf("the address of your phone's pages %s: %v", then, err))
+			log(line)
 		}
 		return last != "" && host == last
 	}

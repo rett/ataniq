@@ -113,8 +113,21 @@ func TestPhoneHost(t *testing.T) {
 	check("removed", "box.example.com", false)
 	damage()
 	check("damaged after that", "box.example.com", false)
-	if len(log) != 1 {
-		t.Errorf("the log has %q", log)
+	check("damaged after that", "box.example.com", false)
+	u.setPhone(t, "https://box.example.com")
+	check("set up at last", "box.example.com", true)
+	check("set up at last", "box.example.com", true)
+	damage()
+	check("damaged at last", "box.example.com", true)
+	// One line for each change of what is so, and none for a second connection.
+	want := []string{
+		"is still refused: ", "in order again", // damaged, and set up again
+		"is still refused: ", "in order again", // another mode, and removed
+		"is not known, so it is not refused: ", "in order again",
+		"is still refused: ",
+	}
+	if !slices.EqualFunc(log, want, strings.Contains) {
+		t.Errorf("the log has %q, want %q", log, want)
 	}
 }
 
