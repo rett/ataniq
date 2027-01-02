@@ -24,6 +24,19 @@
       "DISABLE_TELEMETRY": "1",
       "DISABLE_UPDATES": "1"
     },
+    "hooks": {
+      "PermissionRequest": [
+        {
+          "hooks": [
+            {
+              "timeout": 43800,
+              "type": "http",
+              "url": "@LOOPBACK@/ask"
+            }
+          ]
+        }
+      ]
+    },
     "permissions": {
       "defaultMode": "default",
       "deny": [
@@ -47,5 +60,29 @@
   "continue": {
     "word": "--continue",
     "stored": "projects/*/*.jsonl"
+  },
+  "job": {
+    "arguments": ["-p", "@PROMPT@", "--add-dir", "@FOLDER@", "--output-format", "json"],
+    "limit": "--max-budget-usd",
+    "answer": {
+      "type": "type",
+      "final": "result",
+      "kind": "subtype",
+      "success": "success",
+      "overLimit": "error_max_budget_usd",
+      "failed": "is_error",
+      "text": "result",
+      "errors": "errors",
+      "cost": "total_cost_usd"
+    }
+  },
+  "key": {
+    "host": "api.anthropic.com",
+    "settings": {
+      "apiKeyHelper": "echo not-a-key-ataniq-adds-it-outside"
+    },
+    "env": {
+      "ANTHROPIC_BASE_URL": "@LOOPBACK@/provider"
+    }
   }
 }

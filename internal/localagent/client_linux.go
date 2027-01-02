@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"os"
 	"path"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"golang.org/x/sys/unix"
 
 	"ataniq/internal/leadsandbox/profile"
+	"ataniq/internal/leadsandbox/sandboxnet"
 )
 
 const (
@@ -31,6 +33,12 @@ const (
 
 	versionSlot = "@VERSION@"
 	siteSlot    = "@SITE@"
+	// loopbackSlot is the address of the network helper as the sandbox sees it.
+	loopbackSlot = "@LOOPBACK@"
+	// promptSlot and folderSlot are the fixed prompt of a job and the folder that
+	// has its file.
+	promptSlot = "@PROMPT@"
+	folderSlot = "@FOLDER@"
 	// markerName is the settings' variable whose value the probe looks for.
 	markerName = "ATANIQ_SETTINGS"
 )
@@ -54,7 +62,9 @@ type client struct {
 	// file there that has a version for its name.
 	Places []string `json:"places"`
 	// Settings are those of an agent that may not use the web: they deny every
-	// tool for it.
+	// tool for it. Their one hook hands each question of the client to the network
+	// helper, for as long as the user has to answer. Where nothing answers it, the
+	// client goes on as without a hook.
 	Settings json.RawMessage `json:"settings"`
 	// Web has the rules that each level of the web but [WebOff] allows, and Site
 	// the rule for one website, named by @SITE@.
@@ -67,6 +77,37 @@ type client struct {
 		Word   string `json:"word"`
 		Stored string `json:"stored"`
 	} `json:"continue"`
+	// Key has the host that a user's API key is for, and the settings that an agent
+	// with one has besides: they send the client's requests to the network helper,
+	// with a placeholder for the key.
+	Key struct {
+		Host     string                     `json:"host"`
+		Settings map[string]json.RawMessage `json:"settings"`
+		Env      map[string]string          `json:"env"`
+	} `json:"key"`
+	// Job has the arguments for a run without a screen. They let the client read the
+	// folder of the job, which is not the one that it works in, without a question.
+	// Limit is the word before the most US dollars that it may spend.
+	Job struct {
+		Arguments []string    `json:"arguments"`
+		Limit     string      `json:"limit"`
+		Answer    answerWords `json:"answer"`
+	} `json:"job"`
+}
+
+// answerWords are the client's words in the JSON object that it writes at the end of a
+// job. Final is the value of the member Type in that object, and Success and OverLimit
+// are two values of the member Kind. The others are names of members.
+type answerWords struct {
+	Type      string `json:"type"`
+	Final     string `json:"final"`
+	Kind      string `json:"kind"`
+	Success   string `json:"success"`
+	OverLimit string `json:"overLimit"`
+	Failed    string `json:"failed"`
+	Text      string `json:"text"`
+	Errors    string `json:"errors"`
+	Cost      string `json:"cost"`
 }
 
 func theClient() client {
@@ -84,7 +125,7 @@ func (c client) settings(version string) []byte {
 		panic(err)
 	}
 	b.WriteByte('\n')
-	return bytes.ReplaceAll(b.Bytes(), []byte(versionSlot), []byte(version))
+	return []byte(strings.NewReplacer(versionSlot, version, loopbackSlot, loopback()).Replace(b.String()))
 }
 
 // settingsFor is settings with what the access allows. To the client a denied tool
@@ -100,43 +141,74 @@ func (c client) settingsFor(version string, a Access) []byte {
 	}
 	var all, rules map[string]json.RawMessage
 	var deny []string
-	read := func(data []byte, to any) {
-		if err := json.Unmarshal(data, to); err != nil {
-			panic(err) // a built-in file, as below
-		}
-	}
 	read(out, &all)
 	read(all["permissions"], &rules)
 	read(rules["deny"], &deny)
 	deny = slices.DeleteFunc(deny, func(tool string) bool {
 		return slices.ContainsFunc(allow, func(rule string) bool { return rule == tool || strings.HasPrefix(rule, tool+"(") })
 	})
-	write := func(v any) []byte {
-		var b bytes.Buffer
-		e := json.NewEncoder(&b)
-		e.SetEscapeHTML(false)
-		e.SetIndent("", "  ")
-		if err := e.Encode(v); err != nil {
-			panic(err)
-		}
-		return b.Bytes()
-	}
 	rules["allow"], rules["deny"] = write(allow), write(deny)
 	all["permissions"] = write(rules)
 	return write(all)
 }
 
-// env is the settings' variables, sorted by name. The client gets them with its
-// start too, because it does things before it has read its settings.
-func (c client) env() []profile.EnvVar {
-	var s struct {
-		Env map[string]string `json:"env"`
-	}
-	if err := json.Unmarshal(c.Settings, &s); err != nil {
+// withKey is the settings with those of an agent that has an API key.
+func (c client) withKey(settings []byte) []byte {
+	var all map[string]json.RawMessage
+	read(settings, &all)
+	maps.Copy(all, c.Key.Settings)
+	all["env"] = write(c.variables(APIKey))
+	return write(all)
+}
+
+// read and write are for the built-in file and what is made of it.
+func read(data []byte, to any) {
+	if err := json.Unmarshal(data, to); err != nil {
 		panic(err)
 	}
+}
+
+func write(v any) []byte {
+	var b bytes.Buffer
+	e := json.NewEncoder(&b)
+	e.SetEscapeHTML(false)
+	e.SetIndent("", "  ")
+	if err := e.Encode(v); err != nil {
+		panic(err)
+	}
+	return b.Bytes()
+}
+
+// loopback is the address at which the sandbox reaches the network helper.
+func loopback() string {
+	policy, err := sandboxnet.LookupPolicy(network)
+	if err != nil {
+		panic(err) // a built-in policy
+	}
+	return policy.ProxyURL()
+}
+
+// variables are the variables in the settings.
+func (c client) variables(s SignIn) map[string]string {
+	var is struct {
+		Env map[string]string `json:"env"`
+	}
+	read(c.Settings, &is)
+	if s == APIKey {
+		for name, value := range c.Key.Env {
+			is.Env[name] = strings.ReplaceAll(value, loopbackSlot, loopback())
+		}
+	}
+	return is.Env
+}
+
+func (c client) env() []profile.EnvVar { return c.envWith(Subscription) }
+
+// envWith is the settings' variables, sorted by name. The client gets them with its
+// start too, because it does things before it has read its settings.
+func (c client) envWith(s SignIn) []profile.EnvVar {
 	var out []profile.EnvVar
-	for name, value := range s.Env {
+	for name, value := range c.variables(s) {
 		out = append(out, profile.EnvVar{Name: name, Value: value})
 	}
 	slices.SortFunc(out, func(a, b profile.EnvVar) int { return strings.Compare(a.Name, b.Name) })

@@ -1,0 +1,225 @@
+/* The colours are those of the seat app: the app's own voice is blue, the
+   agent's text stands in a warm box with round corners. */
+:root {
+  color-scheme: light dark;
+  --bg: #eef1f6;
+  --panel: #ffffff;
+  --field: #fbfcfe;
+  --fg: #161a24;
+  --muted: #4d5466;
+  --line: #858a96;
+  --act: #09558a;
+  --act-ink: #ffffff;
+  --act-edge: #09558a;
+  --fill: #2f5743;
+  --link: #09558a;
+  --bubble: #e9e4da;
+  --bubble-ink: #37322b;
+  --bubble-line: #8a8478;
+  --mark: #ffe08a;
+  --mark-ink: #3a2a00;
+  --stop: #b3261e;
+  --stop-ink: #ffffff;
+  --warn: #6b4d0a;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #11131b;
+    --panel: #1d202c;
+    --field: #0a0c12;
+    --fg: #e7e9f0;
+    --muted: #a6abb9;
+    --line: #5e6270;
+    --act: #0e4a73;
+    --act-edge: #74c7f7;
+    --fill: #2f6b4b;
+    --link: #74c7f7;
+    --bubble: #2b2824;
+    --bubble-ink: #e0d9cc;
+    --bubble-line: #857d70;
+    --mark: #5a4300;
+    --mark-ink: #ffe9a8;
+    --stop: #ff6b5e;
+    --stop-ink: #2b0504;
+    --warn: #e6c378;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--fg);
+  font: 1rem/1.5 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  overflow-wrap: anywhere;
+}
+
+header {
+  padding: calc(10px + env(safe-area-inset-top)) max(16px, calc(50% - 19rem)) 10px;
+  border-bottom: 1px solid var(--line);
+  background: var(--panel);
+  color: var(--muted);
+  font-weight: 700;
+}
+
+main {
+  max-width: 40rem;
+  margin: 0 auto;
+  padding: 16px 16px calc(24px + env(safe-area-inset-bottom));
+}
+
+h1, h2, h3 { margin: 0 0 8px; line-height: 1.25; }
+h1 { font-size: 1.5rem; }
+h2 { margin-top: 28px; font-size: 1.15rem; }
+p { margin: 0 0 12px; }
+a { color: var(--link); }
+.quiet { color: var(--muted); }
+
+.warn, .said {
+  padding: 8px 12px;
+  border-left: 4px solid var(--warn);
+  background: var(--panel);
+}
+.said { border-color: var(--act-edge); font-weight: 700; }
+
+.card {
+  display: block;
+  margin: 0 0 10px;
+  padding: 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--panel);
+  color: inherit;
+  text-decoration: none;
+}
+
+/* A panel of facts stands without an edge. What can be tapped has one. */
+.card.fact { border: 0; }
+
+.row { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
+.row > :first-child { min-width: 0; }
+.row > span:last-child { flex: none; color: var(--muted); }
+.card.row { display: flex; }
+.bad { color: var(--stop); font-weight: 700; }
+
+/* Text of an agent: left to right whatever it holds, every blank kept, and
+   wrapped instead of cut. */
+.agent {
+  padding: 10px 12px;
+  border: 1px solid var(--bubble-line);
+  border-radius: 14px;
+  background: var(--bubble);
+  color: var(--bubble-ink);
+}
+.agent, .agent * { direction: ltr; unicode-bidi: bidi-override; }
+.agent h3 { margin: 12px 0 2px; font-size: 0.85rem; }
+.agent h3:first-child { margin-top: 0; }
+.agent h3.want { margin: 0; font-size: 1.15rem; }
+/* The agent's own names, small and in a type that no word of the app has. */
+.raw { font: 400 0.8rem ui-monospace, Menlo, Consolas, monospace; }
+.line, .raw, .short {
+  white-space: break-spaces;
+  overflow-wrap: anywhere;
+}
+.line { min-height: 1.5em; font-family: ui-monospace, Menlo, Consolas, monospace; font-size: 0.9rem; }
+.short { display: block; margin-top: 8px; font-size: 0.9rem; }
+
+/* Text of an agent is read sign by sign: no two of them are drawn as one. This
+   stands after .raw, whose font shorthand would turn ligatures on again. */
+.agent, .agent * { font-variant-ligatures: none; }
+
+/* The lines of a value that has two or more. A number marks where a line of the
+   agent starts, and a long one that wraps gets none. No text of an agent gets
+   left of the rule. */
+.lines { margin: 0; padding: 0 0 0 2.2rem; white-space: normal; }
+.lines.wide { padding-left: 3.6rem; }
+.lines li { padding-left: 8px; border-left: 1px solid var(--bubble-line); }
+.lines li::marker { color: var(--muted); font-size: 0.8em; font-variant-numeric: tabular-nums; }
+/* A note of the app, in the app's own colours and type. */
+.lines .gap {
+  background: var(--panel);
+  color: var(--muted);
+  font: italic 0.85rem/1.8 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  list-style: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+summary { cursor: pointer; }
+details:not([open]) summary::after { content: " Show all"; color: var(--link); font-weight: 700; }
+#end { margin-top: 8px; }
+details .agent:not(summary) { margin-top: 8px; }
+mark { border-radius: 3px; background: var(--mark); color: var(--mark-ink); }
+
+button, .button {
+  position: relative;
+  display: inline-block;
+  min-width: 88px;
+  min-height: 48px;
+  padding: 10px 18px;
+  overflow: hidden;
+  border: 2px solid var(--act-edge);
+  border-radius: 6px;
+  background: var(--act);
+  color: var(--act-ink);
+  font: inherit;
+  font-weight: 700;
+  text-align: center;
+  text-decoration: none;
+  cursor: pointer;
+}
+button.plain, .button.plain { border-color: var(--line); background: transparent; color: var(--fg); }
+button.danger { border-color: var(--stop); background: var(--stop); color: var(--stop-ink); }
+button:disabled { border-color: var(--line); background: transparent; color: var(--muted); cursor: default; }
+:focus-visible { outline: 3px solid var(--fg); outline-offset: 3px; }
+
+form.row > * { flex: 1; }
+.card form { flex: none; }
+.last { margin-top: 32px; }
+
+label { display: block; margin-bottom: 4px; }
+input:not([type="hidden"]) {
+  width: 100%;
+  min-height: 48px;
+  margin-bottom: 12px;
+  padding: 8px 12px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--field);
+  color: var(--fg);
+  font: 1.1rem ui-monospace, Menlo, Consolas, monospace;
+}
+#say { margin-top: 16px; }
+#words { font-size: 1.4rem; font-weight: 700; }
+
+/* The two answers stay in reach while the text scrolls. */
+.bar {
+  position: sticky;
+  bottom: 0;
+  margin: 0 -16px;
+  padding: 10px 16px calc(10px + env(safe-area-inset-bottom));
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+.bar p { margin: 0 0 8px; }
+.bar .row > * { flex: 1; }
+@media (max-height: 420px) { .bar { position: static; } }
+
+#allow {
+  touch-action: none;
+  -webkit-touch-callout: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+#allow .fill {
+  position: absolute;
+  inset: 0;
+  background: var(--fill);
+  transform: scaleX(0);
+  transform-origin: left;
+}
+#allow.held .fill { transform: scaleX(1); transition: transform 1s linear; }
+#allow .word { position: relative; }

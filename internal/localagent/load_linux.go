@@ -37,6 +37,23 @@ func (s *Store) Loader() func(name string) (Agent, error) {
 }
 
 func (s *Store) load(name string, checkCopy func(*tree, pin) error) (Agent, error) {
+	a, err := s.loadFiles(name, checkCopy)
+	if err != nil || a.SignIn != APIKey {
+		return a, err
+	}
+	t, err := s.openState(openTree)
+	if err != nil {
+		return Agent{}, err
+	}
+	defer t.Close()
+	if err := t.hasKey(name); err != nil {
+		return Agent{}, err
+	}
+	return a, nil
+}
+
+// loadFiles is load for an agent whose API key can be missing.
+func (s *Store) loadFiles(name string, checkCopy func(*tree, pin) error) (Agent, error) {
 	if err := CheckName(name); err != nil {
 		return Agent{}, err
 	}

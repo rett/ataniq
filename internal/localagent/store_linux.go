@@ -149,6 +149,7 @@ type record struct {
 	ClientSHA256  string `json:"client_sha256"`
 	ProfileDigest string `json:"profile_digest"`
 	Access        Access `json:"access,omitzero"`
+	SignIn        SignIn `json:"sign_in,omitempty"`
 
 	// Revision is the revision of the Ataniq that wrote the files, and Files the
 	// SHA-256 of each file by its path below the agent's State. A file has more
@@ -219,7 +220,7 @@ func (s *Store) readRecord(t *tree, name string) (record, error) {
 		err = errors.New("it is not what Ataniq wrote")
 	}
 	if err == nil {
-		err = r.Access.Check()
+		err = errors.Join(r.Access.Check(), checkSignIn(r.SignIn))
 	}
 	if err != nil {
 		return record{}, refuse(err, "the record %s of the agent %q cannot be used: %v", t.abs(recordFile(name)), name, err)
@@ -231,6 +232,7 @@ func (s *Store) readRecord(t *tree, name string) (record, error) {
 type Entry struct {
 	Name, Folder, ClientVersion string
 	Access                      Access
+	SignIn                      SignIn
 	Problem                     error
 }
 
@@ -266,7 +268,7 @@ func (s *Store) list(t *tree) ([]Entry, error) {
 		if errors.Is(err, ErrNoAgent) {
 			continue // it went away after the names were read
 		}
-		out = append(out, Entry{Name: name, Folder: r.Folder, ClientVersion: r.ClientVersion, Access: r.Access, Problem: err})
+		out = append(out, Entry{Name: name, Folder: r.Folder, ClientVersion: r.ClientVersion, Access: r.Access, SignIn: r.SignIn, Problem: err})
 	}
 	return out, nil
 }

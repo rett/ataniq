@@ -5,8 +5,9 @@ package main
 // Local mode: one agent of the user on the user's own machine, in a sandbox
 // that the start sequence RunLocal of package sandboxstart checks at every
 // start. The command line gives the agent's name, the epoch, the launch intent,
-// the size of the terminal, and whether the client goes on with its last
-// conversation. All else follows from the name, through package localagent.
+// the size of the terminal, whether the client goes on with its last conversation,
+// and whether it does a job without a user. All else follows from the name, through
+// package localagent.
 //
 // The control socket is made only when the agent was released, so a holder that
 // answers has an agent that runs. A start that is refused ends the holder with
@@ -33,11 +34,15 @@ import (
 
 const localUsageText = `
   ataniq-holder --local NAME --epoch N --launch-intent ID --cols C --rows R [--continue]
+      [--job [--job-cents N]]
 
 --local starts the agent NAME of this user in its sandbox. The agent's folders,
 its sandbox and its command follow from NAME, and no other flag is accepted. ID
 is 32 lower-case hex digits. With --continue the client goes on with its last
 conversation. The command ataniq builds this line.
+
+With --job the client has no user: it does the job that Ataniq keeps for the agent
+and ends. It may spend N cents of a US dollar. Such an agent can only be watched.
 
 Exit status 5: the agent was not started or was stopped again, and none is left.
 The last line on stderr is the reason.
@@ -45,6 +50,9 @@ The last line on stderr is the reason.
 
 // localHint ends the refusal of a command line that names no mode.
 const localHint = "; an agent of this user starts with --local NAME"
+
+// maxJobCents bounds the spending limit of a job: 10,000 US dollars.
+const maxJobCents = 1_000_000
 
 // localFlags are the flags of local mode that take a value. Each is required.
 var localFlags = []string{"local", "epoch", "launch-intent", "cols", "rows"}
@@ -95,6 +103,10 @@ func parseLocal(before []string, dash bool) (config, error) {
 	p.fs.Var(name, "local", "")
 	continues := &bare{p: p, name: "continue"}
 	p.fs.Var(continues, continues.name, "")
+	job := &bare{p: p, name: "job"}
+	p.fs.Var(job, job.name, "")
+	cents := &value{p: p, name: "job-cents"}
+	p.fs.Var(cents, cents.name, "")
 	err := p.fs.Parse(before)
 	if p.dup != "" {
 		return config{}, localRefusal("--" + p.dup + " was given twice")
@@ -104,13 +116,18 @@ func parseLocal(before []string, dash bool) (config, error) {
 		only = only && (!v.set || slices.Contains(localFlags, n))
 	}
 	if !only {
-		return config{}, localRefusal("--local goes with --epoch, --launch-intent, --cols and --rows, and with nothing else but --continue")
+		return config{}, localRefusal("--local goes with --epoch, --launch-intent, --cols and --rows, and with nothing else but --continue, --job and --job-cents")
 	}
 	if err := localagent.CheckName(name.s); err != nil {
 		return config{}, localRefusal(err.Error())
 	}
-	cfg := config{local: name.s, continues: continues.set, launchIntent: p.vals["launch-intent"].s}
+	cfg := config{local: name.s, continues: continues.set, launchIntent: p.vals["launch-intent"].s, job: job.set}
 	var ok bool
+	if cents.set {
+		if cfg.jobCents, ok = epochNumber(cents.s); !ok || !job.set || cfg.jobCents > maxJobCents {
+			return config{}, localRefusal("--job-cents must be a number from 1 to " + strconv.Itoa(maxJobCents) + " and goes with --job")
+		}
+	}
 	if cfg.epoch, ok = epochNumber(p.vals["epoch"].s); !ok {
 		return config{}, localRefusal(epochText)
 	}
@@ -157,17 +174,28 @@ func loadLocal(cfg *config, d deps, out holderOut) (holderMode, int) {
 		out.line("the folder %s of the agent %q cannot be used: it %v", a.HolderState, a.Name, err)
 		return nil, exitLocal
 	}
+	line := a.CommandLine(cfg.continues)
+	if cfg.job {
+		if err := a.CheckJob(); err != nil {
+			out.line("%s", diagnostic(err.Error()))
+			return nil, exitLocal
+		}
+		line = a.JobCommandLine(cfg.continues, cfg.jobCents)
+	}
 	cfg.role = a.Name + "/lead"
 	cfg.runtime, cfg.runtimeVersion = a.Inputs.Runtime, a.Inputs.RuntimeVersion
-	cfg.profileDigest, cfg.argv = a.ProfileDigest, a.CommandLine(cfg.continues)
+	cfg.profileDigest, cfg.argv = a.ProfileDigest, line
 	cfg.tree, cfg.stateDir, cfg.runtimeDir = a.Folder, a.HolderState, a.Runtime
 	cfg.roleLock = filepath.Join(a.State, "role.lock")
 	cfg.daemonLock = filepath.Join(a.State, "daemon.lock")
-	return &localMode{agent: a}, exitOK
+	return &localMode{agent: a, job: cfg.job}, exitOK
 }
 
 // localMode is local mode for one agent.
-type localMode struct{ agent localagent.Agent }
+type localMode struct {
+	agent localagent.Agent
+	job   bool
+}
 
 func (*localMode) state(st *stateFile) { st.Local = true }
 
@@ -240,12 +268,16 @@ func (m *localMode) start(sc startContext) (*session.Session, int) {
 	}
 
 	goOn := ""
-	if cfg.continues {
+	var job []string
+	switch {
+	case cfg.job:
+		job = cfg.argv[len(a.Argv):]
+	case cfg.continues:
 		goOn = a.Continue
 	}
 	st, stop, err := awaitStart(sc.sigc, func(ctx context.Context) (sandboxstart.LocalStarted, error) {
 		return sandboxstart.RunLocal(ctx, sandboxstart.LocalConfig{
-			Name: a.Name, Inputs: in, Profile: a.Profile, Argv: a.Argv, Env: a.Env, Continue: goOn,
+			Name: a.Name, Inputs: in, Profile: a.Profile, Argv: a.Argv, Env: a.Env, Continue: goOn, Job: job,
 			ProfileDigest: a.ProfileDigest, ClientSHA256: a.ClientSHA256,
 			Epoch: cfg.epoch, Intent: cfg.launchIntent,
 		}, sys, localLauncher{launch})
@@ -274,7 +306,7 @@ func (m *localMode) start(sc startContext) (*session.Session, int) {
 	return launch.sess, exitOK
 }
 
-func (*localMode) serve(*session.Session, *serve.Config) {}
+func (m *localMode) serve(_ *session.Session, c *serve.Config) { c.ViewOnly = m.job }
 
 func (*localMode) listenersReady() {}
 

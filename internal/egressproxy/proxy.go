@@ -22,6 +22,13 @@
 // that resolves to any address, so only the Dialer keeps it from the host and
 // its networks.
 //
+// With Config.Refuse the caller names hosts that no client may reach, listed or
+// not (403, denied).
+//
+// With Config.Plain a connection whose first request line is well formed and
+// names another method than CONNECT goes to that handler in place of the 405.
+// It keeps its place in the limits until the handler returns.
+//
 // After the 200 the first TLS record must be a ClientHello whose one
 // server_name equals the CONNECT host, without the encrypted_client_hello
 // extension; any other first record closes both sides. The record goes
@@ -32,17 +39,18 @@
 // ended is logged as idle or shutdown, also after one side half-closed.
 //
 // The proxy holds no credential and no key: it sees only the TLS bytes and
-// never logs headers, content or ClientHello bytes. It writes one journal
-// line through Config.Log per tunnel and per refusal, with the number of the
-// client's account when it is known. The refusal lines and the lines of the
-// tunnels that ended before an accepted ClientHello (no-hello, not-tls,
-// sni-mismatch, ech) share their account's budget of RefusalLinesPerMinute;
-// the lines over it are counted in the account's one refused-held line when
-// the minute ends. A tunnel that carried an accepted ClientHello is always
-// logged. A refusal line names the CONNECT host; it names no host for any
-// other method, whose target can carry a path and a query. What a client writes
-// before the port of a CONNECT can be any text too: with Config.HostsOnly the
-// line has it only when it is a host name or an address.
+// never logs headers, content or ClientHello bytes. What a Plain handler holds
+// and logs is that handler's part. The proxy writes one journal line through
+// Config.Log per tunnel and per refusal, with the number of the client's
+// account when it is known. The refusal lines and the lines of the tunnels that
+// ended before an accepted ClientHello (no-hello, not-tls, sni-mismatch, ech)
+// share their account's budget of RefusalLinesPerMinute; the lines over it are
+// counted in the account's one refused-held line when the minute ends. A tunnel
+// that carried an accepted ClientHello is always logged. A refusal line names
+// the CONNECT host; it names no host for any other method, whose target can
+// carry a path and a query. What a client writes before the port of a CONNECT
+// can be any text too: with Config.HostsOnly the line has it only when it is a
+// host name or an address.
 //
 // A 503 is written and the connection closed at once, without draining what
 // the client sent, so a client that already sent bytes can see a reset in
@@ -93,6 +101,12 @@ type Config struct {
 	// not list. The Dialer must then refuse every address that the client may
 	// not reach, whatever name led to it.
 	AnyName bool
+	// Refuse tells whether a CONNECT to host is refused although Hosts or
+	// AnyName would let it pass. It gets what the client wrote, and a name in
+	// another case or with a trailing dot passes nowhere, so an exact comparison
+	// is enough. It is called for each such CONNECT, also several at once.
+	// Nil refuses none.
+	Refuse func(host string) bool
 	// Port is the only port a CONNECT may name; it must be 443.
 	Port uint16
 	// Signature is the Ataniq-Egress value of every answer: 1 to 128
@@ -106,6 +120,12 @@ type Config struct {
 	// accepted connection. It runs in the accept loop, so it must answer
 	// soon. Nil asks the kernel.
 	Caller func(c net.Conn) (uint32, error)
+	// Plain serves a connection whose first request is not a CONNECT, and the
+	// server closes it when Plain returns. When the server ends, ctx ends, c is
+	// closed, and Serve waits for Plain. The read deadline of HeaderTime still
+	// stands: Plain moves it when it has read its header. Plain must not panic.
+	// Nil refuses such a request with 405.
+	Plain func(ctx context.Context, c *PlainConn)
 	// Log takes one journal line at a time; the server serializes calls.
 	Log func(line string)
 	// HostsOnly makes a refusal line say "(not a host name)" for a CONNECT
@@ -540,6 +560,10 @@ func (s *Server) handle(ctx context.Context, ss *session) {
 	conn := ss.client
 	br := bufio.NewReaderSize(conn, s.c.MaxHeader)
 	conn.SetReadDeadline(time.Now().Add(s.c.HeaderTime))
+	if s.c.Plain != nil && plainRequest(br) {
+		s.c.Plain(ctx, &PlainConn{Conn: conn, r: br, s: s, who: ss.who})
+		return
+	}
 	req, perr := readRequest(br, s.c.MaxHeader)
 	if perr != nil {
 		if ss.forcedReason() != "" {
@@ -588,7 +612,8 @@ func (s *Server) handle(ctx context.Context, ss *session) {
 }
 
 // judge refuses a well-formed request that names no listed name, nor with
-// AnyName a public one, on the listed port; it calls no dialer and no resolver.
+// AnyName a public one, on the listed port, or one that Refuse keeps back; it
+// calls no dialer and no resolver.
 func (s *Server) judge(r request) (int, string) {
 	if r.method != "CONNECT" {
 		return 405, "method"
@@ -599,14 +624,16 @@ func (s *Server) judge(r request) (int, string) {
 	if r.port != strconv.Itoa(int(s.c.Port)) {
 		return 403, "port"
 	}
-	if s.hosts[r.host] {
-		return 0, ""
+	if !s.hosts[r.host] {
+		if !s.c.AnyName {
+			return 403, "not-listed"
+		}
+		if !publicName(r.host) {
+			return 403, "not-public"
+		}
 	}
-	if !s.c.AnyName {
-		return 403, "not-listed"
-	}
-	if !publicName(r.host) {
-		return 403, "not-public"
+	if s.c.Refuse != nil && s.c.Refuse(r.host) {
+		return 403, "denied"
 	}
 	return 0, ""
 }

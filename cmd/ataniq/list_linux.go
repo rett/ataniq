@@ -19,6 +19,7 @@ import (
 	"ataniq/internal/leadholder/buildid"
 	"ataniq/internal/leadholder/session"
 	"ataniq/internal/localagent"
+	"ataniq/internal/localjobs"
 )
 
 // The states of an agent in the list.
@@ -50,11 +51,25 @@ func (a *app) list() error {
 	var notes, reaches []string
 	checked := false
 	load := a.store.Loader()
+	// Any agent does to find the folder that they share.
+	var jobs *localjobs.Store
+	if first, err := a.store.Places(all[0].Name); err == nil {
+		if jobs, err = a.openJobs(first); err == nil {
+			defer jobs.Close()
+		} else if !errors.Is(err, fs.ErrNotExist) {
+			notes = append(notes, fmt.Sprintf("The jobs of the agents cannot be read: %v.", err))
+		}
+	}
 	for _, e := range all {
 		state, note := a.state(e, load)
 		fmt.Fprintf(w, "%s\t%s\t%s\n", e.Name, state, printable(e.Folder))
 		if note != "" && !slices.Contains(notes, note) {
 			notes = append(notes, note)
+		}
+		if ag, err := a.store.Places(e.Name); err == nil && jobs != nil {
+			if note := a.withoutRunner(ag, jobs); note != "" {
+				notes = append(notes, note)
+			}
 		}
 		// Not the access of e: a record that is damaged can have one too.
 		if access, err := a.store.Access(e.Name); err != nil {
@@ -95,7 +110,7 @@ func (a *app) state(e localagent.Entry, load func(string) (localagent.Agent, err
 		return state, note
 	}
 	if err != nil {
-		note = e.Name + ": " + err.Error() + "."
+		note = e.Name + ": " + noAgent(err, e.Name).Error() + "."
 		if running {
 			note += " It is still running. Stop it with: ataniq stop " + e.Name
 		}
@@ -114,7 +129,11 @@ func (a *app) doing(ag localagent.Agent, running bool) (state, note string) {
 		if err == nil {
 			if st, err := client(ag).Status(epoch); err == nil {
 				if a.runsWith(ag) == hasOther {
-					note = ag.Name + " runs with what it was allowed to reach before you changed that. To restart it: ataniq stop " + ag.Name + ", and then ataniq open " + ag.Name + "."
+					had := "what it was allowed to reach"
+					if ag.SignIn == localagent.APIKey {
+						had += ", or the sign-in that it had,"
+					}
+					note = ag.Name + " runs with " + had + " before you changed that. To restart it: ataniq stop " + ag.Name + ", and then ataniq open " + ag.Name + "."
 				}
 				if st.WriterPresent {
 					return stateOpen, note

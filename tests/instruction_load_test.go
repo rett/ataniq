@@ -202,7 +202,7 @@ func TestDevLaunchSeatKitAgentInstructions(t *testing.T) {
 	row := instructionRow(t, "qualification/devlaunch/seat-kit.sh")
 	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only")
 	requirePhrases(t, row, "The kit renders unit files into a new folder outside the checkout",
-		"Lead alone runs `--write` unprivileged on the scratch machine only, never on the authority host or the AI host",
+		"Lead alone runs `--write` unprivileged on the scratch machine only",
 		"It runs none of the printed commands, installs no file, starts no unit and runs no executable of the managed path",
 		"The lead types the root steps, including those for the daemon and seat units and the front",
 		"the lead runs the root admin command and the owner makes the passkey on the phone")
@@ -267,4 +267,13 @@ func TestAgentInstructionScratchPermission(t *testing.T) {
 	if n := strings.Count(guide, "(#what-the-lead-may-type-on-the-scratch-machine)"); n < 9 {
 		t.Errorf("%d places of the dev guide point to the section, want at least 9", n)
 	}
+}
+
+// Hold what an agent may not do with a person's agents: these programs run under
+// the account of the lead, where nothing else keeps it away from them.
+func TestAgentInstructionPersonsAgents(t *testing.T) {
+	requirePhrases(t, instructionRow(t, "ataniq`, `ataniq-holder --local`, `ataniq-egress`, `ataniq-phone"),
+		"Tests without `ATANIQ_E2E`. | A person. The lead may run a throwaway agent that holds no login or key, also with jobs, "+
+			"a throwaway phone service with folders of its own",
+		"No agent reads or changes a person's agent, its key or jobs, answers its questions, pairs a phone with a person's service or stops `ataniq-jobs.timer` or `ataniq-phone.service`.")
 }

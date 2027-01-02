@@ -720,7 +720,7 @@ func TestAgentOfTheFirstRevision(t *testing.T) {
 	}
 	f.isOf(s, got)
 	b, err := os.ReadFile(f.recordFile())
-	if err != nil || !bytes.Contains(b, []byte(`"revision": 3,`)) {
+	if err != nil || !bytes.Contains(b, []byte(`"revision": 4,`)) {
 		t.Errorf("the record is %s (%v)", b, err)
 	}
 }

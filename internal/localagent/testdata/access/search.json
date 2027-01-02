@@ -18,6 +18,19 @@
     "DISABLE_TELEMETRY": "1",
     "DISABLE_UPDATES": "1"
   },
+  "hooks": {
+    "PermissionRequest": [
+      {
+        "hooks": [
+          {
+            "timeout": 43800,
+            "type": "http",
+            "url": "http://127.0.0.1:21443/ask"
+          }
+        ]
+      }
+    ]
+  },
   "permissions": {
     "allow": [
       "WebSearch"

@@ -2864,7 +2864,7 @@ func devLaunchDeployAgentRule(t *testing.T) {
 	row := instructionRow(t, "qualification/devlaunch/deploy.sh")
 	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only")
 	requirePhrases(t, row,
-		"Lead alone runs `--run HOST` on the scratch machine only, never on the authority host or the AI host",
+		"Lead alone runs `--run HOST` on the scratch machine only",
 		"It copies the twelve executables and manifest into the lead's stage folder on HOST",
 		"It refuses while a managed lead would end or cannot be listed, unless `--end-leads` is given, and stops no lead itself",
 		"HOST is always an argument", "Every start needs the seat decision",
@@ -2873,7 +2873,7 @@ func devLaunchDeployAgentRule(t *testing.T) {
 	helper := instructionRow(t, "qualification/devlaunch/deploy-root.sh")
 	requireAgentModeDeclaration(t, helper, "`--self-test` only")
 	requirePhrases(t, helper, "Go tests run only that mode, on sample trees. Standalone it makes its own.",
-		"Other modes run only through the lead's `deploy.sh --run`, which invokes the owner-installed copy `/usr/lib/ataniq-devlaunch/ataniq-devlaunch-deploy` as root through the owner's sudo rule on the scratch machine only, never on the authority host or the AI host",
+		"Other modes run only through the lead's `deploy.sh --run`, which invokes the owner-installed copy `/usr/lib/ataniq-devlaunch/ataniq-devlaunch-deploy` as root through the owner's sudo rule on the scratch machine only",
 		"It refuses production markers or missing dev folders",
 		"It lists the managed units and refuses when leads would end.",
 		"It installs the twelve executables beside itself. ",

@@ -22,8 +22,10 @@ import (
 
 const (
 	// MaxConns is how many connections are carried at once. One more is
-	// closed at once.
-	MaxConns = 64
+	// closed at once. It is more than the 64 tunnels and the 20 questions to the
+	// user that the peer takes, so that questions, which can wait for hours, keep
+	// no tunnel out.
+	MaxConns = 96
 	// DialTime bounds the dial of the socket.
 	DialTime = 10 * time.Second
 )

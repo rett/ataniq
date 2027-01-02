@@ -473,6 +473,7 @@ func TestLocal(t *testing.T) {
 	for name, test := range map[string]func(*testing.T, *localWorld){
 		"start and stop":      localStartStop,
 		"command lines":       localCommandLines,
+		"a job":               localJob,
 		"stop signal":         localStopSignal,
 		"signal in the start": localSignalInStart,
 		"crash":               localCrash,
@@ -581,6 +582,54 @@ func localCommandLines(t *testing.T, w *localWorld) {
 			t.Fatal(err)
 		}
 		h.wait()
+	}
+}
+
+// localJob runs a job. The sandbox gets the fixed command line, nobody can write to
+// it, and its exit status and last line can be read when the holder has ended.
+func localJob(t *testing.T, w *localWorld) {
+	h := w.start(1, "--job")
+	w.refused(h, exitLocal, `the agent "`+localTestName+`" has no job`)
+	w.write(strings.TrimPrefix(w.agent.State, w.base)+"/assignment/job.md", "sort the letters", 0o600)
+	w.orders(standInOrders{Script: `raw; say UP; wait`})
+	h = w.start(2, "--continue", "--job", "--job-cents", "250")
+	w.ready(h, 2)
+	var argv []string
+	b, err := os.ReadFile(w.base + "/tools/argv.json")
+	if err == nil {
+		err = json.Unmarshal(b, &argv)
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := append([]string{"--"}, w.agent.JobCommandLine(true, 250)...)
+	if len(want) < 10 || len(argv) < len(want) || !slices.Equal(argv[len(argv)-len(want):], want) {
+		t.Errorf("the sandbox starts %q, want it to end with %q", argv, want)
+	}
+	if strings.Contains(string(b), "sort the letters") {
+		t.Error("the job is on the command line")
+	}
+	if _, err := w.ctl.Ticket(2, wire.RoleWriter); err == nil || !strings.Contains(err.Error(), wire.CodeWriterRefused) {
+		t.Errorf("a ticket for writing: %v", err)
+	}
+	if _, err := w.ctl.Ticket(2, wire.RoleViewer); err != nil {
+		t.Errorf("no ticket for watching: %v", err)
+	}
+	if err := w.ctl.Stop(2); err != nil {
+		t.Fatal(err)
+	}
+	h.wait()
+	if got, err := w.agent.JobResult(2); err != nil || got.Answer != nil || got.Exit < 0 {
+		t.Errorf("the result is %+v %v", got, err)
+	}
+
+	// It is longer than a row of the terminal.
+	answer := `{"type":"result","result":"` + strings.Repeat("sorted", 50) + `"}`
+	w.orders(standInOrders{Script: "say " + answer + "; exit 3"})
+	h = w.start(3, "--job")
+	h.wait()
+	if got, err := w.agent.JobResult(3); err != nil || got.Exit != 3 || string(got.Answer) != answer {
+		t.Errorf("the result is %+v (%s) %v; stderr: %s", got, got.Answer, err, h.errs)
 	}
 }
 
@@ -832,6 +881,11 @@ func TestLocalCommandLine(t *testing.T) {
 		"another word":     {append([]string{"--continue=--other"}, good...), only},
 		"a conversation":   {append(slices.Clone(good), "--continue", "one"), only},
 		"a bad name":       {with(1, "../x"), "cannot be the name of an agent"},
+		"a job twice":      {append([]string{"--job", "--job"}, good...), "--job was given twice"},
+		"a job of words":   {append([]string{"--job=sort"}, good...), only},
+		"cents alone":      {append([]string{"--job-cents", "5"}, good...), "goes with --job"},
+		"no cents":         {append([]string{"--job", "--job-cents", "0"}, good...), "--job-cents must be"},
+		"too many cents":   {append([]string{"--job", "--job-cents", "1000001"}, good...), "--job-cents must be"},
 		"no name":          {with(1, ""), "cannot be the name of an agent"},
 		"epoch 0":          {with(3, "0"), "--epoch"},
 		"no epoch":         {good[:2], "--epoch"},

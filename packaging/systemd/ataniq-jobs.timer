@@ -1,0 +1,10 @@
+[Unit]
+Description=Ataniq: look each minute for jobs that are due
+Documentation=file:/usr/share/doc/ataniq/working-alone.md
+
+[Timer]
+OnCalendar=*-*-* *:*:00
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

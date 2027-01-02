@@ -26,7 +26,9 @@ import (
 const (
 	buildDir = "build/local"
 	docDir   = "usr/share/doc/ataniq/"
-	guide    = "docs/one-machine.md"
+
+	unitSource = "packaging/systemd"
+	unitDir    = "usr/lib/systemd/user/"
 
 	maintainerName = "The Ataniq project"
 	// maintainerAddress is the mail address for the Maintainer field. The
@@ -49,6 +51,9 @@ var depends = []string{
 	"dbus-user-session",
 }
 
+// guides are the pages for users. They link to each other, so they stand in one folder.
+var guides = []string{"docs/one-machine.md", "docs/working-alone.md"}
+
 // programs are the programs of the one-machine mode and their folders.
 // cmd/ataniq finds the others in ../libexec/ataniq-local. They are not in
 // /usr/lib/ataniq, which is the folder of the managed installation.
@@ -57,8 +62,13 @@ var programs = []struct{ name, dir string }{
 	{"ataniq-console", "usr/libexec/ataniq-local/"},
 	{"ataniq-egress", "usr/libexec/ataniq-local/"},
 	{"ataniq-holder", "usr/libexec/ataniq-local/"},
+	{"ataniq-phone", "usr/libexec/ataniq-local/"},
 	{"ataniq-probe", "usr/libexec/ataniq-local/"},
 }
+
+// units are for the systemd of each user. The package enables none of them: the
+// command ataniq does, when the user asks for what they are for.
+var units = []string{"ataniq-jobs.service", "ataniq-jobs.timer", "ataniq-phone.service"}
 
 // notices is the folder with the notices of each module that a program has in
 // it. A module that is not here is refused.
@@ -198,13 +208,18 @@ func contents(root string, modules []string) ([]file, error) {
 	for _, p := range programs {
 		add(p.dir+p.name, path.Join(buildDir, p.name), 0o755)
 	}
+	for _, u := range units {
+		add(unitDir+u, path.Join(unitSource, u), 0o644)
+	}
 	// Debian's place for a package's licence.
 	add(docDir+"copyright", "LICENSE", 0o644)
-	switch _, err := os.Lstat(filepath.Join(root, guide)); {
-	case err == nil:
-		add(docDir+path.Base(guide), guide, 0o644)
-	case !errors.Is(err, fs.ErrNotExist):
-		return nil, err
+	for _, guide := range guides {
+		switch _, err := os.Lstat(filepath.Join(root, guide)); {
+		case err == nil:
+			add(docDir+path.Base(guide), guide, 0o644)
+		case !errors.Is(err, fs.ErrNotExist):
+			return nil, err
+		}
 	}
 	for _, module := range modules {
 		dir, ok := notices[module]
@@ -247,8 +262,9 @@ Priority: optional
 Homepage: %s
 Description: run an AI agent locked into one folder
  Ataniq runs the client of an AI provider in a sandbox on this computer. The
- agent sees one folder and none of your other files, and reaches only its
- provider on the network. It runs under your own account, without root.
+ agent sees one folder and none of your other files. On the network it reaches
+ only its provider, unless you allow it the web. It runs under your own account,
+ without root.
  .
  You install the client yourself. Then begin with: ataniq new notes
  .

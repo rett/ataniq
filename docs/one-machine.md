@@ -26,15 +26,8 @@ ataniq new thesis ~/Documents/thesis
 ```
 
 Each start checks the sandbox first, which can take a minute. Then you type to
-the agent. Press `Ctrl+\`, then one of these:
-
-| Key | What it does |
-| --- | --- |
-| `q` | Closes the window. The agent goes on |
-| `?` | Shows help |
-| `PgUp` | Shows earlier output |
-| `Esc` | Goes back to the agent |
-
+the agent. Press `Ctrl+\`, and then `q` to close the window while the agent goes
+on, `?` for help, `PgUp` for earlier output, or `Esc` to go back.
 `ataniq open notes` shows the agent again.
 
 ## Sign in
@@ -83,12 +76,11 @@ States in the list:
 
 At first this is off. You choose for each agent:
 
-| Command | What the agent can do |
-| --- | --- |
-| `ataniq access notes web off` | Neither search nor open websites |
-| `ataniq access notes web search` | Search, which its provider does, but open no website |
-| `ataniq access notes web on` | Search, and open every public website |
-| `ataniq access notes add example.org` | Open this website, also with the web off |
+- `ataniq access notes web off`: neither search nor open websites
+- `ataniq access notes web search`: search, which its provider does, but open no
+  website
+- `ataniq access notes web on`: search, and open every public website
+- `ataniq access notes add example.org`: open this website, also with the web off
 
 Only this exact name counts, not `www.example.org`.
 `ataniq access notes remove example.org` takes it away.
@@ -113,6 +105,14 @@ Even with the web on, an agent opens only encrypted websites (https), and never
 reaches your computer itself or your home network. Two known limits: the public
 address of your router, where that answers from inside, and machines with public
 addresses that you reach through a VPN or an office network.
+
+## Let it work while you are away
+
+[An agent that works on its own](working-alone.md) can use:
+
+- [your phone](working-alone.md#answer-on-your-phone), to ask you there
+- [a schedule](working-alone.md#give-it-work-on-a-schedule), with work for set times
+- [an API key](working-alone.md#use-an-api-key), in place of the sign-in
 
 ## What the agent can reach
 
@@ -212,7 +212,8 @@ ataniq stop notes
 ataniq remove notes
 ```
 
-This deletes what Ataniq keeps for the agent, with its sign-in and
-conversations, once you have typed its name. The folder that it worked in stays.
+This deletes what Ataniq keeps for the agent, with its sign-in, key, jobs and
+conversations, once you have typed its name. Its folder stays.
 
-Remove your agents before you uninstall Ataniq with `sudo apt remove ataniq`.
+Remove your agents, and type `ataniq phone off`, before you uninstall Ataniq with
+`sudo apt remove ataniq`.

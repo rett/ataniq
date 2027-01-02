@@ -1,0 +1,12 @@
+[Unit]
+Description=Ataniq: start the jobs of your agents that are due
+Documentation=file:/usr/share/doc/ataniq/working-alone.md
+
+# No hardening here: what it starts must be able to make a sandbox.
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/ataniq run-due
+# It waits for no job to end, but it can wait for a command that has the lock of an
+# agent, and stop what a run that was cut off has left. While it hangs, the timer
+# starts no other.
+TimeoutStartSec=300

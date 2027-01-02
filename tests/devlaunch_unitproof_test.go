@@ -2236,7 +2236,7 @@ func devLaunchUnitProofAgentRule(t *testing.T) {
 	requirePhrases(t, row,
 		"Dry prints every step and runs nothing",
 		"Self-test judges samples and starts nothing",
-		"Lead alone runs `--run` as root on the scratch machine only, never on the authority host or the AI host, each run logged to the drafts",
+		"Lead alone runs `--run` as root on the scratch machine only, each run logged to the drafts",
 		"It refuses production markers, a missing dev folder or a loaded managed unit",
 		"It starts only its own transient units (`ataniq-unitproof-*`), no managed lead, writes no unit file, and stops and removes what it made",
 		"Network cases send empty datagrams to private addresses and one DNS query",

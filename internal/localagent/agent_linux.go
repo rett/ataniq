@@ -43,6 +43,7 @@ type Agent struct {
 	Name   string
 	Folder string // the user's folder it works in
 	Access Access // what it may reach; a running one can still have another: see SetAccess
+	SignIn SignIn // as for Access: see SetKey
 
 	// State holds inputs.json, and has room for the epoch and the locks.
 	State string
@@ -88,8 +89,12 @@ func (s *Store) given(r record) (map[string][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	settings := s.client.settingsFor(r.ClientVersion, r.Access)
+	if r.SignIn == APIKey {
+		settings = s.client.withKey(settings)
+	}
 	return map[string][]byte{
-		"settings.json":   s.client.settingsFor(r.ClientVersion, r.Access),
+		"settings.json":   settings,
 		"instructions.md": []byte(r.Access.instructions()),
 		"git/config":      []byte("[user]\n\tname = " + r.Name + "\n\temail = " + r.Name + "@invalid\n"),
 		"filter.bpf":      filter,
@@ -106,7 +111,7 @@ func sum(b []byte) string {
 func (s *Store) places(r record) Agent {
 	l := layout(s.state, r.Name)
 	return Agent{
-		Name: r.Name, Folder: r.Folder, Access: r.Access,
+		Name: r.Name, Folder: r.Folder, Access: r.Access, SignIn: r.SignIn,
 		State: path.Join(s.state, "agents", r.Name), HolderState: l.Holder(),
 		Runtime:       sandboxstart.RuntimeFolder(s.runtimeRoot(), l.Role),
 		Egress:        path.Join(s.runtime, "egress", r.Name),
@@ -128,13 +133,13 @@ func (s *Store) agent(r record, files map[string][]byte, tools Tools) (Agent, er
 	a.gitID = r.GitID
 	own := a.State
 	// The runtime folder cannot be in this list: the start binds files from it.
-	never := []string{s.home + "/.ssh", s.home + "/.gnupg"}
+	never := []string{s.home + "/.ssh", s.home + "/.gnupg", path.Join(s.state, keysDir)}
 	for _, rt := range profile.Runtimes() {
 		never = append(never, s.home+"/"+rt.ConfigDirName())
 	}
 	a.Argv = []string{profile.AgentInside + "/bin/" + s.client.Program}
 	a.Continue = s.client.Continue.Word
-	a.Env = s.client.env()
+	a.Env = s.client.envWith(r.SignIn)
 	a.Inputs = sandboxstart.Inputs{
 		Version: sandboxstart.InputsVersion,
 		Project: l.Project, LayoutRole: l.Role, StateRoot: s.state, RuntimeRoot: s.runtimeRoot(),

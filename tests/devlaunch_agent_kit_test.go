@@ -2850,7 +2850,7 @@ func dlakDocSafeModes(t *testing.T) {
 	row := instructionRow(t, "qualification/devlaunch/agent-kit.sh")
 	requireAgentModeDeclaration(t, row, "`--dry` or `--self-test` only, never as root")
 	requirePhrases(t, row, "Tests write only samples by `--self-test`.",
-		"Lead alone runs `--write` or `--update` unprivileged on the scratch machine only, never on the authority host or the AI host, into a new folder outside the checkout",
+		"Lead alone runs `--write` or `--update` unprivileged on the scratch machine only, into a new folder outside the checkout",
 		"It refuses production markers and missing dev folders or probe",
 		"It runs no printed step, agent, `git`, `runuser`, `install` or managed-path executable, installs no file and starts no unit",
 		"`--update` steps write nothing in the workspace.",

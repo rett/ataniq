@@ -55,6 +55,33 @@ func client(ag localagent.Agent) holderctl.Client {
 	return holderctl.Client{State: ag.State, Runtime: ag.Runtime}
 }
 
+// form is how an agent is started.
+type form struct {
+	cols, rows int
+	fresh      bool      // with a new conversation, not the last one
+	job        *jobStart // nil for an agent on a screen
+}
+
+// jobStart is what a start for a job has besides.
+type jobStart struct {
+	cents uint64 // that it may spend, or 0
+	// record is called with the epoch before the agent is started.
+	record func(epoch uint64) error
+}
+
+// programs finds Ataniq's own programs.
+func (a *app) programs(names ...string) (map[string]string, error) {
+	progs := map[string]string{}
+	for _, p := range names {
+		file, err := a.host.Program(p)
+		if err != nil {
+			return nil, fmt.Errorf("%s, a part of Ataniq itself, is missing: install the package of Ataniq again", p)
+		}
+		progs[p] = file
+	}
+	return progs, nil
+}
+
 // open shows the agent and starts it first if it does not run. With fresh it starts
 // it with a new conversation.
 func (a *app) open(ctx context.Context, name string, fresh bool) error {
@@ -67,11 +94,9 @@ func (a *app) open(ctx context.Context, name string, fresh bool) error {
 	if !ok {
 		return errors.New("there is no terminal to show the agent in: run this command in a terminal window, without a pipe")
 	}
-	progs := map[string]string{}
-	for _, p := range []string{holderProgram, egressProgram, consoleProgram} {
-		if progs[p], err = a.host.Program(p); err != nil {
-			return fmt.Errorf("%s, a part of Ataniq itself, is missing: install the package of Ataniq again", p)
-		}
+	progs, err := a.programs(holderProgram, egressProgram, consoleProgram)
+	if err != nil {
+		return err
 	}
 	// The lock ends with this process, or when the console takes its place.
 	lock, err := a.lock(ctx, ag)
@@ -93,7 +118,8 @@ func (a *app) open(ctx context.Context, name string, fresh bool) error {
 	goesOn := false
 	switch {
 	case epoch == 0:
-		if epoch, goesOn, err = a.start(ctx, ag, outdated, fresh, progs, cols, rows); err != nil {
+		a.letRecord(ctx, ag)
+		if epoch, goesOn, err = a.start(ctx, ag, outdated, progs, form{cols: cols, rows: rows, fresh: fresh}); err != nil {
 			return err
 		}
 	case fresh:
@@ -120,7 +146,7 @@ func (a *app) sayRunning(ag localagent.Agent) {
 	case has == hasThis && what != "":
 		fmt.Fprintf(a.out, "%q %s.\n", ag.Name, what)
 	case has == hasOther, has == notSure && what != "":
-		fmt.Fprintf(a.out, "%q %s\n%s:\n%s", ag.Name, reach(ag.Access), has, restart(ag.Name))
+		fmt.Fprintf(a.out, "%q %s\n%s:\n%s", ag.Name, reach(ag.Access), has.of(ag), restart(ag.Name))
 	}
 }
 
@@ -293,10 +319,10 @@ func (a *app) renewGit(ag localagent.Agent) (localagent.Agent, error) {
 }
 
 // start starts the two units and waits for the holder. When it fails it leaves
-// neither behind. An agent that does not fit this Ataniq is renewed first. Unless
-// fresh is set, the client goes on with its last conversation if it has one, which
-// goesOn says.
-func (a *app) start(ctx context.Context, ag localagent.Agent, outdated, fresh bool, progs map[string]string, cols, rows int) (epoch uint64, goesOn bool, err error) {
+// neither behind, or its error says so. An agent that does not fit this Ataniq is
+// renewed first. Unless f.fresh is set, the client goes on with its last conversation
+// if it has one, which goesOn says.
+func (a *app) start(ctx context.Context, ag localagent.Agent, outdated bool, progs map[string]string, f form) (epoch uint64, goesOn bool, err error) {
 	ch, err := a.build()
 	if err == nil {
 		err = ch.BeforeLaunch(progs[holderProgram])
@@ -322,33 +348,43 @@ func (a *app) start(ctx context.Context, ag localagent.Agent, outdated, fresh bo
 	if what != "" {
 		what = ", which " + what
 	}
-	goesOn = !fresh && a.store.HasConversation(ag)
+	goesOn = !f.fresh && a.store.HasConversation(ag)
 	last := ""
 	if goesOn {
 		last = " It goes on with your last conversation."
 	}
 	fmt.Fprintf(a.out, "Starting %q%s.%s Its sandbox is checked first, which can take a minute.\n", ag.Name, what, last)
 
-	epoch, err = a.launch(ctx, ag, ch, goesOn, progs, cols, rows)
+	epoch, err = a.launch(ctx, ag, ch, goesOn, progs, f)
 	if err != nil {
 		left := "nothing of it is left running"
 		if serr := a.units.Stop(agentUnit(ag.Name), egressUnit(ag.Name)); serr != nil {
 			left = fmt.Sprintf("it may still be running (%v), so run: ataniq stop %s", serr, ag.Name)
 		}
+		if f.job != nil {
+			return 0, false, fmt.Errorf("%w; %s", err, left)
+		}
 		again := "ataniq open " + ag.Name
-		if fresh {
+		if f.fresh {
 			again = openFresh(ag.Name)
 		} else if goesOn && errors.Is(err, errEnded) {
 			again += ". If that ends too, start it with a new conversation: " + openFresh(ag.Name)
 		}
 		return 0, false, fmt.Errorf("the agent %q did not start, because %w; %s. Try again with: %s", ag.Name, err, left, again)
 	}
+	if f.job != nil {
+		return epoch, goesOn, nil
+	}
 	until, linger := " or you", ""
 	if !a.host.Lingers() {
 		until, linger = ", you log out, or you", " To let it go on after a logout: loginctl enable-linger"
 	}
 	fmt.Fprintf(a.out, "%s.\n%q runs until the computer restarts%s type: ataniq stop %s.%s\n", checksLine, ag.Name, until, ag.Name, linger)
-	if epoch == 1 {
+	switch {
+	case epoch != 1:
+	case ag.SignIn == localagent.APIKey:
+		fmt.Fprintln(a.out, "It uses its API key, so there is no sign-in on the client's own screen.")
+	default:
 		fmt.Fprintln(a.out, "The first time, sign in on the client's own screen.")
 	}
 	if goesOn {
@@ -359,7 +395,7 @@ func (a *app) start(ctx context.Context, ag localagent.Agent, outdated, fresh bo
 }
 
 // launch leaves what it started running when it fails.
-func (a *app) launch(ctx context.Context, ag localagent.Agent, ch *buildid.Checker, goesOn bool, progs map[string]string, cols, rows int) (uint64, error) {
+func (a *app) launch(ctx context.Context, ag localagent.Agent, ch *buildid.Checker, goesOn bool, progs map[string]string, f form) (uint64, error) {
 	helper := egressUnit(ag.Name)
 	// One that is left from a crash still has the name.
 	if left, err := a.units.Running(helper); err != nil {
@@ -393,10 +429,22 @@ func (a *app) launch(ctx context.Context, ag localagent.Agent, ch *buildid.Check
 	if err := os.Remove(path.Join(ag.State, logFile)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return 0, also(fmt.Errorf("the last words of its earlier start cannot be removed: %w", err), hold.Undo())
 	}
-	if err := a.units.Start(a.agentService(ag, progs[holderProgram], hold.N, intent, cols, rows, goesOn)); err != nil {
+	if f.job != nil {
+		if err := f.job.record(hold.N); err != nil {
+			return 0, also(fmt.Errorf("its start cannot be recorded: %w", err), hold.Undo())
+		}
+	}
+	if err := a.units.Start(a.agentService(ag, progs[holderProgram], hold.N, intent, goesOn, f)); err != nil {
 		return 0, also(fmt.Errorf("systemd cannot run it: %w", err), hold.Undo())
 	}
 	err = a.await(ctx, ag, hold.N, a.lim.start)
+	if f.job != nil && errors.Is(err, errEnded) {
+		// A job can be done before the holder was asked. One whose sandbox was
+		// refused leaves no record.
+		if _, rerr := ag.JobResult(hold.N); rerr == nil {
+			err = nil
+		}
+	}
 	if errors.Is(err, errEnded) || errors.Is(err, errSilent) {
 		if said := holderSaid(ag); said != "" {
 			err = fmt.Errorf("%w: %s", err, said)
@@ -491,8 +539,9 @@ func askTunnel(ctx context.Context, socket, place string) ([]byte, error) {
 	return sandboxnet.ReadProxyHead(conn, maxAnswerHead)
 }
 
-// egressService is the unit of the network helper. The digest ties it to the access
-// of ag: it refuses to serve any other, also when systemd starts it again later.
+// egressService is the unit of the network helper. The digest ties it to the access and
+// the sign-in of ag: it refuses to serve any other, also when systemd starts it again
+// later.
 func (a *app) egressService(ag localagent.Agent, program string) unit {
 	return unit{
 		Name: egressUnit(ag.Name), Description: "Network helper of the Ataniq agent " + ag.Name,
@@ -502,7 +551,7 @@ func (a *app) egressService(ag localagent.Agent, program string) unit {
 		},
 		// The helper follows no link in its runtime folder, so it gets the real path.
 		Env:  a.placesEnv(path.Dir(ag.Profile.Folder.RuntimeDir)),
-		Argv: []string{program, ag.Name, ag.Access.Digest()},
+		Argv: []string{program, ag.Name, ag.HelperDigest()},
 	}
 }
 
@@ -525,10 +574,16 @@ func (a *app) placesEnv(runtime string) []string {
 // agentService is the holder's unit. The time to stop leaves the holder room to
 // end the agent and to write its last record: without that record the end looks
 // like a crash.
-func (a *app) agentService(ag localagent.Agent, program string, epoch uint64, intent string, cols, rows int, goesOn bool) unit {
-	argv := append([]string{program}, holderArgs(ag.Name, epoch, intent, cols, rows)...)
+func (a *app) agentService(ag localagent.Agent, program string, epoch uint64, intent string, goesOn bool, f form) unit {
+	argv := append([]string{program}, holderArgs(ag.Name, epoch, intent, f.cols, f.rows)...)
 	if goesOn {
 		argv = append(argv, "--continue")
+	}
+	if f.job != nil {
+		argv = append(argv, "--job")
+		if f.job.cents > 0 {
+			argv = append(argv, "--job-cents", strconv.FormatUint(f.job.cents, 10))
+		}
 	}
 	return unit{
 		Name: agentUnit(ag.Name), Description: "Ataniq agent " + ag.Name,
@@ -543,7 +598,7 @@ func (a *app) agentService(ag localagent.Agent, program string, epoch uint64, in
 	}
 }
 
-// holderArgs is the holder's command line in this mode, but for --continue. The
+// holderArgs is what every command line of the holder has in this mode. The
 // holder loads the agent by its name and takes everything else from it.
 func holderArgs(name string, epoch uint64, intent string, cols, rows int) []string {
 	within := func(n, unset, least, most int) string {
@@ -562,7 +617,7 @@ func holderArgs(name string, epoch uint64, intent string, cols, rows int) []stri
 }
 
 // show gives the terminal to the console. The first window writes to the agent
-// and a second one only looks on.
+// and a second one only looks on. So does each window of an agent that does a job.
 func (a *app) show(ag localagent.Agent, epoch uint64, console string) error {
 	ch, err := a.build()
 	if err == nil {
@@ -573,9 +628,14 @@ func (a *app) show(ag localagent.Agent, epoch uint64, console string) error {
 	}
 	role := wire.RoleWriter
 	ticket, err := client(ag).Ticket(epoch, role)
-	if busy(err) {
+	works := refusedWith(err, wire.CodeWriterRefused)
+	if works || refusedWith(err, wire.CodeBusy) {
 		role = wire.RoleViewer
-		if ticket, err = client(ag).Ticket(epoch, role); busy(err) {
+		ticket, err = client(ag).Ticket(epoch, role)
+		switch full := refusedWith(err, wire.CodeBusy); {
+		case full && works:
+			return fmt.Errorf("the agent %q is at work on a job and already open in a window, and there is no room for a second: close that one and try again", ag.Name)
+		case full:
 			return fmt.Errorf("the agent %q is already open in two windows, and there is no room for a third: close one of them and try again", ag.Name)
 		}
 	}
@@ -590,7 +650,11 @@ func (a *app) show(ag localagent.Agent, epoch uint64, console string) error {
 	argv := []string{console, "--attach", ag.Runtime, "--ticket-file", file, "--agent", ag.Name}
 	if role == wire.RoleViewer {
 		argv = append(argv, "--viewer")
-		fmt.Fprintf(a.out, "%q is already open in another window. This one shows it, and you cannot type here.\n", ag.Name)
+		why := "is already open in another window. This one"
+		if works {
+			why = "is at work on a job. This window"
+		}
+		fmt.Fprintf(a.out, "%q %s shows it, and you cannot type here.\n", ag.Name, why)
 	}
 	if err := a.host.Handover(argv); err != nil {
 		os.Remove(file)
@@ -599,9 +663,9 @@ func (a *app) show(ag localagent.Agent, epoch uint64, console string) error {
 	return nil
 }
 
-func busy(err error) bool {
+func refusedWith(err error, code string) bool {
 	var no *holderctl.Refusal
-	return errors.As(err, &no) && no.Code == wire.CodeBusy
+	return errors.As(err, &no) && no.Code == code
 }
 
 // writeTicket puts the ticket in place whole: the console takes an empty file
@@ -644,32 +708,47 @@ func (a *app) stop(ctx context.Context, name string) error {
 	if errors.Is(loadErr, localagent.ErrOutdated) {
 		loadErr = nil // all that a stop needs is known
 	}
+	// The runner of a job stops the agent itself. It needs the lock for that.
+	working, err := a.units.Running(jobUnit(name))
+	if err != nil {
+		return noSystemd(err)
+	}
+	if working {
+		if err := a.units.Stop(jobUnit(name)); err != nil {
+			return fmt.Errorf("the job of the agent %q cannot be stopped (%w): try again, or log out, which ends it", name, err)
+		}
+	}
+	known := &ag
 	if loadErr == nil {
 		lock, err := a.lock(ctx, ag)
 		if err != nil {
 			return err
 		}
 		defer lock.Close()
+	} else {
+		known = nil // it must still be stoppable
 	}
-	wasRunning, err := a.units.Running(agentUnit(name))
+	wasRunning, err := a.halt(ctx, name, known)
 	if err != nil {
-		return noSystemd(err)
+		return err
 	}
-	// An agent that can no longer be loaded must still be stoppable.
-	if wasRunning && loadErr == nil {
-		if epoch, err := client(ag).Epoch(); err == nil && client(ag).Stop(epoch) == nil {
-			running := true
-			for end := time.Now().Add(a.lim.stop); running && time.Now().Before(end) && a.pause(ctx); {
-				if running, err = a.units.Running(agentUnit(name)); err != nil {
-					return noSystemd(err)
-				}
+	if loadErr != nil { // and ag is empty
+		if ag, err = a.store.Places(name); err == nil {
+			var lock *os.File
+			if lock, err = a.lock(ctx, ag); err == nil {
+				defer lock.Close()
+			} else if errors.Is(err, errNoLock) {
+				err = nil // no other command can have it either
 			}
 		}
 	}
-	if err := a.units.Stop(agentUnit(name), egressUnit(name)); err != nil {
-		return fmt.Errorf("the agent %q cannot be stopped (%w): try again, or log out, which ends it", name, err)
+	if err == nil {
+		err = a.settleStopped(ctx, ag)
 	}
-	if !wasRunning {
+	if err != nil {
+		fmt.Fprintf(a.errout, "How the last job of %q ended cannot be recorded: %s\n", name, visible(err.Error(), ""))
+	}
+	if !wasRunning && !working {
 		fmt.Fprintf(a.out, "%q is not running.\n", name)
 		return nil
 	}
@@ -678,4 +757,28 @@ func (a *app) stop(ctx context.Context, name string) error {
 		fmt.Fprintf(a.out, "Its files are in %s. Treat them like a download.\nStart it again with: ataniq open %s\n", printable(ag.Folder), name)
 	}
 	return nil
+}
+
+// halt ends both units of an agent, and says whether the agent was running. The
+// holder is asked first, so that the agent can end in good order, but not when ag is
+// nil because the agent cannot be loaded. The caller has the agent's lock.
+func (a *app) halt(ctx context.Context, name string, ag *localagent.Agent) (wasRunning bool, err error) {
+	wasRunning, err = a.units.Running(agentUnit(name))
+	if err != nil {
+		return false, noSystemd(err)
+	}
+	if wasRunning && ag != nil {
+		if epoch, err := client(*ag).Epoch(); err == nil && client(*ag).Stop(epoch) == nil {
+			running := true
+			for end := time.Now().Add(a.lim.stop); running && time.Now().Before(end) && a.pause(ctx); {
+				if running, err = a.units.Running(agentUnit(name)); err != nil {
+					return wasRunning, noSystemd(err)
+				}
+			}
+		}
+	}
+	if err := a.units.Stop(agentUnit(name), egressUnit(name)); err != nil {
+		return wasRunning, fmt.Errorf("the agent %q cannot be stopped (%w): try again, or log out, which ends it", name, err)
+	}
+	return wasRunning, nil
 }
